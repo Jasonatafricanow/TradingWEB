@@ -2,6 +2,7 @@
 
 import { useEffect, useState, Suspense } from "react";
 import { parseDeliveryMethods } from "@/config/delivery-methods";
+import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useI18n } from "@/contexts/i18n-context";
 import { useCart } from "@/contexts/cart-context";
@@ -65,6 +66,8 @@ interface Product {
   image_key: string | null;
   categories: CategoryInfo | null;
   variant_count?: number | string;
+  rating?: number;
+  review_count?: number;
 }
 
 // ─── Design config ────────────────────────────────────────────────────────────
@@ -99,22 +102,21 @@ function ProductCard({
   formatPrice: (n: number) => string;
   t: (k: string) => string;
 }) {
-  const router = useRouter();
   const delivery = product.delivery_method ? DELIVERY_META[product.delivery_method] : null;
 
   const { theme } = useTheme();
   if (theme === "shopify") {
-    const ratingVal = 5 - (product.id.charCodeAt(product.id.length - 1) % 2) * 0.1;
-    const reviewCnt = (product.id.charCodeAt(0) % 20) + 12;
+    const ratingVal = typeof product.rating === "number" ? product.rating : null;
 
     return (
       <div
-        className="group relative overflow-hidden bg-card border border-border rounded-2xl p-0 transition-colors duration-200 ease-out shadow-card flex flex-col justify-between cursor-pointer"
-        onClick={() => router.push(`/products/${product.id}`)}
+        className="group relative overflow-hidden bg-card border border-border rounded-2xl p-0 transition-colors duration-200 ease-out shadow-card flex flex-col justify-between"
       >
+        {/* 整卡是真链接：可键盘访问、可在新标签打开，也能被搜索引擎抓取 */}
+        <Link href={`/products/${product.id}`} aria-label={getTitle(product)} className="absolute inset-0 z-10 rounded-2xl" />
         {/* Visual area */}
         <div className="relative aspect-square w-full overflow-hidden border-b border-border-subtle">
-          <ProductThumb type={product.type} image={product.image_key} alt={getTitle(product)} />
+          <ProductThumb type={product.type} image={product.image_key} alt={getTitle(product)} sizes="(min-width: 1024px) 30vw, (min-width: 640px) 50vw, 100vw" />
           {product.categories && (
             <span className="absolute top-3 left-3 rounded-md bg-primary text-primary-foreground text-[11px] font-medium px-3 py-1">
               {getCategoryName(product)}
@@ -146,19 +148,21 @@ function ProductCard({
 
         {/* Info Area */}
         <div className="p-4 flex flex-col items-center text-center">
-          {/* Ratings */}
-          <div className="flex items-center gap-1 mb-2">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <Star
-                key={i}
-                className={cn("h-3 w-3",
-                  i < Math.floor(ratingVal) ? "text-amber-500" : "text-border"
-                )}
-                weight={i < Math.floor(ratingVal) ? "fill" : "regular"}
-              />
-            ))}
-            <span className="text-[11px] text-muted-foreground ml-1">({reviewCnt})</span>
-          </div>
+          {/* Ratings：只显示真实评分 */}
+          {ratingVal !== null && (
+            <div className="flex items-center gap-1 mb-2">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <Star
+                  key={i}
+                  className={cn("h-3 w-3",
+                    i < Math.round(ratingVal) ? "text-amber-500" : "text-border"
+                  )}
+                  weight={i < Math.round(ratingVal) ? "fill" : "regular"}
+                />
+              ))}
+              <span className="text-[11px] text-muted-foreground ml-1">({product.review_count ?? 0})</span>
+            </div>
+          )}
 
           <h3 className="font-display text-[15px] font-medium text-foreground hover:text-muted-foreground transition-colors line-clamp-1">
             {getTitle(product)}
@@ -180,12 +184,12 @@ function ProductCard({
   // Original Card Fallback
   return (
     <div
-      className="group relative flex cursor-pointer flex-col rounded-2xl border border-border bg-card shadow-card transition-colors duration-200 ease-out"
-      onClick={() => router.push(`/products/${product.id}`)}
+      className="group relative flex flex-col rounded-2xl border border-border bg-card shadow-card transition-colors duration-200 ease-out"
     >
+      <Link href={`/products/${product.id}`} aria-label={getTitle(product)} className="absolute inset-0 z-10 rounded-2xl" />
       {/* Visual area */}
       <div className="relative h-[116px] overflow-hidden rounded-t-2xl">
-        <ProductThumb type={product.type} image={product.image_key} alt={getTitle(product)} />
+        <ProductThumb type={product.type} image={product.image_key} alt={getTitle(product)} sizes="(min-width: 1024px) 30vw, (min-width: 640px) 50vw, 100vw" />
         {/* Category pill */}
         {product.categories && (
           <span className="absolute bottom-2.5 left-3 rounded-md border border-border bg-card/80 px-3 py-1 text-[11px] font-medium text-muted-foreground backdrop-blur-sm">
@@ -242,7 +246,7 @@ function ProductCard({
             )}
           </div>
           <button
-            className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-[13px] font-medium text-primary-foreground shadow-card transition-colors duration-200 ease-out hover:bg-primary-deep active:scale-95"
+            className="relative z-20 flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-[13px] font-medium text-primary-foreground shadow-card transition-colors duration-200 ease-out hover:bg-primary-deep active:scale-95"
             onClick={(e) => {
               e.stopPropagation();
               onAddToCart(product);
@@ -397,7 +401,8 @@ function ProductsContent() {
     { value: "all",     label: t("filter.all"),     count: allProducts.length },
     { value: "service", label: t("filter.service"),  count: allProducts.filter((p) => p.type === "service").length },
     { value: "virtual", label: t("filter.virtual"),  count: allProducts.filter((p) => p.type === "virtual").length },
-  ];
+    { value: "physical", label: t("filter.physical"), count: allProducts.filter((p) => p.type === "physical").length },
+  ].filter((tab) => loading || tab.value === "all" || tab.value === typeFilter || tab.count > 0);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">

@@ -8,13 +8,9 @@ import {
 import { useI18n } from "@/contexts/i18n-context";
 import { Button } from "@/components/ui/button";
 import { Reveal } from "@/components/reveal";
+import { useStorefrontFacts } from "@/hooks/use-storefront-facts";
+import { useSiteContact } from "@/hooks/use-site-contact";
 
-const STATS = [
-  { value: "3,268", labelKey: "about.stat.customers" },
-  { value: "50+", labelKey: "home.stats.countries" },
-  { value: "24", labelKey: "about.stat.catalog" },
-  { value: "4.8", labelKey: "about.stat.rating" },
-];
 
 const PILLARS = [
   { Icon: Briefcase, titleKey: "about.pillar.advisory.title", descKey: "about.pillar.advisory.desc" },
@@ -30,6 +26,13 @@ const OFFICES = [
 
 export default function AboutPage() {
   const { t } = useI18n();
+  const facts = useStorefrontFacts();
+  const contact = useSiteContact();
+  // 只展示能从真实数据得出的数字
+  const stats = [
+    { value: facts.total, labelKey: "about.stat.catalog" },
+    { value: facts.zones?.length ?? null, labelKey: "home.facts.zones" },
+  ].filter((s): s is { value: number; labelKey: string } => typeof s.value === "number" && s.value > 0);
 
   return (
     <div className="bg-background text-foreground">
@@ -76,7 +79,7 @@ export default function AboutPage() {
 
         {/* Stats */}
         <div className="mt-14 grid grid-cols-2 gap-4 lg:grid-cols-4">
-          {STATS.map((s, i) => (
+          {stats.map((s, i) => (
             <Reveal key={s.labelKey} delay={i * 70}>
               <div className="rounded-2xl border border-border bg-card px-6 py-5 shadow-card">
                 <div className="font-display text-3xl font-medium">{s.value}</div>
@@ -181,7 +184,7 @@ export default function AboutPage() {
                   </Link>
                 </Button>
                 <Button asChild size="lg" variant="outline" className="border-white/30 bg-transparent text-white hover:bg-white/10 hover:text-white">
-                  <a href="https://wa.me/258878888181" target="_blank" rel="noopener noreferrer">
+                  <a href={`https://wa.me/${contact.whatsappNumber}`} target="_blank" rel="noopener noreferrer">
                     <ChatCircle className="mr-1 h-4 w-4" />
                     {t("about.whatsapp")}
                   </a>

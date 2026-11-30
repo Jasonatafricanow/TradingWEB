@@ -48,6 +48,7 @@ export const zhSales = {
   "filter.all": "全部",
   "filter.service": "咨询服务",
   "filter.virtual": "数字商品",
+  "filter.physical": "实物商品",
   "filter.showing": "显示",
   "filter.of": "共",
   "sort.newest": "最新",

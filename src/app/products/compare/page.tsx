@@ -72,13 +72,13 @@ export default function ComparePage() {
 
   const rows: { key: string; label: string; render: (p: Product) => React.ReactNode }[] = [
     { key: "price", label: t("compare.price"), render: (p) => <span className="font-mono text-lg font-medium">{format(Number(p.price))}</span> },
-    { key: "rating", label: t("compare.rating"), render: (p) => (
+    { key: "rating", label: t("compare.rating"), render: (p) => typeof p.rating === "number" ? (
       <span className="inline-flex items-center gap-1">
         <Star className="h-3.5 w-3.5 text-amber-500" weight="fill" />
-        <span className="font-medium">{(p.rating ?? 4.8).toFixed(1)}</span>
+        <span className="font-medium">{p.rating.toFixed(1)}</span>
         <span className="text-xs text-muted-foreground">({p.review_count ?? 0})</span>
       </span>
-    ) },
+    ) : "—" },
     { key: "vendor", label: t("compare.vendor"), render: (p) => p.vendor || "—" },
     { key: "category", label: t("home.cat.title"), render: (p) => (locale === "zh" ? p.categories?.name : p.categories?.name_en || p.categories?.name) || "—" },
     { key: "delivery", label: t("compare.delivery"), render: (p) => deliveryLabel(p.delivery_method) },

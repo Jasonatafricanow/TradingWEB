@@ -287,7 +287,8 @@ export default function ProductDetailPage() {
   function handleAddToCart() {
     if (!product) return;
     const activePrice = selectedVariant && selectedVariant.price ? Number(selectedVariant.price) : Number(product.price);
-    const activeTitle = selectedVariant && selectedVariant.title ? selectedVariant.title : getLocalizedField("title");
+    // 标题始终是商品名，规格单独放 variant_name，避免购物车/订单里只剩规格看不出是什么商品
+    const activeTitle = getLocalizedField("title");
     const item: Omit<CartItem, "quantity"> = {
       id: product.id,
       title: activeTitle,
@@ -412,7 +413,8 @@ export default function ProductDetailPage() {
   const activePrice = selectedVariant?.price ? Number(selectedVariant.price) : Number(product.price);
   const compareAt = product.compare_at_price ? Number(product.compare_at_price) : 0;
   const saving = compareAt > activePrice ? Math.round(((compareAt - activePrice) / compareAt) * 100) : 0;
-  const rating = product.rating ?? (reviews.length ? reviews.reduce((s, r) => s + r.rating, 0) / reviews.length : 4.8);
+  // 只显示真实评分：商品自带评分，或已有评价的平均分；都没有就不显示
+  const rating: number | null = product.rating ?? (reviews.length ? reviews.reduce((s, r) => s + r.rating, 0) / reviews.length : null);
   const reviewCount = product.review_count ?? reviews.length;
   const highlights = (locale === "zh" ? product.highlights : product.highlights_en || product.highlights) ?? [];
   const methods = parseDeliveryMethods(product.delivery_method);
@@ -495,17 +497,19 @@ export default function ProductDetailPage() {
             </h1>
 
             <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
-              <span className="inline-flex items-center gap-1">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <Star
-                    key={i}
-                    className={cn("h-3.5 w-3.5", i < Math.round(rating) ? "text-amber-500" : "text-border")}
-                    weight={i < Math.round(rating) ? "fill" : "regular"}
-                  />
-                ))}
-                <span className="ml-1 font-medium">{rating.toFixed(1)}</span>
-                <span className="text-muted-foreground">({reviewCount})</span>
-              </span>
+              {rating !== null && (
+                <span className="inline-flex items-center gap-1">
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <Star
+                      key={i}
+                      className={cn("h-3.5 w-3.5", i < Math.round(rating) ? "text-amber-500" : "text-border")}
+                      weight={i < Math.round(rating) ? "fill" : "regular"}
+                    />
+                  ))}
+                  <span className="ml-1 font-medium">{rating.toFixed(1)}</span>
+                  <span className="text-muted-foreground">({reviewCount})</span>
+                </span>
+              )}
               {typeof product.sold_count === "number" && product.sold_count > 0 && (
                 <span className="text-muted-foreground">
                   {product.sold_count.toLocaleString()} {t("product.sold")}
@@ -732,7 +736,7 @@ export default function ProductDetailPage() {
           <h2 className="font-display text-xl font-medium sm:text-2xl">
             {t("product.reviews")}
           </h2>
-          {reviews.length > 0 && (
+          {reviews.length > 0 && rating !== null && (
             <div className="flex items-center gap-2 rounded-md border border-border bg-card px-4 py-2 shadow-card">
               <span className="font-display text-lg font-medium">{rating.toFixed(1)}</span>
               <span className="flex">

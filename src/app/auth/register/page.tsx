@@ -13,6 +13,12 @@ import { Eye, EyeSlash, Envelope, Lock, User, ArrowRight, Spinner } from "@phosp
 import { GoogleLoginButton, AppleLoginButton } from "@/components/auth/oauth-buttons";
 import { useI18n } from "@/contexts/i18n-context";
 import { SAFE_AUTH_ERROR_KEY, type TranslationKeyWithoutParams } from "@/i18n";
+import { safeRedirectPath } from "@/lib/utils";
+
+/** 从登录页带过来的回跳地址（如结账），注册成功后回到原处 */
+function afterAuthPath() {
+  return safeRedirectPath(new URLSearchParams(window.location.search).get("redirect"));
+}
 
 export default function RegisterPage() {
   const { signUp } = useAuth();
@@ -47,7 +53,7 @@ export default function RegisterPage() {
       if (signUpError) {
         setErrorKey(SAFE_AUTH_ERROR_KEY);
       } else {
-        router.push("/products");
+        router.push(afterAuthPath());
       }
     } catch {
       setErrorKey(SAFE_AUTH_ERROR_KEY);
@@ -165,8 +171,8 @@ export default function RegisterPage() {
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2 [&>*:only-child]:col-span-2">
-              <GoogleLoginButton onSuccess={() => router.push("/products")} />
-              <AppleLoginButton onSuccess={() => router.push("/products")} />
+              <GoogleLoginButton onSuccess={() => router.push(afterAuthPath())} />
+              <AppleLoginButton onSuccess={() => router.push(afterAuthPath())} />
             </div>
           </CardContent>
         </form>
