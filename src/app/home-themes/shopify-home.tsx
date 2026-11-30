@@ -10,11 +10,12 @@ import {
 import { useI18n } from "@/contexts/i18n-context";
 import { useCurrency } from "@/contexts/currency-context";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 import { Eye } from "@phosphor-icons/react";
 import { CountUp } from "@/components/motion";
 import { QuickView } from "@/components/quick-view";
 import { Reveal } from "@/components/reveal";
+import { ZoneRatesTable } from "@/components/zone-rates-table";
+import { useStorefrontFacts } from "@/hooks/use-storefront-facts";
 
 interface Product {
   id: string;
@@ -47,7 +48,7 @@ export function ShopifyHome() {
   const [featured, setFeatured] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
-  const [catalogTotal, setCatalogTotal] = useState(0);
+  const facts = useStorefrontFacts();
   const [quickId, setQuickId] = useState<string | null>(null);
 
   const loadFeatured = useCallback(() => {
@@ -61,7 +62,6 @@ export function ShopifyHome() {
       .then((j) => {
         if (j.error) throw new Error(j.error);
         setFeatured((j.data || []).slice(0, 8));
-        setCatalogTotal(Number(j.total ?? (j.data || []).length));
       })
       .catch(() => setFailed(true))
       .finally(() => setLoading(false));
@@ -98,8 +98,8 @@ export function ShopifyHome() {
           <div className="max-w-2xl">
             <p className="manifest-line text-white/70">{t("home.hero.route")}</p>
             <h1 className="mt-4 text-balance text-4xl leading-[1.1] text-white sm:text-5xl lg:text-[52px]">
-              {t("home.hero.title")}
-              {t("home.hero.highlight")}
+              <span className="block">{t("home.hero.title")}</span>
+              <span className="block">{t("home.hero.highlight")}</span>
             </h1>
             <p className="mt-6 max-w-xl text-pretty text-[15px] leading-relaxed text-white/80">
               {t("home.hero.subtitle")}
@@ -130,7 +130,6 @@ export function ShopifyHome() {
                   <Truck className="h-4 w-4 text-muted-foreground" />
                   <span className="text-[13px] font-medium">{t("home.preview.title")}</span>
                 </div>
-                <span className="manifest-line">{t("home.preview.updated")}</span>
               </div>
 
               {loading ? (
@@ -187,8 +186,8 @@ export function ShopifyHome() {
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <dl className="grid grid-cols-2 divide-border-subtle sm:grid-cols-4 sm:divide-x">
             {[
-              { label: t("home.facts.zones"), value: "4", note: t("home.facts.zones_note") },
-              { label: t("home.facts.catalog"), value: catalogTotal ? String(catalogTotal) : "—", note: t("home.facts.catalog_note") },
+              { label: t("home.facts.zones"), value: facts.zones ? String(facts.zones.length) : "—", note: t("home.facts.zones_note") },
+              { label: t("home.facts.catalog"), value: facts.total != null ? String(facts.total) : "—", note: t("home.facts.catalog_note") },
               { label: t("home.facts.dispatch"), value: "48h", note: t("home.facts.dispatch_note") },
               { label: t("home.facts.refund"), value: "7", note: t("home.facts.refund_note") },
             ].map((f) => (
@@ -240,7 +239,9 @@ export function ShopifyHome() {
                 <p className="mt-2 max-w-md text-[13px] leading-relaxed text-muted-foreground">
                   {t("home.collections.physical_desc")}
                 </p>
-                <p className="manifest-line mt-3">{t("home.collections.physical_meta")}</p>
+                {facts.byType.physical != null && (
+                  <p className="manifest-line mt-3">{t("home.collections.physical_meta").replace("{n}", String(facts.byType.physical))}</p>
+                )}
               </div>
               <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-muted-foreground" />
             </div>
@@ -249,8 +250,8 @@ export function ShopifyHome() {
           {/* Narrow column: two compact entries */}
           <div className="grid gap-4 lg:col-span-5">
             {[
-              { href: "/products?type=service", Icon: Briefcase, title: t("home.collections.consulting.title"), desc: t("home.collections.consulting.desc"), meta: t("home.collections.consulting_meta") },
-              { href: "/products?type=virtual", Icon: FileText, title: t("home.collections.templates.title"), desc: t("home.collections.templates.desc"), meta: t("home.collections.templates_meta") },
+              { href: "/products?type=service", Icon: Briefcase, title: t("home.collections.consulting.title"), desc: t("home.collections.consulting.desc"), meta: facts.byType.service != null ? t("home.collections.consulting_meta").replace("{n}", String(facts.byType.service)) : "" },
+              { href: "/products?type=virtual", Icon: FileText, title: t("home.collections.templates.title"), desc: t("home.collections.templates.desc"), meta: facts.byType.virtual != null ? t("home.collections.templates_meta").replace("{n}", String(facts.byType.virtual)) : "" },
             ].map(({ href, Icon, title, desc, meta }) => (
               <Link
                 key={title}
@@ -267,7 +268,7 @@ export function ShopifyHome() {
                   </div>
                   <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-muted-foreground" />
                 </div>
-                <p className="manifest-line mt-4">{meta}</p>
+                {meta && <p className="manifest-line mt-4">{meta}</p>}
               </Link>
             ))}
           </div>
@@ -310,7 +311,7 @@ export function ShopifyHome() {
           ) : (
             <Reveal className="grid grid-cols-2 gap-x-4 gap-y-8 lg:grid-cols-3">
               {gridItems.map((product) => {
-                const rating = product.rating ?? 4.8;
+                const rating = typeof product.rating === "number" ? product.rating : null;
                 const compareAt = product.compare_at_price ? Number(product.compare_at_price) : 0;
                 const price = Number(product.price);
                 return (
@@ -347,11 +348,15 @@ export function ShopifyHome() {
                       </div>
                       <p className="manifest-line mt-2 flex flex-wrap items-center gap-x-2">
                         <span>{manifestRef(product.id)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-1">
-                          <Star className="h-3 w-3" weight="fill" />
-                          {rating.toFixed(1)}
-                        </span>
+                        {rating !== null && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Star className="h-3 w-3" weight="fill" />
+                              {rating.toFixed(1)}
+                            </span>
+                          </>
+                        )}
                         {compareAt > price && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -398,32 +403,7 @@ export function ShopifyHome() {
             {/* Zone table: one accent on the row that matters */}
             <div className="lg:col-span-7">
               <div className="overflow-hidden rounded-2xl border border-border bg-card">
-                <table className="w-full text-[13px]">
-                  <thead>
-                    <tr className="border-b border-border">
-                      <th className="px-6 py-3 text-left font-medium text-muted-foreground">{t("home.fulfilment.zone")}</th>
-                      <th className="px-6 py-3 text-right font-medium text-muted-foreground">{t("home.fulfilment.rate")}</th>
-                      <th className="px-6 py-3 text-right font-medium text-muted-foreground">{t("home.fulfilment.free")}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border-subtle">
-                    {[
-                      { name: t("home.fulfilment.apac"), rate: "$18.00", free: "$300.00", lead: true },
-                      { name: t("home.fulfilment.na"), rate: "$28.00", free: "$450.00" },
-                      { name: t("home.fulfilment.eu"), rate: "$32.00", free: "$500.00" },
-                      { name: t("home.fulfilment.latam"), rate: "$36.00", free: "$600.00" },
-                    ].map((z) => (
-                      <tr key={z.name} className={cn(z.lead && "bg-primary-soft")}>
-                        <td className="px-6 py-4">
-                          <span className={cn("font-medium", z.lead && "text-primary")}>{z.name}</span>
-                          {z.lead && <span className="manifest-line ml-2">{t("home.fulfilment.fastest")}</span>}
-                        </td>
-                        <td className="px-6 py-4 text-right tabular-nums">{z.rate}</td>
-                        <td className="px-6 py-4 text-right tabular-nums text-muted-foreground">{z.free}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <ZoneRatesTable zones={facts.zones} />
               </div>
               <p className="manifest-line mt-3">{t("home.fulfilment.note")}</p>
             </div>

@@ -21,6 +21,7 @@ import {
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { BreadcrumbPublic } from "@/components/breadcrumb-public";
+import { loginHref } from "@/lib/utils";
 
 interface MembershipInfo {
   id: string
@@ -76,7 +77,7 @@ export default function AccountPage() {
   useEffect(() => {
     if (authLoading) return;
     if (!user) {
-      router.push("/auth/login");
+      router.push(loginHref("/account"));
       return;
     }
     setName(user.name || "");

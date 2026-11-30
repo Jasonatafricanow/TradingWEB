@@ -46,6 +46,7 @@ export const enSales = {
   "filter.all": "All",
   "filter.service": "Services",
   "filter.virtual": "Digital products",
+  "filter.physical": "Physical goods",
   "filter.showing": "Showing",
   "filter.of": "of",
   "sort.newest": "Newest",

@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { ProductThumb } from "@/components/product-thumb";
-import { cn } from "@/lib/utils";
+import { cn, loginHref } from "@/lib/utils";
 import {
   ArrowLeft, CreditCard, ShieldCheck, Spinner, Check, Truck,
   Wallet, Bank, HandCoins, Lock, Tag, ArrowCounterClockwise, UserCircle,
@@ -191,7 +191,7 @@ export default function CheckoutPage() {
     }
     if (!user) {
       toast.error(t("checkout.login_first"));
-      router.push("/auth/login");
+      router.push(loginHref("/checkout"));
       return;
     }
     if (!email) {
@@ -388,7 +388,7 @@ export default function CheckoutPage() {
               </span>
               <h2 className="font-display text-base font-medium">{t("checkout.contact_info")}</h2>
               {!user && (
-                <Link href="/auth/login" className="ml-auto text-[12.5px] font-medium text-primary hover:underline">
+                <Link href={loginHref("/checkout")} className="ml-auto text-[12.5px] font-medium text-primary hover:underline">
                   {t("nav.login")}
                 </Link>
               )}

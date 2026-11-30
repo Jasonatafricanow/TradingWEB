@@ -7,6 +7,7 @@ import {
   Envelope, ChatCircle, MapPin, Clock, PaperPlaneTilt, CheckCircle, Spinner, ArrowRight,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import { useSiteContact, formatWhatsapp } from "@/hooks/use-site-contact";
 import { useI18n } from "@/contexts/i18n-context";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,16 +15,17 @@ import { Label } from "@/components/ui/label";
 import { Reveal } from "@/components/reveal";
 import { BreadcrumbPublic } from "@/components/breadcrumb-public";
 
-const CHANNELS = [
-  { Icon: Envelope, labelKey: "contact.channel.email", value: "support@fjglobal.online", href: "mailto:support@fjglobal.online", noteKey: "contact.channel.email.note" },
-  { Icon: ChatCircle, labelKey: "contact.channel.whatsapp", value: "+258 87 888 8181", href: "https://wa.me/258878888181", noteKey: "contact.channel.whatsapp.note" },
-  { Icon: Clock, labelKey: "contact.channel.hours", value: "Mon–Fri · 09:00–18:00 (UTC+8)", href: null, noteKey: "contact.channel.hours.note" },
-];
 
 const TOPICS = ["contact.topic.order", "contact.topic.sourcing", "contact.topic.consulting", "contact.topic.partner"];
 
 export default function ContactPage() {
   const { t } = useI18n();
+  const contact = useSiteContact();
+  const CHANNELS = [
+    { Icon: Envelope, labelKey: "contact.channel.email", value: contact.supportEmail, href: `mailto:${contact.supportEmail}`, noteKey: "contact.channel.email.note" },
+    { Icon: ChatCircle, labelKey: "contact.channel.whatsapp", value: formatWhatsapp(contact.whatsappNumber), href: `https://wa.me/${contact.whatsappNumber}`, noteKey: "contact.channel.whatsapp.note" },
+    { Icon: Clock, labelKey: "contact.channel.hours", value: "Mon–Fri · 09:00–18:00 (UTC+8)", href: null, noteKey: "contact.channel.hours.note" },
+  ];
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const [form, setForm] = useState({ name: "", email: "", topic: TOPICS[0], message: "" });
@@ -34,13 +36,17 @@ export default function ContactPage() {
       toast.error(t("contact.form.required"));
       return;
     }
+    // 站点没有匿名留言接口：用访客自己的邮件应用打开一封预填好的邮件，
+    // 由访客点发送，避免出现"显示已提交、实际没人收到"的假提交。
     setSending(true);
-    // 演示环境：本地模拟提交，不发送真实邮件
-    window.setTimeout(() => {
-      setSending(false);
-      setSent(true);
-      toast.success(t("contact.form.success"));
-    }, 700);
+    const subject = `[${t(form.topic)}] ${form.name.trim()}`;
+    const body = `${form.message.trim()}
+
+— ${form.name.trim()} <${form.email.trim()}>`;
+    window.location.href = `mailto:${contact.supportEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    setSending(false);
+    setSent(true);
+    toast.success(t("contact.form.success"));
   };
 
   return (

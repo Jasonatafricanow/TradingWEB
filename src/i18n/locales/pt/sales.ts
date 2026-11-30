@@ -48,6 +48,7 @@ export const ptSales = {
   "filter.all": "Todos",
   "filter.service": "Serviços",
   "filter.virtual": "Produtos digitais",
+  "filter.physical": "Produtos físicos",
   "filter.showing": "Mostrando",
   "filter.of": "de",
   "sort.newest": "Mais recentes",
