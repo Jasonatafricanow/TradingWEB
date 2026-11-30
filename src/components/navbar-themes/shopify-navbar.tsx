@@ -39,6 +39,7 @@ import { cn } from "@/lib/utils";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import { useUI } from "@/contexts/ui-context";
+import { useSiteContact } from "@/hooks/use-site-contact";
 
 const localeLabels: Record<Locale, string> = Object.fromEntries(
   LOCALES.map((l) => [l.code, l.label])
@@ -52,6 +53,7 @@ const NAV_LINKS = [
 ];
 
 export function ShopifyNavbar() {
+  const contact = useSiteContact();
   const { user, signOut } = useAuth();
   const { t, locale, setLocale } = useI18n();
   const { count } = useCart();
@@ -80,11 +82,11 @@ export function ShopifyNavbar() {
   return (
     <>
       {/* Announcement bar */}
-      <div className="relative z-[60] bg-[var(--footer-bg)] text-[var(--footer-fg)]">
+      <div className="relative z-40 bg-[var(--footer-bg)] text-[var(--footer-fg)]">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex h-9 items-center justify-center gap-2 text-[11px] tracking-wide">
             <span className="h-2 w-2 rounded-md bg-emerald-400" aria-hidden="true" />
-            <span className="text-[var(--footer-muted)]">support@fjglobal.online</span>
+            <span className="text-[var(--footer-muted)]">{contact.supportEmail}</span>
             <span className="text-[var(--footer-border)]" aria-hidden="true">·</span>
             <span className="font-medium">Global Trade Hub</span>
           </div>
@@ -138,6 +140,10 @@ export function ShopifyNavbar() {
                     </Link>
                   ))}
                 </nav>
+                <div className="flex items-center justify-between px-8 sm:hidden">
+                  <span className="text-sm text-muted-foreground">{t("theme.toggle")}</span>
+                  <ThemeToggle />
+                </div>
                 {!user && (
                   <div className="absolute bottom-0 left-0 right-0 p-5 border-t border-border space-y-2 bg-muted/60">
                     <Link
@@ -192,7 +198,7 @@ export function ShopifyNavbar() {
 
           {/* Right Actions */}
           <div className="flex items-center gap-0.5">
-            <ThemeToggle />
+            <ThemeToggle className="hidden sm:flex" />
 
             {/* Currency Selector */}
             <DropdownMenu>

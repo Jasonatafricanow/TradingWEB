@@ -11,9 +11,8 @@ const nextConfig = {
     ...(process.env.DEV_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
   ],
   images: {
-    // 商品与场景图均为 public 下已压缩的本地静态资产（长边 1400px）。
-    // 直接服务可省去 sharp 转码的内存与首帧延迟，避免图片长时间空白。
-    unoptimized: true,
+    // 保持 Next 图片优化：按 sizes 输出合适尺寸的 WebP（默认格式，转码比 AVIF 快），手机不再下载 1400px 原图。
+    // 首次转码后结果会缓存；若某个部署环境确实缺 sharp，再在那个环境单独设 unoptimized。
     remotePatterns: ['cdn.shopify.com', 'images.unsplash.com', ...(process.env.IMAGE_ALLOWED_HOSTS || '').split(',')]
       .map(hostname => hostname.trim()).filter(Boolean)
       .map(hostname => ({ protocol: 'https', hostname, pathname: '/**' })),

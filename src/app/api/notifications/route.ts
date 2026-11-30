@@ -37,7 +37,7 @@ export async function PATCH(request: NextRequest) {
     const { IS_DEMO_MODE } = await import("@/config/constants")
     if (IS_DEMO_MODE) {
       const { demoStore } = await import("@/lib/demo/commerce")
-      return NextResponse.json({ data: { count: demoStore().notifications.filter((x) => !x.is_read).length } })
+      return NextResponse.json({ unread_count: demoStore().notifications.filter((x) => !x.is_read).length })
     }
     const count = await getUnreadCount(user.id)
     return NextResponse.json({ unread_count: count })

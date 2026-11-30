@@ -9,6 +9,8 @@ import {
 } from "@phosphor-icons/react";
 import { useI18n } from "@/contexts/i18n-context";
 import { useCurrency } from "@/contexts/currency-context";
+import { ZoneRatesTable } from "@/components/zone-rates-table";
+import { useStorefrontFacts } from "@/hooks/use-storefront-facts";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -44,6 +46,7 @@ const TYPE_LABEL: Record<string, string> = {
 export function TechHome() {
   const { t, locale } = useI18n();
   const { format: formatPrice } = useCurrency();
+  const facts = useStorefrontFacts();
   const [featured, setFeatured] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -83,8 +86,8 @@ export function TechHome() {
           <div className="lg:col-span-6">
             <p className="manifest-line">{t("home.hero.route")}</p>
             <h1 className="mt-4 text-balance text-4xl leading-[1.1] sm:text-5xl">
-              {t("home.hero.title")}
-              {t("home.hero.highlight")}
+              <span className="block">{t("home.hero.title")}</span>
+              <span className="block">{t("home.hero.highlight")}</span>
             </h1>
             <p className="mt-6 max-w-xl text-pretty text-[15px] leading-relaxed text-muted-foreground">
               {t("home.hero.subtitle")}
@@ -137,7 +140,6 @@ export function TechHome() {
           <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
             <div>
               <h2 className="text-2xl sm:text-[28px]">{t("home.preview.title")}</h2>
-              <p className="mt-2 text-[14px] text-muted-foreground">{t("home.preview.updated")}</p>
             </div>
             <Link href="/products" className="text-[13px] font-medium text-primary hover:underline">
               {t("home.featured.view_all")}
@@ -242,10 +244,12 @@ export function TechHome() {
                 </div>
                 <div className="text-right">
                   <p className="text-xl tabular-nums">{formatPrice(Number(spotlight.price))}</p>
-                  <p className="manifest-line mt-1 inline-flex items-center gap-1">
-                    <Star className="h-3 w-3" weight="fill" />
-                    {(spotlight.rating ?? 4.8).toFixed(1)}
-                  </p>
+                  {typeof spotlight.rating === "number" && (
+                    <p className="manifest-line mt-1 inline-flex items-center gap-1">
+                      <Star className="h-3 w-3" weight="fill" />
+                      {spotlight.rating.toFixed(1)}
+                    </p>
+                  )}
                 </div>
               </div>
             </Link>
@@ -253,9 +257,9 @@ export function TechHome() {
 
           <div className="grid gap-4 lg:col-span-4">
             {[
-              { href: "/products?type=service", Icon: Briefcase, title: t("home.collections.consulting.title"), meta: t("home.collections.consulting_meta") },
-              { href: "/products?type=virtual", Icon: FileText, title: t("home.collections.templates.title"), meta: t("home.collections.templates_meta") },
-              { href: "/products?type=physical", Icon: Truck, title: t("home.collections.physical"), meta: t("home.collections.physical_meta") },
+              { href: "/products?type=service", Icon: Briefcase, title: t("home.collections.consulting.title"), meta: facts.byType.service != null ? t("home.collections.consulting_meta").replace("{n}", String(facts.byType.service)) : "" },
+              { href: "/products?type=virtual", Icon: FileText, title: t("home.collections.templates.title"), meta: facts.byType.virtual != null ? t("home.collections.templates_meta").replace("{n}", String(facts.byType.virtual)) : "" },
+              { href: "/products?type=physical", Icon: Truck, title: t("home.collections.physical"), meta: facts.byType.physical != null ? t("home.collections.physical_meta").replace("{n}", String(facts.byType.physical)) : "" },
             ].map(({ href, Icon, title, meta }) => (
               <Link
                 key={title}
@@ -267,7 +271,7 @@ export function TechHome() {
                     <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
                     <h3 className="text-[15px]">{title}</h3>
                   </div>
-                  <p className="manifest-line mt-2">{meta}</p>
+                  {meta && <p className="manifest-line mt-2">{meta}</p>}
                 </div>
                 <CaretRight className="mt-1 h-4 w-4 shrink-0 text-muted-foreground" />
               </Link>
@@ -300,31 +304,7 @@ export function TechHome() {
             </div>
             <div className="lg:col-span-7">
               <div className="overflow-hidden rounded-2xl border border-border">
-                <table className="w-full text-[13px]">
-                  <thead>
-                    <tr className="border-b border-border bg-muted">
-                      <th className="px-6 py-3 text-left font-medium text-muted-foreground">{t("home.fulfilment.zone")}</th>
-                      <th className="px-6 py-3 text-right font-medium text-muted-foreground">{t("home.fulfilment.rate")}</th>
-                      <th className="px-6 py-3 text-right font-medium text-muted-foreground">{t("home.fulfilment.free")}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border-subtle">
-                    {[
-                      { name: t("home.fulfilment.apac"), rate: "$18.00", free: "$300.00", lead: true },
-                      { name: t("home.fulfilment.na"), rate: "$28.00", free: "$450.00" },
-                      { name: t("home.fulfilment.eu"), rate: "$32.00", free: "$500.00" },
-                      { name: t("home.fulfilment.latam"), rate: "$36.00", free: "$600.00" },
-                    ].map((z) => (
-                      <tr key={z.name} className={cn(z.lead && "bg-primary-soft")}>
-                        <td className="px-6 py-4">
-                          <span className={cn("font-medium", z.lead && "text-primary")}>{z.name}</span>
-                        </td>
-                        <td className="px-6 py-4 text-right tabular-nums">{z.rate}</td>
-                        <td className="px-6 py-4 text-right tabular-nums text-muted-foreground">{z.free}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <ZoneRatesTable zones={facts.zones} headClassName="bg-muted" />
               </div>
               <p className="manifest-line mt-3">{t("home.fulfilment.note")}</p>
             </div>

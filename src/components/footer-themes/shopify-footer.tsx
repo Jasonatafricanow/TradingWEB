@@ -6,6 +6,7 @@ import { ArrowUpRight, Envelope, ChatCircle } from "@phosphor-icons/react";
 import { LOCALES } from "@/config/locale";
 import type { Locale } from "@/contexts/i18n-context";
 import { cn } from "@/lib/utils";
+import { useSiteContact } from "@/hooks/use-site-contact";
 
 const localeLabels: Record<Locale, string> = Object.fromEntries(LOCALES.map(l => [l.code, l.label])) as Record<Locale, string>;
 
@@ -21,13 +22,14 @@ const FOOTER_NAV = [
   ]},
 ];
 
-const SOCIAL_LINKS = [
-  { icon: Envelope, href: "mailto:support@fjglobal.online", label: "Email" },
-  { icon: ChatCircle, href: "https://wa.me/258878888181", label: "WhatsApp" },
-];
 
 export function ShopifyFooter() {
   const { t, locale, setLocale } = useI18n();
+  const contact = useSiteContact();
+  const SOCIAL_LINKS = [
+    { icon: Envelope, href: `mailto:${contact.supportEmail}`, label: "Email" },
+    { icon: ChatCircle, href: `https://wa.me/${contact.whatsappNumber}`, label: "WhatsApp" },
+  ];
 
   return (
     <footer className="bg-[var(--footer-bg)] text-[var(--footer-fg)]">
