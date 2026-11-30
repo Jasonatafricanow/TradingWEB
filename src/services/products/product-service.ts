@@ -18,16 +18,7 @@ export async function listActiveProducts(options?: { type?: string; category?: s
     if (options?.sort === 'popular') {
       data = [...data].sort((a, b) => b.sold_count - a.sold_count);
     } else if (options?.sort === 'featured') {
-      // 实物优先并与服务/数字商品交错，保证首屏同时看到硬件与专业服务
-      const physical = data.filter((p) => p.type === 'physical').sort((a, b) => score(b) - score(a));
-      const others = data.filter((p) => p.type !== 'physical').sort((a, b) => score(b) - score(a));
-      const mixed: typeof data = [];
-      for (let i = 0; i < Math.max(physical.length, others.length); i++) {
-        if (i < 4 && physical[i]) mixed.push(physical[i]);
-        if (others[i]) mixed.push(others[i]);
-        if (i >= 4 && physical[i]) mixed.push(physical[i]);
-      }
-      data = mixed;
+      data = interleaveFeatured([...data].sort((a, b) => score(b) - score(a)));
     }
     const total = data.length;
     if (limit) data = data.slice(0, limit);
@@ -41,13 +32,21 @@ export async function listActiveProducts(options?: { type?: string; category?: s
     'WHERE p.status = ?' +
     (options?.type ? ' AND p.type = ?' : '') +
     (options?.category ? ' AND p.category_id = ?' : '');
-  const params: Array<string | number> = [
+  const whereParams: Array<string | number> = [
     'active',
     ...(options?.type ? [options.type] : []),
     ...(options?.category ? [options.category] : []),
   ];
+
+  // featured / popular 按已付款订单的实际销量排序；featured 再在内存里做实物与服务交错
+  const sorted = options?.sort === 'featured' || options?.sort === 'popular';
+  const orderSql = sorted
+    ? 'ORDER BY COALESCE(s.sold, 0) DESC, p.created_at DESC'
+    : 'ORDER BY p.created_at DESC';
+  // featured 需要先取足够多的候选再交错，最后再截断
+  const sqlLimit = options?.sort === 'featured' ? FEATURED_POOL : limit;
   // LIMIT 参数必须以字符串绑定:mysql2 把 JS number 编码为 DOUBLE,部分 MySQL 版本拒收
-  if (limit) params.push(String(limit));
+  const params = [...whereParams, ...(sqlLimit ? [String(sqlLimit)] : [])];
 
   const [rows] = await db.$client.execute(
     `SELECT p.*, c.name as category_name, c.name_en as category_name_en,
@@ -65,13 +64,47 @@ export async function listActiveProducts(options?: { type?: string; category?: s
        FROM product_variants
        GROUP BY product_id
      ) pv ON p.id = pv.product_id
+     ${sorted ? `LEFT JOIN (
+       SELECT oi.product_id, SUM(oi.quantity) as sold
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE o.payment_status = 'paid'
+       GROUP BY oi.product_id
+     ) s ON p.id = s.product_id` : ''}
      ${whereSql}
-     ORDER BY p.created_at DESC
-     ${limit ? 'LIMIT ?' : ''}`,
+     ${orderSql}
+     ${sqlLimit ? 'LIMIT ?' : ''}`,
     params
   );
 
-  return { data: (rows || []) as unknown[] };
+  let data = (rows || []) as Array<{ type?: string }>;
+  if (options?.sort === 'featured') {
+    data = interleaveFeatured(data);
+    if (limit) data = data.slice(0, limit);
+  }
+
+  const [countRows] = await db.$client.execute(
+    `SELECT COUNT(*) as total FROM products p ${whereSql}`,
+    whereParams
+  );
+  const total = Number((countRows as Array<{ total: number | string }>)[0]?.total ?? data.length);
+
+  return { data: data as unknown[], total };
+}
+
+const FEATURED_POOL = 200;
+
+/** 精选排序：保持传入顺序，实物优先并与服务/数字商品交错，保证首屏同时看到硬件与专业服务 */
+function interleaveFeatured<T extends { type?: string }>(list: T[]): T[] {
+  const physical = list.filter((p) => p.type === 'physical');
+  const others = list.filter((p) => p.type !== 'physical');
+  const mixed: T[] = [];
+  for (let i = 0; i < Math.max(physical.length, others.length); i++) {
+    if (i < 4 && physical[i]) mixed.push(physical[i]);
+    if (others[i]) mixed.push(others[i]);
+    if (i >= 4 && physical[i]) mixed.push(physical[i]);
+  }
+  return mixed;
 }
 
 export async function getProductById(id: string) {

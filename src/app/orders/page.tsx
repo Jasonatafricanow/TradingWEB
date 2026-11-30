@@ -11,7 +11,7 @@ import { canCancelPendingOrder, canRepayOrder, getRepaymentProvider } from "@/li
 import { Button } from "@/components/ui/button";
 import { ProductThumb } from "@/components/product-thumb";
 import { Reveal } from "@/components/reveal";
-import { cn } from "@/lib/utils";
+import { cn, loginHref } from "@/lib/utils";
 import {
   CheckCircle, Clock, CreditCard, Eye, Package, Spinner, XCircle,
   Truck, ArrowRight, MagnifyingGlass, CaretDown, Wallet, Receipt, ArrowCounterClockwise,
@@ -203,7 +203,7 @@ export default function OrdersPage() {
         </h1>
         <p className="mt-3 text-sm text-muted-foreground">{t("orders.sign_in_desc")}</p>
         <Button asChild size="lg" className="mt-7">
-          <Link href="/auth/login">{t("orders.sign_in")}</Link>
+          <Link href={loginHref("/orders")}>{t("orders.sign_in")}</Link>
         </Button>
       </div>
     );

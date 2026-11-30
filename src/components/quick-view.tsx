@@ -151,11 +151,13 @@ export function QuickView({
               <h2 className="mt-2 text-xl leading-snug">{loc("title")}</h2>
 
               <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted-foreground">
-                <span className="inline-flex items-center gap-1">
-                  <Star className="h-3.5 w-3.5" weight="fill" />
-                  {(product.rating ?? 4.8).toFixed(1)}
-                  <span>({product.review_count ?? 0})</span>
-                </span>
+                {typeof product.rating === "number" && (
+                  <span className="inline-flex items-center gap-1">
+                    <Star className="h-3.5 w-3.5" weight="fill" />
+                    {product.rating.toFixed(1)}
+                    <span>({product.review_count ?? 0})</span>
+                  </span>
+                )}
                 {product.type === "physical" && typeof product.stock === "number" && (
                   <span className="inline-flex items-center gap-1">
                     <Truck className="h-3.5 w-3.5" />

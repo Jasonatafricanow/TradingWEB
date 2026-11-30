@@ -15,6 +15,8 @@ import {
 } from "@phosphor-icons/react";
 import { GoogleLoginButton, AppleLoginButton } from "@/components/auth/oauth-buttons";
 import { useI18n } from "@/contexts/i18n-context";
+import { useStorefrontFacts } from "@/hooks/use-storefront-facts";
+import { safeRedirectPath } from "@/lib/utils";
 import { SAFE_AUTH_ERROR_KEY, type TranslationKeyWithoutParams } from "@/i18n";
 
 export default function LoginPage() {
@@ -41,9 +43,10 @@ const DEMO_ACCOUNTS = [
 function LoginPageInner() {
   const { signIn } = useAuth();
   const { t } = useI18n();
+  const facts = useStorefrontFacts();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectTo = searchParams.get("redirect") || "/products";
+  const redirectTo = safeRedirectPath(searchParams.get("redirect"));
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -134,10 +137,9 @@ function LoginPageInner() {
 
           <div className="flex items-center gap-6 border-t border-white/15 pt-6 text-white/60">
             {[
-              { v: "3,268", l: t("home.metrics.customers") },
-              { v: "50+", l: t("home.stats.countries") },
-              { v: "4.8", l: t("home.metrics.rating") },
-            ].map((s) => (
+              { v: facts.total, l: t("home.metrics.catalog") },
+              { v: facts.zones?.length ?? null, l: t("home.facts.zones") },
+            ].filter((s) => typeof s.v === "number" && s.v > 0).map((s) => (
               <div key={s.l}>
                 <div className="font-display text-xl font-medium text-white">{s.v}</div>
                 <div className="mt-1 text-[11px]">{s.l}</div>
@@ -268,7 +270,7 @@ function LoginPageInner() {
 
           <p className="mt-6 text-center text-sm text-muted-foreground">
             {t("auth.web.no_account")}{" "}
-            <Link href="/auth/register" className="font-medium text-primary hover:underline">
+            <Link href={redirectTo === "/products" ? "/auth/register" : `/auth/register?redirect=${encodeURIComponent(redirectTo)}`} className="font-medium text-primary hover:underline">
               {t("auth.web.sign_up")}
             </Link>
           </p>

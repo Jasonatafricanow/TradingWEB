@@ -39,6 +39,7 @@ import { cn } from "@/lib/utils";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import { useUI } from "@/contexts/ui-context";
+import { useSiteContact } from "@/hooks/use-site-contact";
 
 const localeLabels: Record<Locale, string> = Object.fromEntries(
   LOCALES.map((l) => [l.code, l.label])
@@ -52,6 +53,7 @@ const NAV_LINKS = [
 ];
 
 export function TechNavbar() {
+  const contact = useSiteContact();
   const { user, signOut } = useAuth();
   const { t, locale, setLocale } = useI18n();
   const { count } = useCart();
@@ -80,7 +82,7 @@ export function TechNavbar() {
   return (
     <>
       {/* Status bar */}
-      <div className="relative z-[60] border-b border-border bg-card/70 backdrop-blur-md">
+      <div className="relative z-40 border-b border-border bg-card/70 backdrop-blur-md">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex h-8 items-center justify-between text-[11px] font-mono text-muted-foreground">
             <div className="flex items-center gap-4">
@@ -92,7 +94,7 @@ export function TechNavbar() {
               <span className="hidden sm:inline">MARKETPLACE</span>
             </div>
             <div className="flex items-center gap-3">
-              <span>support@fjglobal.online</span>
+              <span>{contact.supportEmail}</span>
             </div>
           </div>
         </div>
@@ -142,7 +144,7 @@ export function TechNavbar() {
 
           {/* Right Actions */}
           <div className="flex items-center gap-0.5">
-            <ThemeToggle />
+            <ThemeToggle className="hidden sm:flex" />
 
             {/* Currency */}
             <DropdownMenu>
@@ -315,6 +317,10 @@ export function TechNavbar() {
                     </Link>
                   ))}
                 </nav>
+                <div className="flex items-center justify-between px-8 sm:hidden">
+                  <span className="text-sm text-muted-foreground">{t("theme.toggle")}</span>
+                  <ThemeToggle />
+                </div>
                 <div className="space-y-4 border-t border-border px-5 py-4">
                   <div>
                     <p className="mb-2 text-[11px] font-medium text-muted-foreground">
