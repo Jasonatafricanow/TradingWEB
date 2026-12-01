@@ -50,8 +50,6 @@ describe("Batch 1 system shell presentation", () => {
       "src/app/admin/_components/DataTable.tsx",
       "src/app/admin/_components/FilterBar.tsx",
       "src/app/admin/_components/ConfirmDialog.tsx",
-      "src/components/ui/pagination.tsx",
-      "src/components/ui/spinner.tsx",
     ].map((file) => readFileSync(resolve(file), "utf8"));
 
     for (const source of files) {

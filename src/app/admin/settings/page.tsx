@@ -7,8 +7,6 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
-import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton"
 import {
@@ -46,14 +44,6 @@ interface PaymentConfig {
   stripeSandbox: boolean;
 }
 
-interface SecurityConfig {
-  forceHttps: boolean;
-  rateLimitEnabled: boolean;
-  rateLimitPerMinute: string;
-  twoFactorEnabled: boolean;
-  sessionTimeout: string;
-}
-
 export default function AdminSettingsPage() {
   const { t } = useI18n();
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -86,14 +76,6 @@ export default function AdminSettingsPage() {
     stripeSandbox: true,
   });
 
-  const [securityConfig, setSecurityConfig] = useState<SecurityConfig>({
-    forceHttps: true,
-    rateLimitEnabled: true,
-    rateLimitPerMinute: "60",
-    twoFactorEnabled: false,
-    sessionTimeout: "30",
-  });
-
   // Load saved config from /api/admin/settings (site_settings 表)
   useEffect(() => {
     let cancelled = false;
@@ -110,9 +92,6 @@ export default function AdminSettingsPage() {
         if (remote.payment && Object.keys(remote.payment).length) {
           setPaymentConfig((prev) => ({ ...prev, ...remote.payment }));
         }
-        if (remote.security && Object.keys(remote.security).length) {
-          setSecurityConfig((prev) => ({ ...prev, ...remote.security }));
-        }
       } catch {
         // 回退：尝试旧的 localStorage 缓存以保证升级体验
         try {
@@ -120,7 +99,6 @@ export default function AdminSettingsPage() {
           if (saved) {
             const parsed = JSON.parse(saved);
             if (parsed.site) setSiteConfig((prev) => ({ ...prev, ...parsed.site }));
-            if (parsed.security) setSecurityConfig((prev) => ({ ...prev, ...parsed.security }));
           }
         } catch {
           /* ignore */
@@ -141,7 +119,6 @@ export default function AdminSettingsPage() {
         method: "PUT",
         body: JSON.stringify({
           site: siteConfig,
-          security: securityConfig,
         }),
       });
       if (!res.ok) throw new Error("save failed");
@@ -149,7 +126,7 @@ export default function AdminSettingsPage() {
       try {
         localStorage.setItem(
           "admin_settings",
-          JSON.stringify({ site: siteConfig, security: securityConfig })
+          JSON.stringify({ site: siteConfig })
         );
       } catch { /* quota / private mode */ }
       setSaveStatus("saved");
@@ -511,88 +488,9 @@ export default function AdminSettingsPage() {
                   <CardDescription>{t("admin.security_config_desc")}</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  {/* TW-14: nothing reads security.*; keep the values visible but not editable. */}
-                  <p role="note" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+                  <p role="note" className="text-sm text-muted-foreground">
                     {t("admin.security_not_enforced")}
                   </p>
-                  <div className="flex items-center justify-between rounded-lg border p-4">
-                    <div>
-                      <Label className="font-medium">{t("admin.force_https")}</Label>
-                      <p className="text-xs text-muted-foreground">{t("admin.force_https_desc")}</p>
-                    </div>
-                    <Switch
-                      disabled
-                      checked={securityConfig.forceHttps}
-                      onCheckedChange={(checked) =>
-                        setSecurityConfig({ ...securityConfig, forceHttps: checked })
-                      }
-                    />
-                  </div>
-                  <div className="flex items-center justify-between rounded-lg border p-4">
-                    <div>
-                      <Label className="font-medium">{t("admin.rate_limit")}</Label>
-                      <p className="text-xs text-muted-foreground">{t("admin.rate_limit_desc")}</p>
-                    </div>
-                    <Switch
-                      disabled
-                      checked={securityConfig.rateLimitEnabled}
-                      onCheckedChange={(checked) =>
-                        setSecurityConfig({ ...securityConfig, rateLimitEnabled: checked })
-                      }
-                    />
-                  </div>
-                  {securityConfig.rateLimitEnabled && (
-                    <div className="ml-4 space-y-2">
-                      <Label>{t("admin.rate_limit_value")}</Label>
-                      <Input
-                        type="number"
-                        disabled
-                        value={securityConfig.rateLimitPerMinute}
-                        onChange={(e) =>
-                          setSecurityConfig({
-                            ...securityConfig,
-                            rateLimitPerMinute: e.target.value,
-                          })
-                        }
-                        className="max-w-[200px]"
-                      />
-                    </div>
-                  )}
-                  <Separator />
-                  <div className="flex items-center justify-between rounded-lg border p-4">
-                    <div>
-                      <Label className="font-medium">{t("admin.two_factor")}</Label>
-                      <p className="text-xs text-muted-foreground">{t("admin.two_factor_desc")}</p>
-                    </div>
-                    <Switch
-                      disabled
-                      checked={securityConfig.twoFactorEnabled}
-                      onCheckedChange={(checked) =>
-                        setSecurityConfig({ ...securityConfig, twoFactorEnabled: checked })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>{t("admin.session_timeout")}</Label>
-                    <Select
-                      disabled
-                      value={securityConfig.sessionTimeout}
-                      onValueChange={(val) =>
-                        setSecurityConfig({ ...securityConfig, sessionTimeout: val })
-                      }
-                    >
-                      <SelectTrigger className="max-w-[200px]">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="15">15 {t("admin.minutes")}</SelectItem>
-                        <SelectItem value="30">30 {t("admin.minutes")}</SelectItem>
-                        <SelectItem value="60">1 {t("admin.hour")}</SelectItem>
-                        <SelectItem value="120">2 {t("admin.hours")}</SelectItem>
-                        <SelectItem value="480">8 {t("admin.hours")}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
                 </CardContent>
               </Card>
             </TabsContent>
