@@ -288,6 +288,69 @@
       "when": 1785369600000,
       "tag": "0041_import_session_images",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1785456000000,
+      "tag": "0042_suppliers_and_legacy_mapping",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1785542400000,
+      "tag": "0043_inventory_tx_location_idempotency",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1785628800000,
+      "tag": "0044_supplier_products",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1785715200000,
+      "tag": "0045_web_purchase_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1785801600000,
+      "tag": "0046_purchase_order_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1785888000000,
+      "tag": "0047_admin_saved_views",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1785974400000,
+      "tag": "0048_product_publish_workflow",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1786060800000,
+      "tag": "0049_admin_tasks",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1786147200000,
+      "tag": "0050_supplier_invoices",
+      "breakpoints": true
     }
   ]
 }
