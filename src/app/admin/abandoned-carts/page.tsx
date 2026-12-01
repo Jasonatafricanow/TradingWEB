@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { useI18n } from "@/contexts/i18n-context"
+import { apiFetch } from "@/lib/client-api"
+import { translate } from "@/i18n"
 import { formatMoney } from "@/lib/format"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -13,7 +15,7 @@ import { Switch } from "@/components/ui/switch"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "sonner"
-import { PageHeader, DataTable, type ColumnDef } from "../_components";
+import { DataTable, type ColumnDef } from "../_components";
 import { ArrowsClockwise, Clock, Envelope, FloppyDisk, MagnifyingGlass, PaperPlaneTilt, ShoppingCart } from "@phosphor-icons/react";
 
 const ABANDONED_PAGE_SIZE = 20;
@@ -51,7 +53,8 @@ function EmailTemplatesPanel() {
 
   const loadTemplates = async () => {
     try {
-      const res = await fetch("/api/admin/email-templates")
+      const res = await apiFetch("/api/admin/email-templates")
+      if (!res.ok) throw new Error();
       const json = await res.json()
       setTemplates(json.data || [])
     } catch {
@@ -66,7 +69,7 @@ function EmailTemplatesPanel() {
   const handleSave = async (tmpl: EmailTemplate) => {
     setSaving(true)
     try {
-      const res = await fetch("/api/admin/email-templates", {
+      const res = await apiFetch("/api/admin/email-templates", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: tmpl.id, subject: tmpl.subject, body_html: tmpl.body_html, is_active: tmpl.is_active }),
@@ -170,7 +173,7 @@ function EmailTemplatesPanel() {
 
 // ─── 主页面 ───
 export default function AdminAbandonedCartsPage() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const [carts, setCarts] = useState<AbandonedCart[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -188,7 +191,8 @@ export default function AdminAbandonedCartsPage() {
       if (search) params.set("search", search)
       if (recoveredFilter === "recovered") params.set("recovered", "true")
       if (recoveredFilter === "pending") params.set("recovered", "false")
-      const res = await fetch(`/api/admin/abandoned-carts?${params.toString()}`)
+      const res = await apiFetch(`/api/admin/abandoned-carts?${params.toString()}`)
+      if (!res.ok) throw new Error();
       const json = await res.json()
       setCarts(json.data || [])
       setTotal(Number(json.total) || 0)
@@ -205,9 +209,10 @@ export default function AdminAbandonedCartsPage() {
   const handleCheckNow = async () => {
     setProcessing(true)
     try {
-      const res = await fetch("/api/admin/abandoned-carts", { method: "POST" })
+      const res = await apiFetch("/api/admin/abandoned-carts", { method: "POST" })
+      if (!res.ok) throw new Error();
       const json = await res.json()
-      toast.success(`已处理 ${json.processed} 条弃单`)
+      toast.success(translate(locale, "abandoned.queued_result", { count: json.processed }))
       loadCarts()
     } catch {
       toast.error("处理失败")
@@ -216,9 +221,9 @@ export default function AdminAbandonedCartsPage() {
     }
   }
 
-  const pending = carts.filter((c) => !c.recovered_at && !c.coupon_sent)
+  const pending = carts.filter((c) => !c.recovered_at && !c.notified_at)
   const recovered = carts.filter((c) => c.recovered_at)
-  const sentCoupon = carts.filter((c) => c.coupon_sent && !c.recovered_at)
+  const sentCoupon = carts.filter((c) => c.notified_at && !c.recovered_at)
 
   if (loading) {
     return (
@@ -237,7 +242,7 @@ export default function AdminAbandonedCartsPage() {
             <h1 className="text-2xl font-bold flex items-center gap-2">
               <ShoppingCart className="h-6 w-6" /> 弃单管理
             </h1>
-            <p className="text-muted-foreground mt-1">追踪弃单，2小时自动发送挽回优惠券</p>
+            <p className="text-muted-foreground mt-1">{t("abandoned.reminder_description")}</p>
           </div>
         </div>
 
@@ -263,7 +268,7 @@ export default function AdminAbandonedCartsPage() {
                 </Card>
                 <Card>
                   <CardHeader className="pb-2">
-                    <CardTitle className="text-sm text-muted-foreground">已发券挽回</CardTitle>
+                    <CardTitle className="text-sm text-muted-foreground">{t("abandoned.reminder_queued")}</CardTitle>
                   </CardHeader>
                   <CardContent>
                     <div className="text-2xl font-bold text-blue-600">{sentCoupon.length}</div>
@@ -284,7 +289,7 @@ export default function AdminAbandonedCartsPage() {
                 </Button>
                 <Button size="sm" onClick={handleCheckNow} disabled={processing}>
                   <PaperPlaneTilt className="h-4 w-4 mr-1" />
-                  {processing ? "处理中..." : "检查并发送"}
+                  {processing ? "处理中..." : t("abandoned.queue_reminders")}
                 </Button>
               </div>
             </div>
@@ -332,9 +337,10 @@ export default function AdminAbandonedCartsPage() {
                 {
                   header: "状态",
                   accessor: (c) => {
-                    const isExpired = !c.recovered_at && !c.coupon_sent &&
+                    const isExpired = !c.recovered_at && !c.notified_at &&
                       new Date(c.abandoned_at) < new Date(Date.now() - 2 * 3600000);
                     if (c.recovered_at) return <Badge className="bg-green-100 text-green-700">已恢复</Badge>;
+                    if (c.notified_at) return <Badge className="bg-blue-100 text-blue-700">{t("abandoned.reminder_queued")}</Badge>;
                     if (c.coupon_sent) return <Badge className="bg-blue-100 text-blue-700">已发券</Badge>;
                     if (isExpired) return (
                       <Badge variant="destructive" className="flex items-center gap-1 w-fit">

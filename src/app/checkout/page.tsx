@@ -50,6 +50,17 @@ export default function CheckoutPage() {
   const [phone, setPhone] = useState("");
   const [mounted, setMounted] = useState(false);
 
+  useEffect(() => {
+    if (!user || items.length === 0) return;
+    const timer = setTimeout(() => {
+      void apiFetch("/api/abandoned-carts", {
+        method: "POST",
+        body: JSON.stringify({ items, total }),
+      }).catch(() => {});
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [user, items, total]);
+
   const isOfflineProvider = provider !== "paypal" && provider !== "stripe";
   const [offlineMethods, setOfflineMethods] = useState<Array<{ code: string; name: string; name_en: string | null }>>([]);
   const [methodsReady, setMethodsReady] = useState(false);

@@ -5,7 +5,10 @@ const state = vi.hoisted(() => ({
   emails: new Map<string, Record<string, unknown>>(),
   staff: [] as Array<{ user_id: string | null; role: string; store_id: string | null }>,
   failNotifications: false,
+  recover: vi.fn(),
 }));
+
+vi.mock("@/services/notifications/abandoned-cart-service", () => ({ markRecovered: state.recover }));
 
 vi.mock("drizzle-orm", async (importOriginal) => ({
   ...(await importOriginal<typeof import("drizzle-orm")>()),
@@ -63,6 +66,7 @@ describe("order event notifications", () => {
     state.notifications.clear();
     state.emails.clear();
     state.failNotifications = false;
+    state.recover.mockReset().mockResolvedValue(undefined);
     state.staff = [
       { user_id: "admin-1", role: "admin", store_id: "s2" },
       { user_id: "op-s1", role: "operator", store_id: "s1" },
@@ -94,6 +98,18 @@ describe("order event notifications", () => {
   it("skips customer email for POS walk-in orders without an address", async () => {
     await recordOrderPaidEvents({ ...order, source: "pos" }, db as never);
     expect(state.emails.size).toBe(0);
+    expect(state.recover).not.toHaveBeenCalled();
+  });
+
+  it("marks web cart recovery using the paid event executor", async () => {
+    await recordOrderPaidEvents(order, db as never);
+    expect(state.recover).toHaveBeenCalledWith("u1", db);
+  });
+
+  it("keeps confirmation processing available if cart recovery fails", async () => {
+    state.recover.mockRejectedValue(new Error("cart storage unavailable"));
+    await expect(recordOrderPaidEvents(order, db as never)).resolves.toBeTruthy();
+    expect(state.emails.size).toBe(1);
   });
 
   it("does not let a notification failure break the payment transaction", async () => {

@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { API_MESSAGES } from "@/lib/api-messages";
 import { isAuthorizedCronRequest } from "@/lib/cron-auth";
 import { flushEmailOutbox } from "@/services/notifications/email-service";
+import { triggerAbandonedCartCheck } from "@/services/notifications/abandoned-cart-service";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: API_MESSAGES.cronUnauthorized }, { status: 401 });
   }
   try {
+    await triggerAbandonedCartCheck();
     const results = await flushEmailOutbox();
     const summary = { attempted: results.length, sent: 0, queued: 0, failed: 0 };
     for (const result of results) {
