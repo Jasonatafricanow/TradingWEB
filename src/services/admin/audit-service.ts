@@ -1,5 +1,4 @@
 import { db } from '@/lib/db';
-import { desc, like, eq, sql } from 'drizzle-orm';
 import { auditLogs } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 import { IS_DEMO_MODE } from '@/config/constants';
@@ -67,6 +66,7 @@ export async function listAuditLogs(opts?: {
   search?: string
   action?: string
   entityType?: string
+  entityId?: string
   page?: number
   limit?: number
 }) {
@@ -94,6 +94,9 @@ export async function listAuditLogs(opts?: {
       if (opts?.entityType && opts.entityType !== 'all') {
         filtered = filtered.filter((l) => l.entity_type === opts.entityType);
       }
+      if (opts?.entityId) {
+        filtered = filtered.filter((l) => l.entity_id === opts.entityId);
+      }
 
       const total = filtered.length;
       filtered.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
@@ -103,41 +106,83 @@ export async function listAuditLogs(opts?: {
     }
 
     // Production mode
-    const query = db.select().from(auditLogs);
-    const countQuery = db.select({ count: sql<number>`count(*)` }).from(auditLogs);
-
-    // Build where conditions
-    const conditions: any[] = [];
+    const whereParts: string[] = [];
+    const params: Array<string | number> = [];
 
     if (opts?.search) {
       const q = `%${opts.search}%`;
-      conditions.push(
-        sql`(${like(auditLogs.action, q)} OR ${like(auditLogs.entity_type, q)} OR ${like(auditLogs.entity_id, q)} OR ${like(auditLogs.user_id, q)})`
-      );
+      whereParts.push('(a.action LIKE ? OR a.entity_type LIKE ? OR a.entity_id LIKE ? OR a.user_id LIKE ?)');
+      params.push(q, q, q, q);
     }
     if (opts?.action && opts.action !== 'all') {
-      conditions.push(eq(auditLogs.action, opts.action));
+      whereParts.push('a.action = ?');
+      params.push(opts.action);
     }
     if (opts?.entityType && opts.entityType !== 'all') {
-      conditions.push(eq(auditLogs.entity_type, opts.entityType));
+      whereParts.push('a.entity_type = ?');
+      params.push(opts.entityType);
+    }
+    if (opts?.entityId) {
+      if (opts.entityType === 'product') {
+        whereParts.push("(a.entity_id = ? OR JSON_CONTAINS(a.details, JSON_QUOTE(?), '$.product_ids'))");
+        params.push(opts.entityId, opts.entityId);
+      } else {
+        whereParts.push('a.entity_id = ?');
+        params.push(opts.entityId);
+      }
     }
 
-    let finalQuery: any = query;
-    let finalCountQuery: any = countQuery;
-    if (conditions.length > 0) {
-      finalQuery = finalQuery.where(sql.join(conditions, sql` AND `));
-      finalCountQuery = finalCountQuery.where(sql.join(conditions, sql` AND `));
+    const whereSql = whereParts.length > 0 ? ` WHERE ${whereParts.join(' AND ')}` : '';
+
+    const [countRows] = await db.$client.execute(
+      `SELECT COUNT(*) AS total FROM audit_logs a${whereSql}`,
+      params,
+    );
+    const total = Number((countRows as Array<{ total?: number | string }>)[0]?.total || 0);
+
+    const [rows] = await db.$client.execute(
+      `SELECT a.* FROM audit_logs a${whereSql} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`,
+      [...params, String(limit), String(offset)],
+    );
+
+    const auditRows = (rows as Array<Record<string, unknown>>) || [];
+    const actorIds = Array.from(
+      new Set(auditRows.map((r) => (r.user_id ? String(r.user_id) : "")).filter(Boolean)),
+    );
+
+    const actorMap = new Map<string, { name: string | null; email: string | null }>();
+    if (actorIds.length > 0) {
+      const ph = actorIds.map(() => "?").join(", ");
+      const [[staffRows], [userRows]] = await Promise.all([
+        db.$client.execute(
+          `SELECT id, user_id, name, email FROM staff WHERE id IN (${ph}) OR user_id IN (${ph})`,
+          [...actorIds, ...actorIds],
+        ),
+        db.$client.execute(
+          `SELECT id, name, email FROM users WHERE id IN (${ph})`,
+          actorIds,
+        ),
+      ]);
+      for (const u of (userRows as Array<{ id: string; name: string | null; email: string | null }>) || []) {
+        actorMap.set(u.id, { name: u.name, email: u.email });
+      }
+      for (const s of (staffRows as Array<{ id: string; user_id: string | null; name: string | null; email: string | null }>) || []) {
+        actorMap.set(s.id, { name: s.name, email: s.email });
+        if (s.user_id) actorMap.set(s.user_id, { name: s.name, email: s.email });
+      }
     }
 
-    const [totalResult] = await finalCountQuery;
-    const total = Number(totalResult?.count || 0);
+    const data = auditRows.map((row) => {
+      const uid = row.user_id ? String(row.user_id) : "";
+      const actor = uid ? actorMap.get(uid) : undefined;
+      return {
+        ...row,
+        actor_name: actor?.name ?? null,
+        actor_email: actor?.email ?? null,
+      };
+    });
 
-    const data = await finalQuery
-      .orderBy(desc(auditLogs.created_at))
-      .limit(limit)
-      .offset(offset);
-
-    return { data: data || [], total, page, limit, error: null };
+    return { data, total, page, limit, error: null };
   } catch (error) {
     // Fallback to demo mock on DB error
     if (IS_DEMO_MODE) {

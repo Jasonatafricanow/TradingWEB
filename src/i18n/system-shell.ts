@@ -10,6 +10,7 @@ export type SystemShellTranslator = (
 
 export const SYSTEM_SHELL_KEYS = {
   admin: "nav.dashboard",
+  tasks: "nav.tasks",
   products: "nav.products",
   "product-types": "nav.product_types",
   pos: "nav.pos",
@@ -25,6 +26,8 @@ export const SYSTEM_SHELL_KEYS = {
   refunds: "nav.refunds",
   "abandoned-carts": "nav.abandoned_carts",
   warehouses: "nav.warehouses",
+  suppliers: "nav.suppliers",
+  "purchase-orders": "nav.purchase_orders",
   inventory: "nav.inventory",
   stores: "nav.stores",
   shipments: "nav.shipments",

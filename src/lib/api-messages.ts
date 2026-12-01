@@ -3,6 +3,7 @@
  * Clients localize by HTTP status / error code; these strings are diagnostics.
  */
 export const API_MESSAGES = {
+  siteSettingsRequired: "Site settings are required",
   emailLogNotFound: "Email log not found",
   emailResendNotAllowed: "This email cannot be resent from the log",
   cronUnauthorized: "Unauthorized",
@@ -29,6 +30,50 @@ export const API_MESSAGES = {
   refundForbidden: "Unauthorized",
   refundAlreadyRequested: "Refund already requested",
   orderNotRefundable: "Order cannot be refunded",
+  productNotFound: "Product not found",
+  productConflict: "Product fields changed concurrently; review and confirm before saving",
+  variantsLoadFailed: "Failed to load product variants",
+  supplierNameRequired: "Supplier name is required",
+  supplierNotFound: "Supplier not found",
+  supplierInactive: "Supplier is inactive and cannot receive new orders or restocks",
+  supplierCodeExists: "Supplier code already exists",
+  supplierLegacyConflict: "Warehouse is already mapped to a supplier",
+  warehouseNotFound: "Warehouse not found",
+  warehouseInUseCannotConvert: "Warehouse has active stores or location inventory and cannot be reclassified as supplier",
+  inventoryLocationRequired: "Target warehouse or store is required",
+  inventoryLocationNotFound: "Target warehouse or store not found or inactive",
+  inventoryVariantRequired: "Variant SKU selection is required for multi-variant product",
+  inventoryProductVariantMismatch: "Variant does not belong to product",
+  inventoryStockInsufficient: "Insufficient stock at target location",
+  supplierSkuNotFound: "Supplier SKU quote not found",
+  supplierSkuInvalidPack: "Pack size and MOQ must be positive integers",
+  supplierSkuInvalidPrice: "Unit price must be a non-negative number",
+  poNotFound: "Purchase order not found",
+  poDraftOnly: "Only draft purchase orders can be edited or confirmed",
+  poCannotCancel: "Only draft or unreceived ordered purchase orders can be cancelled",
+  poItemsRequired: "At least one purchase order line item is required",
+  poStaffCreatorRequired: "Staff operator record is required to create a purchase order",
+  poNotReceivable: "Purchase order is not open for receiving",
+  poReceiptQtyExceedsRemaining: "Receipt quantity exceeds remaining open quantity on purchase order line",
+  poReceiptEmpty: "At least one receipt line with accepted or rejected quantity is required",
+  poReceiptIdempotencyConflict: "Idempotency key already used with a different receipt payload",
+  poApprovalMismatch: "Supervisor approval does not match this receipt batch",
+  productNotReadyToPublish: "Product is missing required fields before publishing",
+  productScheduleTimeRequired: "Scheduled publish date and time is required",
+  productSchedulePublishFailed: "Failed to publish scheduled products",
+  productArchived: "This product has been archived and is no longer available",
+  mediaNotFound: "Media not found",
+  mediaUnsupportedAction: "Unsupported media action",
+  mediaInUse: "Media asset is referenced by products or variants and cannot be deleted without replacement",
+  mediaReplacementNotFound: "Replacement media asset or URL is invalid",
+  savedViewNotFound: "Saved view not found",
+  unknownError: "Unknown error",
+  supplierInvoiceNumberRequired: "Supplier invoice number and purchase order are required",
+  supplierInvoiceDuplicate: "Invoice number already exists for this supplier",
+  supplierInvoiceNotFound: "Supplier invoice not found",
+  supplierInvoiceItemsRequired: "At least one invoice line item is required",
+  supplierInvoiceResolveNoteRequired: "Resolution note is required when closing a variance",
+  supplierInvoiceResolveSupervisorOnly: "Supervisor or admin permission is required to resolve invoice variances",
 } as const;
 
 export const IMPORT_MESSAGES = {
@@ -41,4 +86,14 @@ export const IMPORT_MESSAGES = {
 export const TIMELINE_MESSAGES = {
   webReturnRestocked: (refundId: string) => `Refund ${refundId}: verified return lines restored to original stock locations`,
   stripeRefundReconciled: (chargeId: string, cumulative: string) => `Stripe charge ${chargeId}: cumulative refund ${cumulative}`,
+  receiptVarianceTaskTitle: (receiptNumber: string, rejectedQty: number, poNumber: string) =>
+    `Receipt ${receiptNumber} damaged/rejected (${rejectedQty} units) on PO ${poNumber}`,
+  invoiceVarianceTaskTitle: (invoiceNumber: string, variance: string, currency: string, poNumber: string) =>
+    `Invoice ${invoiceNumber} variance ${variance} ${currency} on PO ${poNumber}`,
+  missingCatalogTaskTitle: (missing: string[], title: string) =>
+    `Missing catalog fields (${missing.join(", ")}): ${title}`,
+  lowStockTaskTitle: (stock: number, threshold: number, title: string, skuLabel: string, locName: string) =>
+    `Low stock (${stock}/${threshold}): ${title}${skuLabel} @ ${locName}`,
+  overduePoTaskTitle: (poNumber: string, supplierName: string) =>
+    `Overdue PO ${poNumber} (${supplierName})`,
 } as const;

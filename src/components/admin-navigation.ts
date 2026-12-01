@@ -59,6 +59,7 @@ export const ADMIN_NAV_GROUPS = [
     labelKey: "nav.group.overview",
     items: [
       { id: "dashboard", labelKey: "nav.dashboard", href: "/admin", icon: SquaresFour, exact: true },
+      { id: "tasks", labelKey: "nav.tasks", href: "/admin/tasks", icon: WarningCircle },
       { id: "briefing", labelKey: "nav.briefing", href: "/admin/briefing", icon: TrendUp },
       { id: "sales", labelKey: "nav.sales", href: "/admin/sales", icon: TrendUp },
       { id: "traffic", labelKey: "nav.traffic", href: "/admin/traffic", icon: ChartBar },
@@ -111,6 +112,8 @@ export const ADMIN_NAV_GROUPS = [
     items: [
       { id: "stores", labelKey: "nav.stores", href: "/admin/stores", icon: Storefront },
       { id: "warehouses", labelKey: "nav.warehouses", href: "/admin/warehouses", icon: Warehouse },
+      { id: "suppliers", labelKey: "nav.suppliers", href: "/admin/suppliers", icon: Truck },
+      { id: "purchase-orders", labelKey: "nav.purchase_orders", href: "/admin/purchase-orders", icon: ClipboardText },
       { id: "inventory", labelKey: "nav.inventory", href: "/admin/inventory", icon: Cube },
       { id: "shipments", labelKey: "nav.shipments", href: "/admin/shipments", icon: Truck },
       { id: "shipping-templates", labelKey: "nav.shipping_templates", href: "/admin/shipping-templates", icon: Truck },
@@ -142,18 +145,18 @@ export const ADMIN_NAV_GROUPS = [
 
 const ROLE_MENUS: Record<string, readonly string[]> = {
   admin: [
-    "dashboard", "products", "orders", "pos", "categories", "sales", "traffic",
+    "dashboard", "tasks", "products", "orders", "pos", "categories", "sales", "traffic",
     "product-types", "coupons", "refunds", "notifications", "email-templates",
     "abandoned-carts", "memberships", "affiliates", "audit-logs", "warehouses",
-    "stores", "shipments", "shipping-templates", "customers", "reviews",
+    "suppliers", "purchase-orders", "stores", "shipments", "shipping-templates", "customers", "reviews",
     "recommendations", "media", "seed", "briefing", "inventory", "staff",
     "settings", "imports", "redirects", "payment-methods", "version",
     "wallets", "promotions", "role-permissions",
   ],
   operator: [
-    "dashboard", "products", "orders", "pos", "categories", "sales", "traffic",
+    "dashboard", "tasks", "products", "orders", "pos", "categories", "sales", "traffic",
     "coupons", "refunds", "email-templates", "abandoned-carts", "customers",
-    "reviews", "briefing", "inventory", "imports", "redirects", "stores",
+    "reviews", "briefing", "inventory", "imports", "redirects", "stores", "suppliers", "purchase-orders",
     "shipments", "payment-methods",
   ],
   // Refund APIs are admin/operator only; support must not see a menu that always 403s.
