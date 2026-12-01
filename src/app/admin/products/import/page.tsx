@@ -10,6 +10,7 @@ import { translate } from "@/i18n";
 import { CheckCircle, Download, FileText, Spinner, Upload, WarningCircle, XCircle } from "@phosphor-icons/react";
 
 const TEMPLATE_COLUMNS = [
+  "Product_ID",
   "Title",
   "Title_EN",
   "Description",
@@ -38,10 +39,26 @@ function escapeCsvValue(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
 }
 
+interface ImportPreviewRow {
+  row: number;
+  action: "create" | "update" | "error";
+  product_id: string | null;
+  title: string;
+  matched_by: string | null;
+  changes: string[];
+  variant_count: number;
+  error?: string;
+}
+
 interface ImportResult {
+  dry_run?: boolean;
+  mode?: "create" | "upsert";
   imported: number;
+  created?: number;
+  updated?: number;
   failed: number;
   total: number;
+  preview_rows?: ImportPreviewRow[];
   errors?: { row: number; error: string }[];
   warnings?: { row: number; warning: string }[];
 }
@@ -53,7 +70,10 @@ export default function AdminProductsImportPage() {
   const [rowErrors, setRowErrors] = useState<{ row: number; error: string }[]>([]);
   const [validCount, setValidCount] = useState(0);
   const [errorCount, setErrorCount] = useState(0);
+  const [importMode, setImportMode] = useState<"create" | "upsert">("upsert");
   const [importing, setImporting] = useState(false);
+  const [dryRunning, setDryRunning] = useState(false);
+  const [dryRunResult, setDryRunResult] = useState<ImportResult | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -89,10 +109,11 @@ export default function AdminProductsImportPage() {
 
     setFile(selectedFile);
     setResult(null);
+    setDryRunResult(null);
 
     const reader = new FileReader();
     reader.onload = (e) => {
-      const text = e.target?.result as string;
+      const text = String(e.target?.result || "").replace(/^\uFEFF/, "");
       Papa.parse(text, {
         header: true,
         skipEmptyLines: true,
@@ -145,6 +166,7 @@ export default function AdminProductsImportPage() {
   const downloadTemplate = () => {
     const headers = TEMPLATE_COLUMNS.join(",");
     const sampleRow = [
+      "",
       "Sample Product",
       "Sample Product EN",
       "Product description in Chinese",
@@ -206,21 +228,34 @@ export default function AdminProductsImportPage() {
     URL.revokeObjectURL(url);
   };
 
-  const handleImport = async () => {
-    if (!parsedData || validCount === 0) return;
-    setImporting(true);
+  const runImportRequest = async (dryRun: boolean) => {
+    if (!parsedData || parsedData.length === 0) return;
+    if (dryRun) {
+      setDryRunning(true);
+    } else {
+      setImporting(true);
+    }
     try {
       const { apiFetch } = await import("@/lib/client-api");
       const res = await apiFetch("/api/admin/products/import", {
         method: "POST",
-        body: JSON.stringify({ products: parsedData }),
+        body: JSON.stringify({
+          products: parsedData,
+          mode: importMode,
+          dry_run: dryRun,
+        }),
       });
       const data = await res.json();
-      setResult(data);
+      if (dryRun) {
+        setDryRunResult(data);
+      } else {
+        setResult(data);
+      }
     } catch {
       alert("Import failed due to network error");
     } finally {
-      setImporting(false);
+      if (dryRun) setDryRunning(false);
+      else setImporting(false);
     }
   };
 
@@ -236,6 +271,7 @@ export default function AdminProductsImportPage() {
     setRowErrors([]);
     setValidCount(0);
     setErrorCount(0);
+    setDryRunResult(null);
     setResult(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
@@ -401,11 +437,47 @@ export default function AdminProductsImportPage() {
               <CardHeader>
                 <CardTitle className="text-base">3. 确认导入</CardTitle>
               </CardHeader>
-              <CardContent>
-                <div className="flex items-center gap-4">
+              <CardContent className="space-y-4">
+                <div className="space-y-2 rounded-lg border bg-gray-50 p-3">
+                  <p className="text-xs font-medium text-gray-700">{t("products.import_mode_label")}</p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
+                    <label className={`flex items-start gap-2 rounded-md border p-2.5 cursor-pointer ${importMode === "upsert" ? "border-primary bg-white" : "bg-white/60"}`}>
+                      <input
+                        type="radio"
+                        name="importMode"
+                        checked={importMode === "upsert"}
+                        onChange={() => { setImportMode("upsert"); setDryRunResult(null); }}
+                        className="mt-0.5"
+                      />
+                      <span>{t("products.import_mode_upsert")}</span>
+                    </label>
+                    <label className={`flex items-start gap-2 rounded-md border p-2.5 cursor-pointer ${importMode === "create" ? "border-primary bg-white" : "bg-white/60"}`}>
+                      <input
+                        type="radio"
+                        name="importMode"
+                        checked={importMode === "create"}
+                        onChange={() => { setImportMode("create"); setDryRunResult(null); }}
+                        className="mt-0.5"
+                      />
+                      <span>{t("products.import_mode_create")}</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
                   <Button
-                    onClick={handleImport}
-                    disabled={importing || validCount === 0}
+                    type="button"
+                    variant="outline"
+                    onClick={() => runImportRequest(true)}
+                    disabled={dryRunning || importing || parsedData.length === 0}
+                    className="gap-2"
+                  >
+                    {dryRunning ? <Spinner className="h-4 w-4" /> : <CheckCircle className="h-4 w-4" />}
+                    {t("products.import_dry_run")}
+                  </Button>
+                  <Button
+                    onClick={() => runImportRequest(false)}
+                    disabled={importing || dryRunning || validCount === 0}
                     className="gap-2"
                   >
                     {importing ? (
@@ -425,17 +497,67 @@ export default function AdminProductsImportPage() {
                   </Button>
                 </div>
 
+                {dryRunResult && (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-blue-900">
+                        {translate(locale, "products.import_dry_run_summary", {
+                          created: dryRunResult.created ?? 0,
+                          updated: dryRunResult.updated ?? 0,
+                          failed: dryRunResult.failed,
+                        })}
+                      </span>
+                    </div>
+                    {dryRunResult.preview_rows && dryRunResult.preview_rows.length > 0 && (
+                      <div className="max-h-56 overflow-y-auto rounded border bg-white">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="border-b bg-gray-50 text-left text-muted-foreground">
+                              <th className="px-3 py-2">#</th>
+                              <th className="px-3 py-2">{t("products.import_col_title")}</th>
+                              <th className="px-3 py-2">{t("products.import_col_action")}</th>
+                              <th className="px-3 py-2">{t("products.import_col_changes")}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {dryRunResult.preview_rows.map((pr) => (
+                              <tr key={pr.row} className="border-b last:border-0">
+                                <td className="px-3 py-1.5 text-muted-foreground">{pr.row}</td>
+                                <td className="px-3 py-1.5 font-medium">{pr.title}</td>
+                                <td className="px-3 py-1.5">
+                                  <Badge variant={pr.action === "error" ? "destructive" : pr.action === "update" ? "secondary" : "default"}>
+                                    {pr.action}{pr.matched_by ? ` (${pr.matched_by})` : ""}
+                                  </Badge>
+                                </td>
+                                <td className="px-3 py-1.5 text-muted-foreground">
+                                  {pr.error ? <span className="text-red-600">{pr.error}</span> : (pr.changes.join(", ") || "—")}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Result */}
                 {result && (
                   <div className="mt-4 p-4 rounded-lg border">
                     <h4 className="font-medium mb-2">导入结果</h4>
-                    <div className="flex items-center gap-4 text-sm">
+                    <div className="flex flex-wrap items-center gap-3 text-sm">
                       <span>
                         总计: <strong>{result.total}</strong>
                       </span>
                       <Badge variant="default" className="bg-green-100 text-green-700">
                         成功: {result.imported}
                       </Badge>
+                      {typeof result.created === "number" && (
+                        <Badge variant="secondary">+{result.created}</Badge>
+                      )}
+                      {typeof result.updated === "number" && result.updated > 0 && (
+                        <Badge variant="secondary">~{result.updated}</Badge>
+                      )}
                       {result.failed > 0 && (
                         <Badge variant="destructive">失败: {result.failed}</Badge>
                       )}

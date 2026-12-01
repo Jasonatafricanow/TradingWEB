@@ -4,6 +4,8 @@
  */
 import { IS_DEMO_MODE } from '@/config/constants';
 import { DEMO_PRODUCTS as CATALOG_PRODUCTS, demoProduct } from '@/lib/demo/catalog';
+import { maybePublishDueProducts } from '@/services/admin/product-lifecycle-service';
+import { resolveUrlRedirect } from '@/services/admin/redirect-service';
 
 export async function listActiveProducts(options?: { type?: string; category?: string; limit?: number; sort?: string }) {
   const limit = options?.limit && Number.isFinite(options.limit)
@@ -26,6 +28,7 @@ export async function listActiveProducts(options?: { type?: string; category?: s
   }
 
   // ═══════ PRODUCTION MODE ═══════
+  await maybePublishDueProducts().catch(() => {});
   const { db } = await import('@/lib/db');
 
   const whereSql =
@@ -107,13 +110,27 @@ function interleaveFeatured<T extends { type?: string }>(list: T[]): T[] {
   return mixed;
 }
 
-export async function getProductById(id: string) {
-  // ═══════ DEMO MODE ═══════
+export type StorefrontProductResolution =
+  | { kind: "ok"; product: Record<string, unknown>; canonicalPath: string }
+  | { kind: "redirect"; location: string; statusCode: number }
+  | { kind: "archived"; categoryId: string | null; categoryName: string | null }
+  | { kind: "not_found" };
+
+export async function resolveStorefrontProduct(idOrSlug: string): Promise<StorefrontProductResolution> {
+  const lookup = String(idOrSlug || "").trim();
+  if (!lookup) return { kind: "not_found" };
+
   if (IS_DEMO_MODE) {
-    return demoProduct(id);
+    const demo = demoProduct(lookup);
+    if (!demo) return { kind: "not_found" };
+    return {
+      kind: "ok",
+      product: demo as unknown as Record<string, unknown>,
+      canonicalPath: `/products/${lookup}`,
+    };
   }
 
-  // ═══════ PRODUCTION MODE ═══════
+  await maybePublishDueProducts().catch(() => {});
   const { db } = await import('@/lib/db');
 
   const [rows] = await db.$client.execute(
@@ -121,10 +138,60 @@ export async function getProductById(id: string) {
             c.name_es as category_name_es, c.name_ja as category_name_ja
      FROM products p
      LEFT JOIN categories c ON p.category_id = c.id
-     WHERE p.id = ? LIMIT 1`,
-    [id]
+     WHERE p.id = ? OR p.slug = ? LIMIT 1`,
+    [lookup, lookup]
   );
-  const list = rows as unknown[];
-  if (list.length === 0) return null;
-  return list[0];
+  const row = (rows as Array<Record<string, unknown>>)[0];
+
+  if (row) {
+    const status = String(row.status || "");
+    const publishStatus = String(row.publish_status || (status === "active" ? "published" : "draft"));
+
+    if (status === "active" && publishStatus === "published") {
+      const slug = row.slug ? String(row.slug) : String(row.id);
+      return {
+        kind: "ok",
+        product: row,
+        canonicalPath: `/products/${slug}`,
+      };
+    }
+
+    if (publishStatus === "archived") {
+      const candidates = [`/products/${lookup}`];
+      if (row.slug) candidates.push(`/products/${String(row.slug)}`);
+      for (const candidate of candidates) {
+        const redirectRow = await resolveUrlRedirect(candidate).catch(() => null);
+        if (redirectRow) {
+          return {
+            kind: "redirect",
+            location: redirectRow.new_path,
+            statusCode: redirectRow.status_code,
+          };
+        }
+      }
+      return {
+        kind: "archived",
+        categoryId: row.category_id ? String(row.category_id) : null,
+        categoryName: row.category_name ? String(row.category_name) : null,
+      };
+    }
+
+    return { kind: "not_found" };
+  }
+
+  const redirectRow = await resolveUrlRedirect(`/products/${lookup}`).catch(() => null);
+  if (redirectRow) {
+    return {
+      kind: "redirect",
+      location: redirectRow.new_path,
+      statusCode: redirectRow.status_code,
+    };
+  }
+
+  return { kind: "not_found" };
+}
+
+export async function getProductById(idOrSlug: string) {
+  const resolved = await resolveStorefrontProduct(idOrSlug);
+  return resolved.kind === "ok" ? resolved.product : null;
 }

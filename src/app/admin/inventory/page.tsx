@@ -1,7 +1,9 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
+import { useI18n } from "@/contexts/i18n-context"
 import { apiFetch } from "@/lib/client-api"
+import { CatalogSkuPicker, type CatalogSkuOption } from "../_components"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -93,10 +95,15 @@ interface StockTransaction {
   created_at: string
   variant_title?: string | null
   variant_sku?: string | null
+  warehouse_id?: string | null
+  store_id?: string | null
+  warehouse_name?: string | null
+  store_name?: string | null
+  location_attributed?: number | boolean
 }
 
 type ActionType = "in" | "out" | "adjust"
-type LocationType = "global" | "store" | "warehouse"
+type LocationType = "store" | "warehouse"
 
 function variantLabel(variant?: VariantOption | InventoryRecord["variants"] | null) {
   if (!variant) return "默认"
@@ -118,23 +125,34 @@ function recordSearchText(item: InventoryRecord) {
   ].filter(Boolean).join(" ").toLowerCase()
 }
 
+function createClientIdempotencyKey() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID()
+  return `idem-${Math.random().toString(36).slice(2, 12)}`
+}
+
 export default function AdminInventoryPage() {
+  const { t } = useI18n()
   const pendingVariantFromUrl = useRef<string | null>(null)
   const [inventory, setInventory] = useState<InventoryRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
+  const [lowStockOnly, setLowStockOnly] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [actionType, setActionType] = useState<ActionType>("in")
   const [selectedProduct, setSelectedProduct] = useState("")
   const [selectedVariant, setSelectedVariant] = useState(NONE)
-  const [locationType, setLocationType] = useState<LocationType>("global")
+  const [selectedSkuOption, setSelectedSkuOption] = useState<CatalogSkuOption | null>(null)
+  const [locationType, setLocationType] = useState<LocationType>("warehouse")
   const [selectedStore, setSelectedStore] = useState(NONE)
   const [selectedWarehouse, setSelectedWarehouse] = useState(NONE)
   const [quantity, setQuantity] = useState("")
   const [note, setNote] = useState("")
+  const [submitIdemKey, setSubmitIdemKey] = useState("")
   const [submitting, setSubmitting] = useState(false)
 
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyItem, setHistoryItem] = useState<InventoryRecord | null>(null)
+  const [historyIncludeAll, setHistoryIncludeAll] = useState(false)
   const [historyTitle, setHistoryTitle] = useState("")
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyData, setHistoryData] = useState<StockTransaction[]>([])
@@ -162,6 +180,9 @@ export default function AdminInventoryPage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
+    if (params.get("view") === "low_stock") {
+      setLowStockOnly(true)
+    }
     const productId = params.get("product_id")
     if (!productId) return
 
@@ -180,12 +201,12 @@ export default function AdminInventoryPage() {
     Promise.all([
       apiFetch("/api/admin/products?pageSize=500").then((r) => r.json()),
       apiFetch("/api/admin/stores").then((r) => r.json()),
-      apiFetch("/api/admin/warehouses").then((r) => r.json()),
+      apiFetch("/api/admin/warehouses?type=warehouse").then((r) => r.json()),
     ])
       .then(([productJson, storeJson, warehouseJson]) => {
         setAllProducts(productJson.data || [])
         setStores(storeJson.data || [])
-        setWarehouses(warehouseJson.data || [])
+        setWarehouses((warehouseJson.data || []).filter((w: { type?: string; is_active?: boolean }) => w.type !== "supplier" && w.is_active !== false))
       })
       .catch(() => toast.error("加载商品或地点失败"))
   }, [])
@@ -217,9 +238,12 @@ export default function AdminInventoryPage() {
 
   const filtered = useMemo(() => {
     const keyword = search.trim().toLowerCase()
-    if (!keyword) return inventory
-    return inventory.filter((item) => recordSearchText(item).includes(keyword))
-  }, [inventory, search])
+    return inventory.filter((item) => {
+      if (lowStockOnly && item.stock > item.low_stock_threshold) return false
+      if (keyword && !recordSearchText(item).includes(keyword)) return false
+      return true
+    })
+  }, [inventory, search, lowStockOnly])
 
   const lowStockItems = inventory.filter((item) => item.stock > 0 && item.stock <= item.low_stock_threshold)
   const outOfStockItems = inventory.filter((item) => item.stock <= 0)
@@ -228,11 +252,13 @@ export default function AdminInventoryPage() {
   const resetForm = () => {
     setSelectedProduct("")
     setSelectedVariant(NONE)
-    setLocationType("global")
+    setSelectedSkuOption(null)
+    setLocationType("warehouse")
     setSelectedStore(NONE)
     setSelectedWarehouse(NONE)
     setQuantity("")
     setNote("")
+    setSubmitIdemKey(createClientIdempotencyKey())
   }
 
   const handleSubmit = async () => {
@@ -241,18 +267,25 @@ export default function AdminInventoryPage() {
       toast.error("请选择商品并输入有效数量")
       return
     }
+    if (variants.length > 0 && selectedVariant === NONE) {
+      toast.error(t("inventory.variant_required_hint"))
+      return
+    }
     if (actionType !== "adjust" && parsedQuantity <= 0) {
       toast.error("入库和出库数量必须大于 0")
       return
     }
     if (locationType === "store" && selectedStore === NONE) {
-      toast.error("请选择门店")
+      toast.error(t("inventory.location_required_hint"))
       return
     }
     if (locationType === "warehouse" && selectedWarehouse === NONE) {
-      toast.error("请选择仓库")
+      toast.error(t("inventory.location_required_hint"))
       return
     }
+
+    const idemKey = submitIdemKey || createClientIdempotencyKey()
+    if (!submitIdemKey) setSubmitIdemKey(idemKey)
 
     setSubmitting(true)
     try {
@@ -266,11 +299,12 @@ export default function AdminInventoryPage() {
           warehouse_id: locationType === "warehouse" ? selectedWarehouse : null,
           quantity: parsedQuantity,
           note,
+          idempotency_key: idemKey,
         }),
       })
       if (!res.ok) {
         const err = await res.json()
-        throw new Error(err.error || "操作失败")
+        throw new Error(typeof err.error === "string" ? err.error : err.error?.message || "操作失败")
       }
       toast.success(actionType === "in" ? "入库成功" : actionType === "out" ? "出库成功" : "库存已调整")
       setDialogOpen(false)
@@ -283,13 +317,26 @@ export default function AdminInventoryPage() {
     }
   }
 
-  const loadHistory = async (item: InventoryRecord) => {
+  const loadHistory = async (item: InventoryRecord, includeAll = false) => {
     const params = new URLSearchParams({ product_id: item.product_id })
-    if (item.variant_id) params.set("variant_id", item.variant_id)
+    params.set("variant_id", item.variant_id || "")
+    if (!includeAll) {
+      params.set("location_scope", "exact")
+      if (item.warehouse_id) params.set("warehouse_id", item.warehouse_id)
+      else if (item.store_id) params.set("store_id", item.store_id)
+      else {
+        params.set("warehouse_id", "")
+        params.set("store_id", "")
+      }
+    } else {
+      params.set("location_scope", "all")
+    }
+    setHistoryItem(item)
+    setHistoryIncludeAll(includeAll)
     setHistoryTitle([
       item.products?.title || "未知商品",
       item.variants ? variantLabel(item.variants) : null,
-      item.location_label || null,
+      includeAll ? null : (item.location_label || t("inventory.location_unattributed")),
     ].filter(Boolean).join(" / "))
     setHistoryLoading(true)
     setHistoryOpen(true)
@@ -378,18 +425,28 @@ export default function AdminInventoryPage() {
           </Card>
         </div>
 
-        <div className="flex items-center justify-between mb-4">
-          <Input
-            placeholder="搜索商品、SKU、条码、门店或仓库..."
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            className="w-80"
-          />
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              placeholder="搜索商品、SKU、条码、门店或仓库..."
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              className="w-80"
+            />
+            <Button
+              type="button"
+              variant={lowStockOnly ? "default" : "outline"}
+              size="sm"
+              onClick={() => setLowStockOnly((prev) => !prev)}
+            >
+              {t("inventory.low_stock_filter")} ({inventory.filter((i) => i.stock <= i.low_stock_threshold).length})
+            </Button>
+          </div>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={loadInventory}>
               <ArrowsClockwise className="h-4 w-4 mr-1" /> 刷新
             </Button>
-            <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+            <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (open && !submitIdemKey) setSubmitIdemKey(createClientIdempotencyKey()); }}>
               <DialogTrigger asChild>
                 <Button size="sm">
                   <Plus className="h-4 w-4 mr-1" /> 入库/出库
@@ -424,15 +481,17 @@ export default function AdminInventoryPage() {
                   </div>
 
                   <div>
-                    <Label>商品</Label>
-                    <Select value={selectedProduct} onValueChange={setSelectedProduct}>
-                      <SelectTrigger><SelectValue placeholder="选择商品" /></SelectTrigger>
-                      <SelectContent>
-                        {allProducts.map((product) => (
-                          <SelectItem key={product.id} value={product.id}>{product.title}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <Label>{t("products.picker_select")}</Label>
+                    <CatalogSkuPicker
+                      value={selectedSkuOption}
+                      selectedLabel={allProducts.find((p) => p.id === selectedProduct)?.title}
+                      onSelect={(opt) => {
+                        setSelectedSkuOption(opt)
+                        setSelectedProduct(opt.product_id)
+                        pendingVariantFromUrl.current = opt.variant_id || null
+                        setSelectedVariant(opt.variant_id || NONE)
+                      }}
+                    />
                   </div>
 
                   <div>
@@ -456,9 +515,8 @@ export default function AdminInventoryPage() {
                       <Select value={locationType} onValueChange={(value) => setLocationType(value as LocationType)}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="global">未指定地点</SelectItem>
-                          <SelectItem value="store">门店</SelectItem>
                           <SelectItem value="warehouse">仓库</SelectItem>
+                          <SelectItem value="store">门店</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
@@ -548,6 +606,11 @@ export default function AdminInventoryPage() {
                           <div className="flex items-center gap-2">
                             {item.store_id ? <Storefront className="h-4 w-4 text-blue-600" /> : item.warehouse_id ? <Warehouse className="h-4 w-4 text-slate-600" /> : <MapPin className="h-4 w-4 text-muted-foreground" />}
                             <span>{item.location_label || "未指定地点"}</span>
+                            {!item.store_id && !item.warehouse_id && (
+                              <Badge variant="outline" className="text-[11px] border-amber-300 text-amber-700">
+                                {t("inventory.location_unattributed")}
+                              </Badge>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell>
@@ -583,9 +646,21 @@ export default function AdminInventoryPage() {
         </Card>
 
         <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
-          <DialogContent className="max-w-2xl max-h-[70vh] overflow-y-auto">
+          <DialogContent className="max-w-3xl max-h-[75vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>库存变动历史 - {historyTitle}</DialogTitle>
+              <div className="flex items-center justify-between gap-2 pr-6">
+                <DialogTitle>库存变动历史 - {historyTitle}</DialogTitle>
+                {historyItem && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={historyIncludeAll ? "default" : "outline"}
+                    onClick={() => loadHistory(historyItem, !historyIncludeAll)}
+                  >
+                    {t("inventory.include_unattributed")}
+                  </Button>
+                )}
+              </div>
             </DialogHeader>
             {historyLoading ? (
               <div className="py-8 text-center text-sm text-muted-foreground">加载中...</div>
@@ -596,6 +671,7 @@ export default function AdminInventoryPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>类型</TableHead>
+                    <TableHead>{t("products.adjust_location_label")}</TableHead>
                     <TableHead>变动数量</TableHead>
                     <TableHead>变动前</TableHead>
                     <TableHead>变动后</TableHead>
@@ -604,12 +680,23 @@ export default function AdminInventoryPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {historyData.map((tx) => (
+                  {historyData.map((tx) => {
+                    const locLabel = tx.warehouse_name || tx.store_name || null
+                    return (
                     <TableRow key={tx.id}>
                       <TableCell>
                         <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${typeColor[tx.type] || "bg-gray-50 text-gray-600"}`}>
                           {typeLabel[tx.type] || tx.type}
                         </span>
+                      </TableCell>
+                      <TableCell>
+                        {locLabel ? (
+                          <span className="text-xs font-medium">{locLabel}</span>
+                        ) : (
+                          <Badge variant="outline" className="text-[11px] border-amber-300 text-amber-700">
+                            {t("inventory.location_unattributed")}
+                          </Badge>
+                        )}
                       </TableCell>
                       <TableCell className="font-medium">{tx.quantity}</TableCell>
                       <TableCell className="text-muted-foreground">{tx.before_stock}</TableCell>
@@ -619,7 +706,8 @@ export default function AdminInventoryPage() {
                         {new Date(tx.created_at).toLocaleString("zh-CN")}
                       </TableCell>
                     </TableRow>
-                  ))}
+                    )
+                  })}
                 </TableBody>
               </Table>
             )}

@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
 import { listInventory, stockIn, stockOut, adjustStock } from "@/services/admin/inventory-service"
+import { API_MESSAGES } from "@/lib/api-messages"
 
 // GET /api/admin/inventory
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest | Request) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     await requireUser(request)
-    const searchParams = request.nextUrl.searchParams
+    const searchParams = "nextUrl" in request && request.nextUrl ? request.nextUrl.searchParams : new URL(request.url).searchParams
     const result = await listInventory({
       productId: searchParams.get("product_id") || undefined,
       variantId: searchParams.has("variant_id") ? searchParams.get("variant_id") : undefined,
@@ -34,10 +35,20 @@ export async function POST(request: NextRequest) {
       warehouse_id?: string | null
       quantity: number
       note?: string
+      idempotency_key?: string
+      idempotencyKey?: string
     }
+    const idempotencyKey =
+      body.idempotency_key
+      || body.idempotencyKey
+      || request.headers.get("idempotency-key")
+      || null
 
     if (!product_id || quantity === undefined) {
       return NextResponse.json({ error: "product_id and quantity are required" }, { status: 400 })
+    }
+    if (!store_id && !warehouse_id) {
+      return NextResponse.json({ error: API_MESSAGES.inventoryLocationRequired }, { status: 400 })
     }
 
     const target = {
@@ -46,17 +57,23 @@ export async function POST(request: NextRequest) {
       storeId: store_id || null,
       warehouseId: warehouse_id || null,
     }
+    const options = {
+      idempotencyKey,
+      requireExplicitLocation: true,
+      requireVariantIfMulti: true,
+    }
+    const actorId = user.staffId || user.id
 
     let result
     switch (action) {
       case "in":
-        result = await stockIn(target, quantity, note, user.id)
+        result = await stockIn(target, quantity, note, actorId, options)
         break
       case "out":
-        result = await stockOut(target, quantity, note, user.id)
+        result = await stockOut(target, quantity, note, actorId, options)
         break
       case "adjust":
-        result = await adjustStock(target, quantity, note, user.id)
+        result = await adjustStock(target, quantity, note, actorId, options)
         break
       default:
         return NextResponse.json({ error: "action must be 'in', 'out', or 'adjust'" }, { status: 400 })

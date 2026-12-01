@@ -1,7 +1,9 @@
 ﻿import { db } from "@/lib/db";
 import { products } from "@/storage/database/shared/schema";
-import { eq } from "drizzle-orm";
+import { and, eq, or } from "drizzle-orm";
 import type { Metadata } from "next";
+import { permanentRedirect } from "next/navigation";
+import { resolveStorefrontProduct } from "@/services/products/product-service";
 
 type Props = {
   params: Promise<{ id: string }>;
@@ -27,7 +29,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
         image_key: products.image_key,
       })
       .from(products)
-      .where(eq(products.id, id))
+      .where(and(eq(products.status, "active"), or(eq(products.id, id), eq(products.slug, id))))
       .limit(1);
 
     if (!product) {
@@ -55,10 +57,17 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   }
 }
 
-export default function ProductLayout({
+export default async function ProductLayout({
+  params,
   children,
 }: {
+  params: Promise<{ id: string }>;
   children: React.ReactNode;
 }) {
+  const { id } = await params;
+  const resolved = await resolveStorefrontProduct(id).catch(() => null);
+  if (resolved?.kind === "redirect") {
+    permanentRedirect(resolved.location);
+  }
   return children;
 }

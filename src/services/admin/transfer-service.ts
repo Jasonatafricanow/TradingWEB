@@ -76,7 +76,9 @@ export interface TransferDependencies {
   insertInventory(input: TransferInventoryTarget & { id: string; stock: number }, tx: DbTx): Promise<boolean>;
   updateInventory(id: string, stock: number, tx: DbTx): Promise<void>;
   insertInventoryTransaction(input: {
-    id: string; productId: string; variantId: string | null; type: string; quantity: number;
+    id: string; productId: string; variantId: string | null;
+    inventoryId?: string | null; storeId?: string | null; warehouseId?: string | null;
+    type: string; quantity: number;
     beforeStock: number; afterStock: number; operatorId: string; referenceId: string; note: string;
   }, tx: DbTx): Promise<void>;
   insertTransfer(header: TransferHeader, tx: DbTx): Promise<void>;
@@ -186,6 +188,9 @@ const databaseTransferDependencies: TransferDependencies = {
       id: input.id,
       product_id: input.productId,
       variant_id: input.variantId,
+      inventory_id: input.inventoryId ?? null,
+      store_id: input.storeId ?? null,
+      warehouse_id: input.warehouseId ?? null,
       type: input.type,
       quantity: input.quantity,
       before_stock: input.beforeStock,
@@ -428,6 +433,7 @@ export async function approveTransfer(
       await dependencies.updateInventory(row.id, row.stock - item.quantity, tx);
       await dependencies.insertInventoryTransaction({
         id: dependencies.newId(), productId: item.productId, variantId: item.variantId,
+        inventoryId: row.id, storeId: sourceStoreId, warehouseId: transfer.fromWarehouseId,
         type: "transfer_out", quantity: item.quantity, beforeStock: row.stock, afterStock: row.stock - item.quantity,
         operatorId, referenceId: transferId, note: `Transfer out: ${transfer.referenceNo}`,
       }, tx);
@@ -480,6 +486,7 @@ export async function completeTransfer(
       await dependencies.updateInventory(row.id, row.stock + item.quantity, tx);
       await dependencies.insertInventoryTransaction({
         id: dependencies.newId(), productId: item.productId, variantId: item.variantId,
+        inventoryId: row.id, storeId: destinationStoreId, warehouseId: transfer.toWarehouseId,
         type: "transfer_in", quantity: item.quantity, beforeStock: row.stock, afterStock: row.stock + item.quantity,
         operatorId, referenceId: transferId, note: `Transfer in: ${transfer.referenceNo}`,
       }, tx);
@@ -518,6 +525,7 @@ export async function cancelTransfer(
         await dependencies.updateInventory(row.id, row.stock + item.quantity, tx);
         await dependencies.insertInventoryTransaction({
           id: dependencies.newId(), productId: item.productId, variantId: item.variantId,
+          inventoryId: row.id, storeId: sourceStoreId, warehouseId: transfer.fromWarehouseId,
           type: "transfer_revert", quantity: item.quantity, beforeStock: row.stock, afterStock: row.stock + item.quantity,
           operatorId, referenceId: transferId, note: `Transfer cancelled: ${transfer.referenceNo}`,
         }, tx);

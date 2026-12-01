@@ -4,7 +4,8 @@ import { asc, and, eq, notInArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { productImages, products } from "@/storage/database/shared/schema";
-import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
+import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { logActionSafely } from "@/services/admin/audit-service";
 import { API_MESSAGES } from "@/lib/api-messages";
 
 interface ProductImageInput {
@@ -54,6 +55,7 @@ export async function PUT(
 ) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request).catch(() => null);
     const { id } = await params;
     const body = await request.json();
     const images = Array.isArray(body.images) ? (body.images as ProductImageInput[]) : [];
@@ -117,6 +119,14 @@ export async function PUT(
     if (data.notFound) {
       return NextResponse.json({ error: "Product not found" }, { status: 404 });
     }
+
+    await logActionSafely({
+      userId: user?.staffId || user?.id || null,
+      action: "product.images_update",
+      entityType: "product",
+      entityId: id,
+      details: { image_count: data.data.length },
+    });
 
     return NextResponse.json({ data: data.data });
   } catch (err) {

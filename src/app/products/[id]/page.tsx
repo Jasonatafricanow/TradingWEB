@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import Image from "next/image";
 import { useI18n } from "@/contexts/i18n-context";
 import { useCart } from "@/contexts/cart-context";
@@ -126,11 +126,13 @@ const deliveryIcons: Record<string, React.ReactNode> = {
 
 export default function ProductDetailPage() {
   const params = useParams();
+  const router = useRouter();
   const { t, locale } = useI18n();
   const { addItem } = useCart();
   const { openCart } = useUI();
   const { format: formatPrice } = useCurrency();
   const [product, setProduct] = useState<Product | null>(null);
+  const [archivedInfo, setArchivedInfo] = useState<{ category_id?: string | null; category_name?: string | null } | null>(null);
   const [loading, setLoading] = useState(true);
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [recommendations, setRecommendations] = useState<ProductRecommendation[]>([]);
@@ -227,6 +229,18 @@ export default function ProductDetailPage() {
       try {
         const res = await fetch(`/api/products/${params.id as string}`);
         const result = await res.json();
+        if (result.redirect_to) {
+          router.replace(result.redirect_to);
+          return;
+        }
+        if (res.status === 410 || result.archived) {
+          setArchivedInfo({
+            category_id: result.category_id ?? null,
+            category_name: result.category_name ?? null,
+          });
+          setProduct(null);
+          return;
+        }
         if (result.error) throw new Error(result.error);
         const nextProduct = result.data as Product | null;
         setProduct(nextProduct);
@@ -247,7 +261,7 @@ export default function ProductDetailPage() {
       }
     }
     fetchProduct();
-  }, [params.id]);
+  }, [params.id, router]);
 
   function getLocalizedField(field: string): string {
     if (!product) return "";
@@ -389,10 +403,12 @@ export default function ProductDetailPage() {
           <Package className="h-7 w-7" />
         </span>
         <h1 className="mt-5 font-display text-2xl font-medium">
-          {t("product.not_found")}
+          {archivedInfo ? (archivedInfo.category_name || t("product.not_found")) : t("product.not_found")}
         </h1>
         <Button asChild className="mt-6">
-          <Link href="/products">{t("product.back_to_list")}</Link>
+          <Link href={archivedInfo?.category_id ? `/products?category=${encodeURIComponent(archivedInfo.category_id)}` : "/products"}>
+            {t("product.back_to_list")}
+          </Link>
         </Button>
       </div>
     );
