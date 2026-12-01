@@ -130,6 +130,7 @@ const purchaseOrderCreateSchema = z.object({
   store_id: identifier,
   location_id: identifier.nullable(),
   supplier: z.string().trim().min(1).max(200),
+  supplier_id: identifier.nullable().optional(),
   items: z.array(purchaseOrderItemSchema).min(1).max(200)
     .refine(hasUniqueProductVariants, "items must not contain duplicate product/variant lines"),
 }).strict();

@@ -13,6 +13,7 @@ import {
   products,
   productVariants,
   stores,
+  suppliers,
 } from "@/storage/database/shared/schema";
 import { enqueuePosAuditEvent, type EnqueuePosAuditEvent } from "./pos-audit-outbox-service";
 import { consumeApprovalToken } from "./pos-approval-service";
@@ -29,7 +30,8 @@ export interface PosPurchaseOrderRecord {
   id: string;
   number: string;
   supplier: string;
-  storeId: string;
+  supplierId?: string | null;
+  storeId: string | null;
   locationId: string | null;
   status: string;
   createdBy: string;
@@ -61,6 +63,7 @@ export interface PosPurchaseDependencies {
   transaction<T>(work: (tx: DbTx) => Promise<T>): Promise<T>;
   runIdempotent<T>(input: IdempotencyInput, work: () => Promise<T>, completion?: IdempotencyCompletion<T>): Promise<T>;
   getStoreLocation(storeId: string, tx?: DbTx): Promise<{ storeId: string; warehouseId: string | null; active: boolean } | null>;
+  validateActiveSupplier?(supplierId: string, tx: DbTx): Promise<{ id: string; name: string; active: boolean } | null>;
   validateProductVariant(productId: string, variantId: string | null, tx: DbTx): Promise<{
     productTitle: string; variantTitle: string | null; sku: string | null;
   } | null>;
@@ -77,8 +80,9 @@ export interface PosPurchaseDependencies {
   }, tx: DbTx): Promise<boolean>;
   updateInventory(id: string, stock: number, tx: DbTx): Promise<void>;
   insertInventoryTransaction(input: {
-    id: string; productId: string; variantId: string | null; quantity: number;
-    beforeStock: number; afterStock: number; operatorId: string; referenceType: string; referenceId: string;
+    id: string; productId: string; variantId: string | null;
+    inventoryId?: string | null; storeId?: string | null; warehouseId?: string | null;
+    quantity: number; beforeStock: number; afterStock: number; operatorId: string; referenceType: string; referenceId: string;
   }, tx: DbTx): Promise<void>;
   markItemsReceived(orderId: string, tx: DbTx): Promise<void>;
   markOrderReceived(orderId: string, receivedBy: string, receivedAt: Date, tx: DbTx): Promise<void>;
@@ -94,6 +98,7 @@ function toOrder(row: typeof posPurchaseOrders.$inferSelect): PosPurchaseOrderRe
     id: row.id,
     number: row.number,
     supplier: row.supplier,
+    supplierId: row.supplier_id ?? null,
     storeId: row.store_id,
     locationId: row.location_id,
     status: row.status,
@@ -105,7 +110,10 @@ function toOrder(row: typeof posPurchaseOrders.$inferSelect): PosPurchaseOrderRe
   };
 }
 
-type PurchaseItemDisplayRow = typeof posPurchaseOrderItems.$inferSelect & {
+type PurchaseItemDisplayRow = Pick<
+  typeof posPurchaseOrderItems.$inferSelect,
+  "id" | "purchase_order_id" | "product_id" | "variant_id" | "ordered_qty" | "received_qty" | "unit_cost"
+> & {
   productTitle?: string | null;
   variantTitle?: string | null;
   sku?: string | null;
@@ -167,6 +175,11 @@ const databasePurchaseDependencies: PosPurchaseDependencies = {
     const [row] = tx ? await query.for("update").limit(1) : await query.limit(1);
     return row ? { storeId: row.id, warehouseId: row.warehouseId, active: row.status === "active" } : null;
   },
+  async validateActiveSupplier(supplierId, tx) {
+    const [row] = await tx.select({ id: suppliers.id, name: suppliers.name, active: suppliers.is_active })
+      .from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
+    return row ? { id: row.id, name: row.name, active: Boolean(row.active) } : null;
+  },
   async validateProductVariant(productId, variantId, tx) {
     const [product] = await tx.select({ title: products.title, sku: products.barcode })
       .from(products).where(eq(products.id, productId)).limit(1);
@@ -207,6 +220,7 @@ const databasePurchaseDependencies: PosPurchaseDependencies = {
       id: order.id,
       number: order.number,
       supplier: order.supplier,
+      supplier_id: order.supplierId ?? null,
       store_id: order.storeId,
       location_id: order.locationId,
       status: order.status,
@@ -273,6 +287,9 @@ const databasePurchaseDependencies: PosPurchaseDependencies = {
       id: input.id,
       product_id: input.productId,
       variant_id: input.variantId,
+      inventory_id: input.inventoryId ?? null,
+      store_id: input.storeId ?? null,
+      warehouse_id: input.warehouseId ?? null,
       type: "in",
       quantity: input.quantity,
       before_stock: input.beforeStock,
@@ -334,6 +351,7 @@ function orderDto(order: PosPurchaseOrderRecord, items: PosPurchaseOrderItemReco
     id: order.id,
     number: order.number,
     supplier: order.supplier,
+    supplier_id: order.supplierId ?? null,
     store_id: order.storeId,
     location_id: order.locationId,
     status: order.status,
@@ -378,6 +396,7 @@ export async function createPosPurchaseOrder(
     store_id: input.store_id,
     location_id: input.location_id,
     supplier: input.supplier,
+    ...(input.supplier_id ? { supplier_id: input.supplier_id } : {}),
     items: input.items,
   });
   return dependencies.runIdempotent({
@@ -387,11 +406,24 @@ export async function createPosPurchaseOrder(
     requestHash,
   }, () => dependencies.transaction(async (tx) => {
     await requireStoreLocation(input.store_id, input.location_id, dependencies, tx);
+    let resolvedSupplierName = input.supplier;
+    const resolvedSupplierId = input.supplier_id ?? null;
+    if (resolvedSupplierId && dependencies.validateActiveSupplier) {
+      const supplierRow = await dependencies.validateActiveSupplier(resolvedSupplierId, tx);
+      if (!supplierRow) {
+        throw new PosApiError("SUPPLIER_NOT_FOUND", "Supplier not found", 404);
+      }
+      if (!supplierRow.active) {
+        throw new PosApiError("SUPPLIER_INACTIVE", "Supplier is inactive and cannot accept new purchase orders", 409);
+      }
+      resolvedSupplierName = supplierRow.name;
+    }
     const createdAt = dependencies.now();
     const order: PosPurchaseOrderRecord = {
       id: dependencies.newId(),
       number: dependencies.newNumber(createdAt),
-      supplier: input.supplier,
+      supplier: resolvedSupplierName,
+      supplierId: resolvedSupplierId,
       storeId: input.store_id,
       locationId: input.location_id,
       status: "ordered",
@@ -454,7 +486,7 @@ export async function receivePosPurchaseOrder(
     const approvedBy = await dependencies.consumeApprovalToken(input.approval_token!, "receive", requestHash, input.store_id, tx);
     if (approvedBy === input.operator.staffId) throw new PosApiError('INDEPENDENT_APPROVER_REQUIRED', 'Approval must be issued by another authorized staff member', 403);
     const order = await dependencies.lockOrder(input.purchase_order_id, tx);
-    if (!order || order.storeId !== input.operator.storeId) {
+    if (!order || !order.storeId || order.storeId !== input.operator.storeId) {
       throw new PosApiError("PURCHASE_ORDER_NOT_FOUND", "Purchase order not found", 404);
     }
     if (order.status === "received") {
@@ -494,6 +526,9 @@ export async function receivePosPurchaseOrder(
         id: dependencies.newId(),
         productId: item.productId,
         variantId: item.variantId,
+        inventoryId: inventoryRow.id,
+        storeId: order.storeId,
+        warehouseId: order.locationId,
         quantity: item.orderedQty,
         beforeStock: inventoryRow.stock,
         afterStock,

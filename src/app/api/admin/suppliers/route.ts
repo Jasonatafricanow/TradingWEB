@@ -1,0 +1,34 @@
+import { NextRequest, NextResponse } from "next/server";
+import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { createSupplier, listSuppliers } from "@/services/admin/supplier-service";
+
+export async function GET(request: NextRequest) {
+  try {
+    await requireStaffRole(request, ["admin", "operator"]);
+    const { searchParams } = new URL(request.url);
+    const search = searchParams.get("search") || undefined;
+    const activeParam = searchParams.get("active");
+    const active =
+      activeParam === "true" ? true : activeParam === "false" ? false : undefined;
+
+    const data = await listSuppliers({ search, active });
+    return NextResponse.json({ data });
+  } catch (err) {
+    return errorResponse(err);
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request).catch(() => null);
+    const body = await request.json();
+    const data = await createSupplier(body, {
+      id: user?.id ?? null,
+      staffId: user?.staffId ?? null,
+    });
+    return NextResponse.json({ data }, { status: 201 });
+  } catch (err) {
+    return errorResponse(err);
+  }
+}

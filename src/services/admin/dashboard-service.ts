@@ -51,12 +51,15 @@ export async function getDashboardStats() {
       pendingRefunds,
       lowStockItems,
       failedImportJobs,
+      historicalFailedImportJobs,
       runningImportSessions,
       todayPosRevenue,
       offlinePendingOrders,
       todayDelivery,
       deliveryFailed,
       needsPtProducts,
+      openTasks,
+      overduePos,
     ] = await Promise.all([
       queryNumber(
         `SELECT COUNT(*) AS value
@@ -69,7 +72,15 @@ export async function getDashboardStats() {
         "SELECT COUNT(*) AS value FROM refunds WHERE status IN ('pending','approved')"
       ),
       queryNumber(
-        "SELECT COUNT(*) AS value FROM inventory WHERE stock <= low_stock_threshold"
+        `SELECT COUNT(*) AS value
+         FROM inventory inv
+         INNER JOIN products p ON p.id = inv.product_id
+         WHERE p.type = 'physical'
+           AND COALESCE(p.publish_status, 'published') != 'archived'
+           AND inv.stock <= inv.low_stock_threshold`
+      ),
+      queryNumber(
+        "SELECT COUNT(*) AS value FROM import_sessions WHERE status = 'failed'"
       ),
       queryNumber(
         "SELECT COUNT(*) AS value FROM import_jobs WHERE status = 'failed'"
@@ -106,6 +117,15 @@ export async function getDashboardStats() {
          WHERE NULLIF(TRIM(COALESCE(title_pt, '')), '') IS NULL
            OR NULLIF(TRIM(COALESCE(description_pt, '')), '') IS NULL`
       ),
+      queryNumber(
+        `SELECT COUNT(*) AS value FROM admin_tasks WHERE status IN ('open', 'in_progress')`
+      ),
+      queryNumber(
+        `SELECT COUNT(*) AS value FROM pos_purchase_orders
+         WHERE status IN ('ordered', 'partially_received')
+           AND expected_arrival_at IS NOT NULL
+           AND expected_arrival_at < NOW()`
+      ),
     ]);
 
     return {
@@ -120,12 +140,15 @@ export async function getDashboardStats() {
       pendingRefunds,
       lowStockItems,
       failedImportJobs,
+      historicalFailedImportJobs,
       runningImportSessions,
       todayPosRevenue,
       offlinePendingOrders,
       todayDelivery,
       deliveryFailed,
       needsPtProducts,
+      openTasks,
+      overduePos,
       recentOrders,
     };
   } catch (error) {
