@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import { useState, useEffect } from "react";
+import { useI18n } from "@/contexts/i18n-context";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -11,7 +12,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { PageHeader } from "../../_components";
 import { Download, Spinner } from "@phosphor-icons/react";
 
 interface Category {
@@ -21,9 +21,12 @@ interface Category {
 }
 
 export default function AdminProductsExportPage() {
+  const { t } = useI18n();
   const [categories, setCategories] = useState<Category[]>([]);
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [viewFilter, setViewFilter] = useState("all");
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
@@ -48,6 +51,8 @@ export default function AdminProductsExportPage() {
       const params = new URLSearchParams();
       if (categoryFilter !== "all") params.set("category", categoryFilter);
       if (statusFilter !== "all") params.set("status", statusFilter);
+      if (typeFilter !== "all") params.set("type", typeFilter);
+      if (viewFilter !== "all") params.set("view", viewFilter);
 
       const queryString = params.toString();
       const url = "/api/admin/products/export" + (queryString ? "?" + queryString : "");
@@ -123,6 +128,39 @@ export default function AdminProductsExportPage() {
                     <SelectItem value="sold">已售罄 (Sold)</SelectItem>
                   </SelectContent>
                 </Select>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label>{t("products.export_filter_type")}</Label>
+                  <Select value={typeFilter} onValueChange={setTypeFilter}>
+                    <SelectTrigger>
+                      <SelectValue placeholder={t("products.export_all_types")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{t("products.export_all_types")}</SelectItem>
+                      <SelectItem value="physical">{t("products.export_type_physical")}</SelectItem>
+                      <SelectItem value="virtual">{t("products.export_type_virtual")}</SelectItem>
+                      <SelectItem value="service">{t("products.export_type_service")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>{t("products.export_filter_view")}</Label>
+                  <Select value={viewFilter} onValueChange={setViewFilter}>
+                    <SelectTrigger>
+                      <SelectValue placeholder={t("products.export_all_views")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{t("products.export_all_views")}</SelectItem>
+                      <SelectItem value="missing_cost">{t("products.view_missing_cost")}</SelectItem>
+                      <SelectItem value="variant_out_of_stock">{t("products.view_variant_out_of_stock")}</SelectItem>
+                      <SelectItem value="needs_pt">{t("products.view_needs_pt")}</SelectItem>
+                      <SelectItem value="needs_seo">{t("products.view_needs_seo")}</SelectItem>
+                      <SelectItem value="needs_media">{t("products.view_needs_media")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
 
               <Button onClick={handleExport} disabled={exporting} className="gap-2 w-full sm:w-auto">

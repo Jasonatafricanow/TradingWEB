@@ -1,6 +1,6 @@
 import { posTransaction } from "./pos-idempotency-service";
 import { db } from '@/lib/db';
-import { and, eq, isNull, or } from 'drizzle-orm';
+import { and, eq, isNull, ne, or } from 'drizzle-orm';
 import {
   inventory,
   inventoryTransactions,
@@ -18,6 +18,10 @@ import { consumeApprovalToken } from './pos-approval-service';
 import { enqueuePosAuditEvent, type EnqueuePosAuditEvent } from './pos-audit-outbox-service';
 import { runIdempotent, type IdempotencyCompletion, type IdempotencyInput } from './pos-idempotency-service';
 import { createTransfer, type CreateTransferParams, type TransferResult } from './transfer-service';
+import {
+  runLocationInventoryMutation,
+  type LocationInventoryMutationHooks,
+} from './location-inventory-service';
 
 type SqlValue = string | number | null;
 type InventoryRow = Record<string, unknown>;
@@ -241,55 +245,77 @@ export async function getInventoryByProduct(productId: string) {
   }
 }
 
-export async function updateStock(inventoryId: string, stock: number, operatorId?: string) {
-  if (stock < 0) throw new Error('库存不能为负数');
-  const [current] = await db.select().from(inventory).where(eq(inventory.id, inventoryId)).limit(1);
-  if (!current) throw new Error('Inventory record not found');
-  await db.update(inventory).set({ stock, updated_at: new Date() }).where(eq(inventory.id, inventoryId));
-  if (stock !== current.stock) {
-    await recordInventoryTransaction({
-      product_id: current.product_id,
-      variant_id: current.variant_id,
-      type: 'adjust',
-      quantity: Math.abs(stock - current.stock),
-      before_stock: current.stock,
-      after_stock: stock,
-      note: 'manual set',
-      operator_id: operatorId ?? null,
-    });
-  }
-  return getJoinedInventoryById(inventoryId);
+export interface InventoryMutationOptions {
+  idempotencyKey?: string | null;
+  requireExplicitLocation?: boolean;
+  requireVariantIfMulti?: boolean;
+  referenceType?: string | null;
+  referenceId?: string | null;
+  hooks?: LocationInventoryMutationHooks;
+}
+
+export async function updateStock(
+  inventoryId: string,
+  stock: number,
+  operatorId?: string,
+  options: InventoryMutationOptions = {},
+) {
+  if (!Number.isInteger(stock) || stock < 0) throw new Error('库存不能为负数');
+  const result = await runLocationInventoryMutation({
+    inventoryId,
+    mode: 'adjust',
+    quantity: stock,
+    note: 'manual set',
+    operatorId: operatorId ?? null,
+    idempotencyKey: options.idempotencyKey ?? null,
+    referenceType: options.referenceType ?? null,
+    referenceId: options.referenceId ?? null,
+  }, options.hooks);
+  return getJoinedInventoryById(result.inventory_id);
 }
 
 export async function adjustStock(
   target: string | InventoryTarget,
   targetStock: number,
   reason?: string,
-  operatorId?: string
+  operatorId?: string,
+  options: InventoryMutationOptions = {},
 ) {
   if (!Number.isInteger(targetStock) || targetStock < 0) throw new Error('目标库存必须是非负整数');
   const normalized = normalizeTarget(target);
-  const current = await findOrCreateInventoryRecord(normalized);
-
-  await db.update(inventory)
-    .set({ stock: targetStock, updated_at: new Date() })
-    .where(eq(inventory.id, current.id));
-
-  await recordInventoryTransaction({
-    product_id: current.product_id,
-    variant_id: current.variant_id,
-    type: 'adjust',
-    quantity: Math.abs(targetStock - current.stock),
-    before_stock: current.stock,
-    after_stock: targetStock,
+  const result = await runLocationInventoryMutation({
+    productId: normalized.productId,
+    variantId: normalized.variantId,
+    storeId: normalized.storeId,
+    warehouseId: normalized.warehouseId,
+    mode: 'adjust',
+    quantity: targetStock,
     note: reason || 'manual set',
-    operator_id: operatorId ?? null,
-  });
+    operatorId: operatorId ?? null,
+    idempotencyKey: options.idempotencyKey ?? null,
+    requireExplicitLocation: options.requireExplicitLocation,
+    requireVariantIfMulti: options.requireVariantIfMulti,
+    referenceType: options.referenceType ?? null,
+    referenceId: options.referenceId ?? null,
+  }, options.hooks);
 
-  return getJoinedInventoryById(current.id);
+  const joined = await getJoinedInventoryById(result.inventory_id);
+  return joined ? { ...joined, deduplicated: result.deduplicated, transaction_id: result.transaction_id } : joined;
 }
 
-export async function getStockTransactions(productId?: string, limit = 100, variantId?: string | null) {
+export interface TransactionLocationFilters {
+  warehouseId?: string | null;
+  storeId?: string | null;
+  locationScope?: 'exact' | 'all';
+  unattributedOnly?: boolean;
+}
+
+export async function getStockTransactions(
+  productId?: string,
+  limit = 100,
+  variantId?: string | null,
+  locationFilters: TransactionLocationFilters = {},
+) {
   try {
     const where: string[] = [];
     const params: SqlValue[] = [];
@@ -300,16 +326,38 @@ export async function getStockTransactions(productId?: string, limit = 100, vari
     if (variantId !== undefined) {
       addNullableColumnMatch(where, params, 'tx.variant_id', variantId);
     }
+    if (locationFilters.unattributedOnly) {
+      where.push('tx.warehouse_id IS NULL AND tx.store_id IS NULL');
+    } else if (locationFilters.locationScope === 'exact') {
+      if (locationFilters.warehouseId !== undefined) {
+        addNullableColumnMatch(where, params, 'tx.warehouse_id', locationFilters.warehouseId);
+      }
+      if (locationFilters.storeId !== undefined) {
+        addNullableColumnMatch(where, params, 'tx.store_id', locationFilters.storeId);
+      }
+    } else {
+      if (locationFilters.warehouseId !== undefined) {
+        addNullableColumnMatch(where, params, 'tx.warehouse_id', locationFilters.warehouseId);
+      }
+      if (locationFilters.storeId !== undefined) {
+        addNullableColumnMatch(where, params, 'tx.store_id', locationFilters.storeId);
+      }
+    }
     const [rows] = await db.$client.execute(
       `SELECT
         tx.*,
         p.title AS product_title,
         v.title AS variant_title,
         v.sku AS variant_sku,
-        v.barcode AS variant_barcode
+        v.barcode AS variant_barcode,
+        w.name AS warehouse_name,
+        s.name AS store_name,
+        CASE WHEN tx.warehouse_id IS NULL AND tx.store_id IS NULL THEN 0 ELSE 1 END AS location_attributed
       FROM inventory_transactions tx
       LEFT JOIN products p ON tx.product_id = p.id
       LEFT JOIN product_variants v ON tx.variant_id = v.id
+      LEFT JOIN warehouses w ON tx.warehouse_id = w.id
+      LEFT JOIN stores s ON tx.store_id = s.id
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY tx.created_at DESC LIMIT ?`,
       [...params, String(limit)]
@@ -348,85 +396,78 @@ export async function getOutOfStockItems() {
 }
 
 export async function bulkUpdateStock(updates: { inventoryId: string; stock: number }[], operatorId?: string) {
-  try {
+  await db.transaction(async () => {
     for (const u of updates) {
       await updateStock(u.inventoryId, u.stock, operatorId);
     }
-    return { updated: updates.length };
-  } catch (error) {
-    throw error;
-  }
+  });
+  return { updated: updates.length };
 }
 
 export async function stockIn(
   target: string | InventoryTarget,
   quantity: number,
   note?: string,
-  operatorId?: string
+  operatorId?: string,
+  options: InventoryMutationOptions = {},
 ) {
   if (!Number.isInteger(quantity) || quantity <= 0) throw new Error('数量必须大于 0');
   const normalized = normalizeTarget(target);
-  const rec = await findOrCreateInventoryRecord(normalized);
-
-  await db.$client.execute(
-    'UPDATE inventory SET stock = stock + ?, updated_at = NOW() WHERE id = ?',
-    [quantity, rec.id]
-  );
-  const [rows] = await db.$client.execute('SELECT stock FROM inventory WHERE id = ? LIMIT 1', [rec.id]);
-  const afterStock = Number((rows as Array<{ stock: number }>)[0]?.stock ?? rec.stock + quantity);
-
-  await recordInventoryTransaction({
-    product_id: rec.product_id,
-    variant_id: rec.variant_id,
-    type: 'in',
+  const result = await runLocationInventoryMutation({
+    productId: normalized.productId,
+    variantId: normalized.variantId,
+    storeId: normalized.storeId,
+    warehouseId: normalized.warehouseId,
+    mode: 'in',
     quantity,
-    before_stock: afterStock - quantity,
-    after_stock: afterStock,
     note: note ?? null,
-    operator_id: operatorId ?? null,
-  });
+    operatorId: operatorId ?? null,
+    idempotencyKey: options.idempotencyKey ?? null,
+    requireExplicitLocation: options.requireExplicitLocation,
+    requireVariantIfMulti: options.requireVariantIfMulti,
+    referenceType: options.referenceType ?? null,
+    referenceId: options.referenceId ?? null,
+  }, options.hooks);
 
-  return getJoinedInventoryById(rec.id);
+  const joined = await getJoinedInventoryById(result.inventory_id);
+  return joined ? { ...joined, deduplicated: result.deduplicated, transaction_id: result.transaction_id } : joined;
 }
 
 export async function stockOut(
   target: string | InventoryTarget,
   quantity: number,
   note?: string,
-  operatorId?: string
+  operatorId?: string,
+  options: InventoryMutationOptions = {},
 ) {
   if (!Number.isInteger(quantity) || quantity <= 0) throw new Error('数量必须大于 0');
   const normalized = normalizeTarget(target);
-  const rec = await findInventoryRecord(normalized);
-  if (!rec) throw new Error('库存不足');
-
-  const [res] = await db.$client.execute(
-    'UPDATE inventory SET stock = stock - ?, updated_at = NOW() WHERE id = ? AND stock >= ?',
-    [quantity, rec.id, quantity]
-  );
-  if (((res as { affectedRows?: number }).affectedRows ?? 0) === 0) {
-    throw new Error('库存不足');
-  }
-
-  const [rows] = await db.$client.execute('SELECT stock FROM inventory WHERE id = ? LIMIT 1', [rec.id]);
-  const afterStock = Number((rows as Array<{ stock: number }>)[0]?.stock ?? rec.stock - quantity);
-
-  await recordInventoryTransaction({
-    product_id: rec.product_id,
-    variant_id: rec.variant_id,
-    type: 'out',
+  const result = await runLocationInventoryMutation({
+    productId: normalized.productId,
+    variantId: normalized.variantId,
+    storeId: normalized.storeId,
+    warehouseId: normalized.warehouseId,
+    mode: 'out',
     quantity,
-    before_stock: afterStock + quantity,
-    after_stock: afterStock,
     note: note ?? null,
-    operator_id: operatorId ?? null,
-  });
+    operatorId: operatorId ?? null,
+    idempotencyKey: options.idempotencyKey ?? null,
+    requireExplicitLocation: options.requireExplicitLocation,
+    requireVariantIfMulti: options.requireVariantIfMulti,
+    referenceType: options.referenceType ?? null,
+    referenceId: options.referenceId ?? null,
+  }, options.hooks);
 
-  return getJoinedInventoryById(rec.id);
+  const joined = await getJoinedInventoryById(result.inventory_id);
+  return joined ? { ...joined, deduplicated: result.deduplicated, transaction_id: result.transaction_id } : joined;
 }
 
-export async function listTransactions(productId?: string, variantId?: string | null) {
-  return getStockTransactions(productId, 100, variantId);
+export async function listTransactions(
+  productId?: string,
+  variantId?: string | null,
+  locationFilters: TransactionLocationFilters = {},
+) {
+  return getStockTransactions(productId, 100, variantId, locationFilters);
 }
 
 // ==================== authenticated POS inventory boundary ====================
@@ -466,8 +507,9 @@ export interface PosInventoryDependencies {
   insertInventory(record: PosInventoryRecord, tx: DbTx): Promise<boolean>;
   updateInventory(id: string, stock: number, tx: DbTx): Promise<void>;
   insertInventoryTransaction(input: {
-    id: string; productId: string; variantId: string | null; quantity: number;
-    beforeStock: number; afterStock: number; note: string | null; operatorId: string;
+    id: string; productId: string; variantId: string | null;
+    inventoryId?: string | null; storeId?: string | null; warehouseId?: string | null;
+    quantity: number; beforeStock: number; afterStock: number; note: string | null; operatorId: string;
     referenceType: string; referenceId: string;
   }, tx: DbTx): Promise<void>;
   consumeApprovalToken(token: string, operation: string, resourceHash: string, storeId: string, tx: DbTx): Promise<string>;
@@ -535,12 +577,12 @@ const databasePosInventoryDependencies: PosInventoryDependencies = {
   },
   async listLocations() {
     const rows = await db.select({ id: warehouses.id, name: warehouses.name, type: warehouses.type, active: warehouses.is_active })
-      .from(warehouses).where(eq(warehouses.is_active, true));
+      .from(warehouses).where(and(eq(warehouses.is_active, true), ne(warehouses.type, 'supplier')));
     return rows;
   },
   async locationExists(locationId) {
     const [row] = await db.select({ id: warehouses.id }).from(warehouses)
-      .where(and(eq(warehouses.id, locationId), eq(warehouses.is_active, true))).limit(1);
+      .where(and(eq(warehouses.id, locationId), eq(warehouses.is_active, true), ne(warehouses.type, 'supplier'))).limit(1);
     return Boolean(row);
   },
   async validateProductVariant(productId, variantId, tx) {
@@ -604,6 +646,9 @@ const databasePosInventoryDependencies: PosInventoryDependencies = {
       id: input.id,
       product_id: input.productId,
       variant_id: input.variantId,
+      inventory_id: input.inventoryId ?? null,
+      store_id: input.storeId ?? null,
+      warehouse_id: input.warehouseId ?? null,
       type: 'adjust',
       quantity: Math.abs(input.quantity),
       before_stock: input.beforeStock,
@@ -772,6 +817,9 @@ export async function adjustPosInventory(
       id: dependencies.newId(),
       productId: row.productId,
       variantId: row.variantId,
+      inventoryId: row.id,
+      storeId: row.storeId,
+      warehouseId: row.warehouseId,
       quantity: input.delta,
       beforeStock: row.stock,
       afterStock,

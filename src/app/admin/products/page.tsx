@@ -2,9 +2,10 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useI18n } from "@/contexts/i18n-context";
+import { translate } from "@/i18n";
 import { apiFetch } from "@/lib/client-api";
 import { formatMoney } from "@/lib/format";
-import { PageHeader, DataTable, FilterBar, ConfirmDialog, type ColumnDef } from "../_components";
+import { PageHeader, DataTable, FilterBar, ConfirmDialog, EntityTimelineCard, type ColumnDef } from "../_components";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -17,67 +18,70 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import {
-  Plus, PencilSimple, Trash, Upload, Download, Image as ImageIcon, Package, Power, Tag, X,
+  Plus, PencilSimple, Trash, Upload, Download, Image as ImageIcon, Package, Power, Tag, X, ArrowsClockwise, WarningCircle, BookmarkSimple,
 } from "@phosphor-icons/react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { DeliveryMethodPicker } from "@/components/delivery-method-picker";
 import type { ApiProductType } from "@/config/product-types";
+import {
+  DEFAULT_FORM,
+  buildProductSaveRequest,
+  extractApiErrorMessage,
+  extractProductConflict,
+  mapApiImagesToForm,
+  mapApiVariantsToForm,
+  productToFormData,
+  type ProductConflictDetails,
+  type ProductFormData,
+  type ProductImageItem,
+  type ProductStockAdjustmentPayload,
+  type ProductVariant,
+  type SectionLoadState,
+} from "./product-editor-state";
 
 // ── Types ──
 interface Category { id: string; name: string; name_en: string; type: string; }
+interface MatchedVariantPreview {
+  id: string;
+  title: string | null;
+  sku: string | null;
+  barcode: string | null;
+  price: number;
+  cost: number | null;
+  margin_percent: number | null;
+  stock: number;
+}
+
 interface Product {
-  id: string; title: string; title_en: string; title_pt: string; description: string;
+  id: string;
+  sku_key?: string;
+  product_id?: string;
+  variant_id?: string | null;
+  product_title?: string;
+  variant_title?: string | null;
+  sku?: string | null;
+  product_barcode?: string | null;
+  title: string; title_en: string; title_pt: string; description: string;
   description_en: string; description_pt: string; price: number | string; compare_at_price?: number | string | null; cost_price?: string; attribute_unit?: string;
+  cost?: number | null;
+  margin_percent?: number | null;
+  stock?: number;
+  whole_product_stock?: number;
+  total_stock?: number;
+  variant_count?: number;
+  out_of_stock_variant_count?: number;
+  missing_cost_variant_count?: number;
+  effective_cost_min?: number | null;
+  effective_cost_max?: number | null;
+  margin_min?: number | null;
+  margin_max?: number | null;
+  matched_variants?: MatchedVariantPreview[];
   category_id: string; type: string; status: string; duration: string | null;
   delivery_method: string | null; meta_title?: string; meta_description?: string; meta_title_pt?: string; meta_description_pt?: string;
   barcode?: string | null; vendor?: string | null; collection?: string | null; tags?: string | null;
   image_key?: string; categories: Category | null;
 }
-interface ProductFormData {
-  title: string; title_en: string; title_pt: string; description: string; description_en: string; description_pt: string;
-  price: string; compare_at_price: string; cost_price: string; category_id: string; type: string;
-  status: string; duration: string; attribute_unit: string;
-  delivery_method: string; barcode: string; vendor: string; collection: string; tags: string;
-  meta_title: string; meta_description: string; meta_title_pt: string; meta_description_pt: string; image_key: string;
-}
-
-interface ProductImageItem {
-  id?: string;
-  src: string;
-  original_url: string;
-  alt: string;
-  variant_id: string;
-  position: number;
-  mirror_status: string;
-}
-// 字段名与后端 product_variants 表对齐（option1/option2/option3）。
-// UI 上仍按"属性 1 / 属性 2 / 属性 3"展示。
-interface ProductVariant {
-  id?: string;  // 已有 variant id（编辑时保留，供 upsert 使用）
-  title: string;
-  sku: string;
-  barcode: string;
-  price: string;
-  compare_at_price: string;
-  cost: string;
-  stock: string;
-  weight: string;
-  weight_unit: string;
-  option1: string;
-  option2: string;
-  option3: string;
-  is_default: boolean;
-  image: string;
-}
-
-const DEFAULT_FORM: ProductFormData = {
-  title: "", title_en: "", title_pt: "", description: "", description_en: "", description_pt: "",
-  price: "", compare_at_price: "", cost_price: "", category_id: "", type: "service", status: "active",
-  duration: "", attribute_unit: "", delivery_method: "online",
-  barcode: "", vendor: "", collection: "", tags: "",
-  meta_title: "", meta_description: "", meta_title_pt: "", meta_description_pt: "", image_key: "",
-};
 
 const EMPTY_VARIANT: ProductVariant = {
   title: "",
@@ -102,26 +106,46 @@ const EMPTY_PRODUCT_IMAGE: ProductImageItem = {
   alt: "",
   variant_id: "",
   position: 1,
-  mirror_status: "mirrored",
+  mirror_status: "skipped",
 };
 
 const KEEP_CATEGORY_VALUE = "__keep__";
 
 type BulkTagMode = "add" | "remove" | "replace";
-type ProductViewKey = "all" | "active" | "inactive" | "sold" | "needs_media" | "needs_seo" | "missing_cost" | "out_of_stock" | "needs_pt";
+type ProductViewKey =
+  | "all"
+  | "active"
+  | "inactive"
+  | "sold"
+  | "draft"
+  | "in_review"
+  | "scheduled"
+  | "archived"
+  | "needs_media"
+  | "needs_seo"
+  | "missing_cost"
+  | "variant_out_of_stock"
+  | "whole_out_of_stock"
+  | "out_of_stock"
+  | "needs_pt";
+type CatalogGranularity = "product" | "sku";
 
 type ProductViewCounts = Record<ProductViewKey, number>;
 
-const PRODUCT_VIEWS: Array<{ key: ProductViewKey; label: string; tone?: string }> = [
+const PRODUCT_VIEWS: Array<{ key: ProductViewKey; label?: string; labelKey?: string; tone?: string }> = [
   { key: "all", label: "All" },
   { key: "active", label: "Active", tone: "text-green-700" },
-  { key: "inactive", label: "Draft", tone: "text-gray-600" },
+  { key: "draft", labelKey: "products.view_draft", tone: "text-gray-600" },
+  { key: "in_review", labelKey: "products.view_in_review", tone: "text-indigo-700" },
+  { key: "scheduled", labelKey: "products.view_scheduled", tone: "text-blue-700" },
+  { key: "archived", labelKey: "products.view_archived", tone: "text-slate-600" },
   { key: "sold", label: "Sold", tone: "text-yellow-700" },
   { key: "needs_media", label: "Missing media", tone: "text-red-700" },
   { key: "needs_seo", label: "Missing SEO", tone: "text-amber-700" },
   { key: "needs_pt", label: "Missing PT", tone: "text-orange-700" },
   { key: "missing_cost", label: "No cost", tone: "text-purple-700" },
-  { key: "out_of_stock", label: "Out of stock", tone: "text-red-700" },
+  { key: "variant_out_of_stock", labelKey: "products.view_variant_out_of_stock", tone: "text-red-700" },
+  { key: "out_of_stock", labelKey: "products.view_whole_out_of_stock", tone: "text-red-800" },
 ];
 
 const DEFAULT_VIEW_COUNTS: ProductViewCounts = {
@@ -129,10 +153,16 @@ const DEFAULT_VIEW_COUNTS: ProductViewCounts = {
   active: 0,
   inactive: 0,
   sold: 0,
+  draft: 0,
+  in_review: 0,
+  scheduled: 0,
+  archived: 0,
   needs_media: 0,
   needs_seo: 0,
   needs_pt: 0,
   missing_cost: 0,
+  variant_out_of_stock: 0,
+  whole_out_of_stock: 0,
   out_of_stock: 0,
 };
 
@@ -147,38 +177,91 @@ const statusColors: Record<string, string> = {
   sold: "bg-yellow-100 text-yellow-700",
 };
 
+function createClientIdempotencyKey() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  return `idem-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 function productReadinessIssues(product: Product) {
   const issues: string[] = [];
   if (!product.image_key) issues.push("Media");
   if (!product.meta_title || !product.meta_description) issues.push("SEO");
   if (!product.title_pt || !product.description_pt) issues.push("PT");
-  if (!product.cost_price || Number(product.cost_price) <= 0) issues.push("Cost");
+  const hasEffectiveCost = (product.cost_price && Number(product.cost_price) > 0)
+    || (product.effective_cost_min !== null
+      && product.effective_cost_min !== undefined
+      && product.effective_cost_min > 0
+      && (product.missing_cost_variant_count ?? 0) === 0);
+  if (!hasEffectiveCost) issues.push("Cost");
   return issues;
 }
 
+function formatRangeValue(min: number | null | undefined, max: number | null | undefined, formatter: (v: number) => string) {
+  if (min === null || min === undefined) return "—";
+  if (max === null || max === undefined || Math.abs(max - min) < 0.005) return formatter(min);
+  return `${formatter(min)}–${formatter(max)}`;
+}
+
 interface ProductSelectionControls {
-  selectedIds: Set<string>;
   visibleIds: string[];
+  allVisibleSelected: boolean;
+  isSelected: (id: string) => boolean;
   onToggleOne: (id: string) => void;
   onToggleVisible: () => void;
 }
 
+interface SavedViewItem {
+  id: string;
+  name: string;
+  filters: {
+    search?: string;
+    type?: string;
+    status?: string;
+    view?: string;
+    granularity?: CatalogGranularity;
+  };
+}
+
+interface BulkSkuPreviewRow {
+  row_id: string;
+  product_id: string;
+  variant_id: string | null;
+  product_title: string;
+  variant_title: string | null;
+  sku: string | null;
+  current_price: number;
+  next_price: number;
+  current_cost: number | null;
+  next_cost: number | null;
+  current_category_name: string | null;
+  next_category_name: string | null;
+  changed: boolean;
+}
+
+interface BulkSkuPreviewResponse {
+  total_skus: number;
+  changed_skus: number;
+  affected_product_count: number;
+  warnings: string[];
+  preview_rows: BulkSkuPreviewRow[];
+}
+
+type BulkRuleMode = "none" | "set" | "increase_percent" | "decrease_percent" | "increase_fixed" | "decrease_fixed";
+
 // ── Columns ──
 function buildProductColumns(
   typeLabel: (code: string) => string,
-  selection: ProductSelectionControls
+  selection: ProductSelectionControls,
+  t: (key: string, params?: Record<string, string | number>) => string,
+  granularity: CatalogGranularity,
 ): ColumnDef<Product>[] {
-  const allVisibleSelected = selection.visibleIds.length > 0
-    && selection.visibleIds.every((id) => selection.selectedIds.has(id));
-
-  return [
-  {
+  const selectColumn: ColumnDef<Product> = {
     id: "select",
     header: (
       <input
         type="checkbox"
-        aria-label="Select all products on this page"
-        checked={allVisibleSelected}
+        aria-label={t("products.select_all_page")}
+        checked={selection.allVisibleSelected}
         disabled={selection.visibleIds.length === 0}
         onChange={selection.onToggleVisible}
         className="h-4 w-4 rounded border-gray-300"
@@ -188,14 +271,108 @@ function buildProductColumns(
     accessor: (r) => (
       <input
         type="checkbox"
-        aria-label={`Select ${r.title}`}
-        checked={selection.selectedIds.has(r.id)}
+        aria-label={`Select ${r.variant_title || r.title}`}
+        checked={selection.isSelected(r.id)}
         onClick={(event) => event.stopPropagation()}
         onChange={() => selection.onToggleOne(r.id)}
         className="h-4 w-4 rounded border-gray-300"
       />
     ),
-  },
+  };
+
+  if (granularity === "sku") {
+    return [
+      selectColumn,
+      {
+        header: "Title",
+        accessor: (r) => (
+          <div>
+            <div className="font-medium text-sm">{r.product_title || r.title}</div>
+            <div className="text-[11px] text-gray-500">
+              {r.categories?.name || "—"} {r.vendor ? `· ${r.vendor}` : ""}
+            </div>
+          </div>
+        ),
+      },
+      {
+        header: t("products.col_variant"),
+        accessor: (r) => (
+          <span className="text-sm">{r.variant_title || "—"}</span>
+        ),
+      },
+      {
+        header: t("products.col_sku"),
+        accessor: (r) => (
+          <div className="font-mono text-xs space-y-0.5">
+            {r.sku && <div className="font-semibold text-gray-800">{r.sku}</div>}
+            {(r.barcode || r.product_barcode) && (
+              <div className="text-gray-500">{r.barcode || r.product_barcode}</div>
+            )}
+            {!r.sku && !r.barcode && !r.product_barcode && <span className="text-gray-400">—</span>}
+          </div>
+        ),
+      },
+      {
+        header: "Price",
+        accessor: (r) => (
+          <div className="font-mono text-sm">
+            <div>${formatMoney(r.price)}</div>
+            {r.compare_at_price && Number(r.compare_at_price) > Number(r.price) && (
+              <div className="text-[11px] text-gray-400 line-through">${formatMoney(r.compare_at_price)}</div>
+            )}
+          </div>
+        ),
+      },
+      {
+        header: t("products.col_cost"),
+        accessor: (r) => (
+          r.cost !== null && r.cost !== undefined
+            ? <span className="font-mono text-xs">${formatMoney(r.cost)}</span>
+            : <span className="text-xs text-gray-400">—</span>
+        ),
+      },
+      {
+        header: "Margin",
+        accessor: (r) => {
+          const margin = r.margin_percent;
+          if (margin === null || margin === undefined) {
+            return <span className="text-xs text-gray-400">—</span>;
+          }
+          return (
+            <span className={`font-mono text-xs ${margin < 0 ? "text-red-600" : margin < 20 ? "text-amber-600" : "text-green-700"}`}>
+              {margin.toFixed(0)}%
+            </span>
+          );
+        },
+      },
+      {
+        header: t("products.col_stock"),
+        accessor: (r) => {
+          const skuStock = Number(r.stock ?? 0);
+          const wholeStock = Number(r.whole_product_stock ?? skuStock);
+          return (
+            <div className="text-xs space-y-0.5">
+              <Badge variant={skuStock > 0 ? "secondary" : "destructive"} className="font-mono">
+                {skuStock}
+              </Badge>
+              <div className="text-[11px] text-gray-500">
+                {t("products.whole_stock_label")}: {wholeStock}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        header: "Status",
+        accessor: (r) => (
+          <Badge className={`text-xs font-medium ${statusColors[r.status] || "bg-gray-100"}`}>{r.status}</Badge>
+        ),
+      },
+    ];
+  }
+
+  return [
+  selectColumn,
   {
     header: "Title", accessor: (r) => (
       <div>
@@ -205,6 +382,16 @@ function buildProductColumns(
             {r.vendor && <span>{r.vendor}</span>}
             {r.collection && <span>{r.collection}</span>}
             {r.barcode && <span className="font-mono">{r.barcode}</span>}
+          </div>
+        )}
+        {r.matched_variants && r.matched_variants.length > 0 && (
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            <span className="text-[11px] text-blue-600">{t("products.matched_variants_label")}:</span>
+            {r.matched_variants.slice(0, 4).map((mv) => (
+              <Badge key={mv.id} variant="outline" className="text-[11px] font-mono">
+                {[mv.title, mv.sku || mv.barcode].filter(Boolean).join(" · ")} ({mv.stock})
+              </Badge>
+            ))}
           </div>
         )}
       </div>
@@ -222,6 +409,17 @@ function buildProductColumns(
   },
   {
     header: "Margin", accessor: (r) => {
+      if (r.margin_min !== null && r.margin_min !== undefined) {
+        const marginText = formatRangeValue(r.margin_min, r.margin_max, (v) => `${v.toFixed(0)}%`);
+        const costText = formatRangeValue(r.effective_cost_min, r.effective_cost_max, (v) => `$${formatMoney(v)}`);
+        const cls = r.margin_min < 0 ? "text-red-600" : r.margin_min < 20 ? "text-amber-600" : "text-green-700";
+        return (
+          <div className="font-mono text-xs" title={costText}>
+            <span className={cls}>{marginText}</span>
+            <div className="text-[11px] text-gray-400">{costText}</div>
+          </div>
+        );
+      }
       const price = Number(r.price);
       const cost = Number(r.cost_price);
       if (!r.cost_price || !Number.isFinite(cost) || cost <= 0 || !Number.isFinite(price) || price <= 0) {
@@ -235,6 +433,25 @@ function buildProductColumns(
         >
           {margin.toFixed(0)}%
         </span>
+      );
+    },
+  },
+  {
+    header: t("products.col_stock"),
+    accessor: (r) => {
+      const totalStock = Number(r.total_stock ?? 0);
+      const oosVariants = Number(r.out_of_stock_variant_count ?? 0);
+      return (
+        <div className="text-xs space-y-0.5">
+          <Badge variant={totalStock > 0 ? "secondary" : "destructive"} className="font-mono">
+            {totalStock}
+          </Badge>
+          {oosVariants > 0 && (r.variant_count ?? 0) > 1 && totalStock > 0 && (
+            <div className="text-[11px] text-amber-700">
+              {t("products.variant_oos_badge", { count: oosVariants })}
+            </div>
+          )}
+        </div>
       );
     },
   },
@@ -274,13 +491,18 @@ function buildProductColumns(
 }
 
 export default function AdminProductsPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [categories, setCategories] = useState<Category[]>([]);
   const [productTypes, setProductTypes] = useState<ApiProductType[]>([]);
   const [search, setSearch] = useState("");
+  const [granularity, setGranularity] = useState<CatalogGranularity>("product");
   const [productView, setProductView] = useState<ProductViewKey>("all");
+  const [savedViews, setSavedViews] = useState<SavedViewItem[]>([]);
+  const [saveViewOpen, setSaveViewOpen] = useState(false);
+  const [saveViewName, setSaveViewName] = useState("");
+  const [savingView, setSavingView] = useState(false);
   useEffect(() => {
     const view = new URLSearchParams(window.location.search).get("view");
     if (view && Object.prototype.hasOwnProperty.call(DEFAULT_VIEW_COUNTS, view)) setProductView(view as ProductViewKey);
@@ -297,9 +519,22 @@ export default function AdminProductsPage() {
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedProductByRow, setSelectedProductByRow] = useState<Map<string, string>>(new Map());
+  const [selectAllMatching, setSelectAllMatching] = useState(false);
+  const [excludedMatchingIds, setExcludedMatchingIds] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkCatalogOpen, setBulkCatalogOpen] = useState(false);
+  const [bulkSkuOpen, setBulkSkuOpen] = useState(false);
+  const [bulkSkuPriceMode, setBulkSkuPriceMode] = useState<BulkRuleMode>("none");
+  const [bulkSkuPriceValue, setBulkSkuPriceValue] = useState("");
+  const [bulkSkuCostMode, setBulkSkuCostMode] = useState<BulkRuleMode>("none");
+  const [bulkSkuCostValue, setBulkSkuCostValue] = useState("");
+  const [bulkSkuCategoryId, setBulkSkuCategoryId] = useState(KEEP_CATEGORY_VALUE);
+  const [bulkSkuTagMode, setBulkSkuTagMode] = useState<"none" | BulkTagMode>("none");
+  const [bulkSkuTags, setBulkSkuTags] = useState("");
+  const [bulkSkuPreview, setBulkSkuPreview] = useState<BulkSkuPreviewResponse | null>(null);
+  const [bulkSkuBusy, setBulkSkuBusy] = useState(false);
   const [bulkCategoryId, setBulkCategoryId] = useState(KEEP_CATEGORY_VALUE);
   const [bulkVendorEnabled, setBulkVendorEnabled] = useState(false);
   const [bulkVendor, setBulkVendor] = useState("");
@@ -312,9 +547,20 @@ export default function AdminProductsPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<Product | null>(null);
   const [form, setForm] = useState<ProductFormData>(DEFAULT_FORM);
+  const [initialForm, setInitialForm] = useState<ProductFormData | null>(null);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
+  const [initialVariants, setInitialVariants] = useState<ProductVariant[]>([]);
   const [productImages, setProductImages] = useState<ProductImageItem[]>([]);
+  const [initialImages, setInitialImages] = useState<ProductImageItem[]>([]);
   const [hasVariants, setHasVariants] = useState(false);  // 多规格开关
+  const [initialHasVariants, setInitialHasVariants] = useState(false);
+  const [basicLoadState, setBasicLoadState] = useState<SectionLoadState>("idle");
+  const [basicLoadError, setBasicLoadError] = useState<string | null>(null);
+  const [variantsLoadState, setVariantsLoadState] = useState<SectionLoadState>("idle");
+  const [variantsLoadError, setVariantsLoadError] = useState<string | null>(null);
+  const [imagesLoadState, setImagesLoadState] = useState<SectionLoadState>("idle");
+  const [imagesLoadError, setImagesLoadError] = useState<string | null>(null);
+  const [conflictState, setConflictState] = useState<ProductConflictDetails | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [variantBulkPrice, setVariantBulkPrice] = useState("");
@@ -324,6 +570,59 @@ export default function AdminProductsPage() {
   const [variantBulkWeight, setVariantBulkWeight] = useState("");
   const [variantBulkWeightUnit, setVariantBulkWeightUnit] = useState("kg");
   const [variantSkuPrefix, setVariantSkuPrefix] = useState("");
+  const [locationInventoryRows, setLocationInventoryRows] = useState<Array<{
+    id: string;
+    product_id: string;
+    variant_id?: string | null;
+    store_id?: string | null;
+    warehouse_id?: string | null;
+    stock: number;
+    location_label?: string;
+    variants?: { id: string; title?: string | null; sku?: string | null } | null;
+  }>>([]);
+  const [locationTargets, setLocationTargets] = useState<Array<{
+    key: string;
+    label: string;
+    warehouse_id: string | null;
+    store_id: string | null;
+  }>>([]);
+  const [inventoryDrafts, setInventoryDrafts] = useState<Record<string, { targetStock: string; note: string; idemKey: string }>>({});
+  const [newAdjustLocationKey, setNewAdjustLocationKey] = useState("");
+  const [newAdjustVariantId, setNewAdjustVariantId] = useState("__default__");
+  const [newAdjustTargetStock, setNewAdjustTargetStock] = useState("");
+  const [newAdjustNote, setNewAdjustNote] = useState("");
+  const [newAdjustIdemKey, setNewAdjustIdemKey] = useState("");
+  const [supplierQuotes, setSupplierQuotes] = useState<Array<{
+    id: string;
+    supplier_id: string;
+    supplier_name: string;
+    supplier_code: string;
+    variant_id: string | null;
+    variant_title: string | null;
+    variant_sku: string | null;
+    supplier_sku: string | null;
+    purchase_unit: string;
+    pack_size: number;
+    moq: number;
+    unit_price: string;
+    base_unit_price: number;
+    currency: string;
+    is_preferred: boolean;
+    is_lowest_price: boolean;
+  }>>([]);
+  const [activeSupplierList, setActiveSupplierList] = useState<Array<{ id: string; code: string; name: string }>>([]);
+  const [quoteDraft, setQuoteDraft] = useState({
+    supplier_id: "",
+    variant_id: "__default__",
+    supplier_sku: "",
+    purchase_unit: "box",
+    pack_size: "12",
+    moq: "1",
+    unit_price: "",
+    currency: "MZN",
+    is_preferred: false,
+  });
+  const [quoteAdding, setQuoteAdding] = useState(false);
 
   const updateVariantAt = (index: number, patch: Partial<ProductVariant>) => {
     setVariants((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
@@ -401,9 +700,15 @@ export default function AdminProductsPage() {
     try {
       const params = new URLSearchParams();
       if (search) params.set("search", search);
-      if (productView !== "all") params.set("view", productView);
+      if (productView !== "all") {
+        const mappedView = granularity === "sku" && productView === "out_of_stock"
+          ? "whole_out_of_stock"
+          : productView;
+        params.set("view", mappedView);
+      }
       if (typeFilter !== "all") params.set("type", typeFilter);
       if (statusFilter !== "all") params.set("status", statusFilter);
+      params.set("granularity", granularity);
       params.set("page", String(page));
       params.set("pageSize", String(pageSize));
       const res = await apiFetch(`/api/admin/products?${params}`);
@@ -417,7 +722,7 @@ export default function AdminProductsPage() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to load products");
     } finally { setLoading(false); }
-  }, [search, productView, typeFilter, statusFilter, page]);
+  }, [search, productView, typeFilter, statusFilter, page, granularity]);
 
   const fetchCategories = useCallback(async () => {
     try {
@@ -448,10 +753,28 @@ export default function AdminProductsPage() {
     }
   }, []);
 
+  const fetchSavedViews = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/admin/products/views?scope=products");
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(json.data)) {
+        setSavedViews(json.data);
+      }
+    } catch {
+      // Keep page non-blocking if saved views fail to load
+    }
+  }, []);
+
   useEffect(() => { fetchProducts(); }, [fetchProducts]);
   useEffect(() => { fetchCategories(); }, [fetchCategories]);
   useEffect(() => { fetchProductTypes(); }, [fetchProductTypes]);
-  useEffect(() => { setSelectedIds(new Set()); }, [search, productView, typeFilter, statusFilter, page]);
+  useEffect(() => { fetchSavedViews(); }, [fetchSavedViews]);
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setSelectedProductByRow(new Map());
+    setSelectAllMatching(false);
+    setExcludedMatchingIds(new Set());
+  }, [search, productView, typeFilter, statusFilter, granularity]);
 
   const productTypeOptions = productTypes.length > 0 ? productTypes : [
     { id: "fallback-service", code: "service", label: "咨询服务" },
@@ -465,30 +788,171 @@ export default function AdminProductsPage() {
     setStatusFilter("all");
     setPage(1);
   };
+  const switchGranularity = (next: CatalogGranularity) => {
+    setGranularity(next);
+    setPage(1);
+  };
+  const createCurrentSavedView = async () => {
+    const cleanName = saveViewName.trim();
+    if (!cleanName) return;
+    setSavingView(true);
+    try {
+      const res = await apiFetch("/api/admin/products/views", {
+        method: "POST",
+        body: JSON.stringify({
+          scope: "products",
+          name: cleanName,
+          filters: {
+            search: search.trim() || undefined,
+            type: typeFilter !== "all" ? typeFilter : undefined,
+            status: statusFilter !== "all" ? statusFilter : undefined,
+            view: productView !== "all" ? productView : undefined,
+            granularity,
+          },
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) throw new Error(json.error || t("products.saved_views_save_failed"));
+      toast.success(t("products.saved_views_saved"));
+      setSaveViewName("");
+      setSaveViewOpen(false);
+      await fetchSavedViews();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("products.saved_views_save_failed"));
+    } finally {
+      setSavingView(false);
+    }
+  };
+  const applySavedView = (item: SavedViewItem) => {
+    const nextGranularity = item.filters.granularity === "sku" ? "sku" : "product";
+    const nextView = item.filters.view && Object.prototype.hasOwnProperty.call(DEFAULT_VIEW_COUNTS, item.filters.view)
+      ? (item.filters.view as ProductViewKey)
+      : "all";
+    setGranularity(nextGranularity);
+    setProductView(nextView);
+    setTypeFilter(item.filters.type || "all");
+    setStatusFilter(item.filters.status || "all");
+    setSearch(item.filters.search || "");
+    setPage(1);
+  };
+  const removeSavedView = async (id: string) => {
+    try {
+      const res = await apiFetch(`/api/admin/products/views?id=${encodeURIComponent(id)}&scope=products`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error(t("products.saved_views_delete_failed"));
+      await fetchSavedViews();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("products.saved_views_delete_failed"));
+    }
+  };
+
   const visibleProductIds = products.map((product) => product.id);
-  const selectedCount = selectedIds.size;
+  const isRowSelected = (id: string) =>
+    selectAllMatching ? !excludedMatchingIds.has(id) : selectedIds.has(id);
+  const allVisibleSelected = visibleProductIds.length > 0
+    && visibleProductIds.every((id) => isRowSelected(id));
+  const selectedCount = selectAllMatching
+    ? Math.max(0, total - excludedMatchingIds.size)
+    : selectedIds.size;
+
   const toggleProductSelection = (id: string) => {
+    const row = products.find((p) => p.id === id);
+    const parentProductId = row?.product_id || row?.id || id;
+    if (selectAllMatching) {
+      setExcludedMatchingIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      return;
+    }
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      const nextMap = new Map(selectedProductByRow);
+      if (next.has(id)) {
+        next.delete(id);
+        nextMap.delete(id);
+      } else {
+        next.add(id);
+        nextMap.set(id, parentProductId);
+      }
+      setSelectedProductByRow(nextMap);
       return next;
     });
   };
   const toggleVisibleSelection = () => {
+    if (selectAllMatching) {
+      setExcludedMatchingIds((prev) => {
+        const next = new Set(prev);
+        if (allVisibleSelected) {
+          visibleProductIds.forEach((id) => next.add(id));
+        } else {
+          visibleProductIds.forEach((id) => next.delete(id));
+        }
+        return next;
+      });
+      return;
+    }
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      const allVisibleSelected = visibleProductIds.length > 0
-        && visibleProductIds.every((id) => next.has(id));
+      const nextMap = new Map(selectedProductByRow);
       if (allVisibleSelected) {
-        visibleProductIds.forEach((id) => next.delete(id));
+        visibleProductIds.forEach((id) => {
+          next.delete(id);
+          nextMap.delete(id);
+        });
       } else {
-        visibleProductIds.forEach((id) => next.add(id));
+        products.forEach((row) => {
+          next.add(row.id);
+          nextMap.set(row.id, row.product_id || row.id);
+        });
       }
+      setSelectedProductByRow(nextMap);
       return next;
     });
   };
-  const clearSelection = () => setSelectedIds(new Set());
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    setSelectedProductByRow(new Map());
+    setSelectAllMatching(false);
+    setExcludedMatchingIds(new Set());
+  };
+  const buildSelectionPayload = (forSkuAction: boolean) => {
+    const mappedView = granularity === "sku" && productView === "out_of_stock"
+      ? "variant_out_of_stock"
+      : productView;
+    if (selectAllMatching) {
+      return {
+        selection_mode: "matching" as const,
+        granularity,
+        excluded_ids: Array.from(excludedMatchingIds),
+        filters: {
+          search: search.trim() || undefined,
+          type: typeFilter !== "all" ? typeFilter : undefined,
+          status: statusFilter !== "all" ? statusFilter : undefined,
+          view: mappedView !== "all" ? mappedView : undefined,
+          granularity,
+        },
+      };
+    }
+    if (!forSkuAction && granularity === "sku") {
+      const uniqueProductIds = Array.from(
+        new Set(Array.from(selectedIds).map((id) => selectedProductByRow.get(id) || id)),
+      );
+      return {
+        selection_mode: "explicit" as const,
+        granularity: "product" as const,
+        ids: uniqueProductIds,
+      };
+    }
+    return {
+      selection_mode: "explicit" as const,
+      granularity,
+      ids: Array.from(selectedIds),
+    };
+  };
   const resetBulkCatalogForm = () => {
     setBulkCategoryId(KEEP_CATEGORY_VALUE);
     setBulkVendorEnabled(false);
@@ -498,12 +962,23 @@ export default function AdminProductsPage() {
     setBulkTagMode("add");
     setBulkTags("");
   };
+  const resetBulkSkuForm = () => {
+    setBulkSkuPriceMode("none");
+    setBulkSkuPriceValue("");
+    setBulkSkuCostMode("none");
+    setBulkSkuCostValue("");
+    setBulkSkuCategoryId(KEEP_CATEGORY_VALUE);
+    setBulkSkuTagMode("none");
+    setBulkSkuTags("");
+    setBulkSkuPreview(null);
+  };
   const productColumns = buildProductColumns(productTypeLabel, {
-    selectedIds,
     visibleIds: visibleProductIds,
+    allVisibleSelected,
+    isSelected: isRowSelected,
     onToggleOne: toggleProductSelection,
     onToggleVisible: toggleVisibleSelection,
-  });
+  }, t, granularity);
 
   // ── 一键上下架 ──
   const toggleStatus = async (p: Product) => {
@@ -545,19 +1020,18 @@ export default function AdminProductsPage() {
   };
 
   const bulkSetStatus = async (status: "active" | "inactive" | "sold") => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
+    if (selectedCount === 0) return;
     setBulkBusy(true);
     try {
       const res = await apiFetch("/api/admin/products", {
         method: "PATCH",
-        body: JSON.stringify({ action: "set_status", ids, status }),
+        body: JSON.stringify({ action: "set_status", status, ...buildSelectionPayload(false) }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) {
         throw new Error(json.error || "Bulk update failed");
       }
-      toast.success(`Updated ${ids.length} products`);
+      toast.success(`Updated ${json.data?.updated ?? selectedCount} products`);
       clearSelection();
       fetchProducts();
     } catch (err) {
@@ -568,8 +1042,7 @@ export default function AdminProductsPage() {
   };
 
   const saveBulkCatalog = async () => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
+    if (selectedCount === 0) return;
 
     const fields: Record<string, string | null> = {};
     if (bulkCategoryId !== KEEP_CATEGORY_VALUE) fields.category_id = bulkCategoryId;
@@ -587,13 +1060,13 @@ export default function AdminProductsPage() {
     try {
       const res = await apiFetch("/api/admin/products", {
         method: "PATCH",
-        body: JSON.stringify({ action: "update_catalog", ids, fields, tags }),
+        body: JSON.stringify({ action: "update_catalog", fields, tags, ...buildSelectionPayload(false) }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) {
         throw new Error(json.error || "Bulk edit failed");
       }
-      toast.success(`Updated ${ids.length} products`);
+      toast.success(`Updated ${json.data?.updated ?? selectedCount} products`);
       setBulkCatalogOpen(false);
       resetBulkCatalogForm();
       clearSelection();
@@ -606,19 +1079,18 @@ export default function AdminProductsPage() {
   };
 
   const confirmBulkDelete = async () => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
+    if (selectedCount === 0) return;
     setBulkBusy(true);
     try {
       const res = await apiFetch("/api/admin/products", {
         method: "PATCH",
-        body: JSON.stringify({ action: "delete", ids }),
+        body: JSON.stringify({ action: "delete", ...buildSelectionPayload(false) }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) {
         throw new Error(json.error || "Bulk delete failed");
       }
-      toast.success(`Deleted ${ids.length} products`);
+      toast.success(`Deleted ${json.data?.deleted ?? selectedCount} products`);
       setBulkDeleteOpen(false);
       clearSelection();
       fetchProducts();
@@ -629,75 +1101,317 @@ export default function AdminProductsPage() {
     }
   };
 
+  const buildBulkSkuRules = () => {
+    const rules: Record<string, unknown> = {};
+    if (bulkSkuPriceMode !== "none") {
+      rules.price_rule = { mode: bulkSkuPriceMode, value: Number(bulkSkuPriceValue || 0) };
+    }
+    if (bulkSkuCostMode !== "none") {
+      rules.cost_rule = { mode: bulkSkuCostMode, value: Number(bulkSkuCostValue || 0) };
+    }
+    if (bulkSkuCategoryId !== KEEP_CATEGORY_VALUE) {
+      rules.category_id = bulkSkuCategoryId;
+    }
+    if (bulkSkuTagMode !== "none") {
+      const values = bulkSkuTags.split(/[,，\n]/).map((tag) => tag.trim()).filter(Boolean);
+      rules.tags = { mode: bulkSkuTagMode, values };
+    }
+    return rules;
+  };
+
+  const runBulkSkuEdit = async (apply: boolean) => {
+    if (selectedCount === 0) return;
+    setBulkSkuBusy(true);
+    try {
+      const rules = buildBulkSkuRules();
+      const res = await apiFetch("/api/admin/products", {
+        method: "PATCH",
+        body: JSON.stringify({
+          action: apply ? "bulk_sku_edit" : "preview_sku_edit",
+          rules,
+          ...buildSelectionPayload(true),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) {
+        throw new Error(extractApiErrorMessage(json, t("products.bulk_sku_edit_failed")));
+      }
+      if (!apply) {
+        setBulkSkuPreview(json.data as BulkSkuPreviewResponse);
+      } else {
+        toast.success(
+          translate(locale, "products.bulk_preview_summary", {
+            changed: json.data?.updated_skus ?? 0,
+            total: json.data?.updated_skus ?? 0,
+            products: json.data?.updated_products ?? 0,
+          }),
+        );
+        setBulkSkuOpen(false);
+        resetBulkSkuForm();
+        clearSelection();
+        fetchProducts();
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("products.bulk_sku_edit_failed"));
+    } finally {
+      setBulkSkuBusy(false);
+    }
+  };
+
   // ── Edit / Create ──
+  const loadBasicProduct = async (productId: string) => {
+    setBasicLoadState("loading");
+    setBasicLoadError(null);
+    try {
+      const res = await apiFetch(`/api/admin/products/${productId}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error || !json.data) {
+        throw new Error(extractApiErrorMessage(json, t("products.load_failed_generic")));
+      }
+      const nextForm = productToFormData(json.data as Record<string, unknown>);
+      setEditTarget(json.data as Product);
+      setForm(nextForm);
+      setInitialForm(nextForm);
+      setBasicLoadState("loaded");
+    } catch (err) {
+      setBasicLoadState("error");
+      setBasicLoadError(err instanceof Error ? err.message : t("products.load_failed_generic"));
+    }
+  };
+
+  const loadProductVariants = async (productId: string) => {
+    setVariantsLoadState("loading");
+    setVariantsLoadError(null);
+    try {
+      const res = await apiFetch(`/api/products/${productId}/variants`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) {
+        throw new Error(extractApiErrorMessage(json, t("products.load_failed_generic")));
+      }
+      const existing = (json.data || []) as Array<Record<string, unknown>>;
+      const mapped = mapApiVariantsToForm(existing);
+      const hasAny = mapped.length > 0;
+      setVariants(mapped);
+      setInitialVariants(mapped);
+      setHasVariants(hasAny);
+      setInitialHasVariants(hasAny);
+      setVariantsLoadState("loaded");
+    } catch (err) {
+      setVariantsLoadState("error");
+      setVariantsLoadError(err instanceof Error ? err.message : t("products.load_failed_generic"));
+    }
+  };
+
+  const loadProductImages = async (productId: string) => {
+    setImagesLoadState("loading");
+    setImagesLoadError(null);
+    try {
+      const res = await apiFetch(`/api/admin/products/${productId}/images`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) {
+        throw new Error(extractApiErrorMessage(json, t("products.load_failed_generic")));
+      }
+      const images = (json.data || []) as Array<Record<string, unknown>>;
+      const mapped = mapApiImagesToForm(images);
+      setProductImages(mapped);
+      setInitialImages(mapped);
+      setImagesLoadState("loaded");
+    } catch (err) {
+      setImagesLoadState("error");
+      setImagesLoadError(err instanceof Error ? err.message : t("products.load_failed_generic"));
+    }
+  };
+
+  const loadProductLocationInventory = async (productId: string) => {
+    try {
+      const [invRes, whRes, storeRes, quoteRes, supRes] = await Promise.all([
+        apiFetch(`/api/admin/inventory?product_id=${encodeURIComponent(productId)}`),
+        apiFetch("/api/admin/warehouses?type=warehouse"),
+        apiFetch("/api/admin/stores"),
+        apiFetch(`/api/admin/products/${encodeURIComponent(productId)}/suppliers`),
+        apiFetch("/api/admin/suppliers?active=true"),
+      ]);
+      const invJson = await invRes.json().catch(() => ({ data: [] }));
+      const whJson = await whRes.json().catch(() => ({ data: [] }));
+      const storeJson = await storeRes.json().catch(() => ({ data: [] }));
+      const quoteJson = await quoteRes.json().catch(() => ({ data: { quotes: [] } }));
+      const supJson = await supRes.json().catch(() => ({ data: [] }));
+      setSupplierQuotes(quoteJson.data?.quotes || []);
+      setActiveSupplierList((supJson.data || []) as Array<{ id: string; code: string; name: string }>);
+
+      const rows = (invJson.data || []) as typeof locationInventoryRows;
+      setLocationInventoryRows(rows);
+      const drafts: Record<string, { targetStock: string; note: string; idemKey: string }> = {};
+      for (const row of rows) {
+        drafts[row.id] = { targetStock: String(row.stock ?? 0), note: "", idemKey: createClientIdempotencyKey() };
+      }
+      setInventoryDrafts(drafts);
+
+      const targets: typeof locationTargets = [];
+      for (const w of (whJson.data || []) as Array<{ id: string; name: string; is_active?: boolean; type?: string }>) {
+        if (w.is_active === false || w.type === "supplier") continue;
+        targets.push({ key: `wh:${w.id}`, label: w.name, warehouse_id: w.id, store_id: null });
+      }
+      for (const s of (storeJson.data || []) as Array<{ id: string; name: string; status?: string }>) {
+        if (s.status && s.status !== "active") continue;
+        targets.push({ key: `store:${s.id}`, label: s.name, warehouse_id: null, store_id: s.id });
+      }
+      setLocationTargets(targets);
+      setNewAdjustLocationKey(targets[0]?.key || "");
+      setNewAdjustVariantId("__default__");
+      setNewAdjustTargetStock("");
+      setNewAdjustNote("");
+      setNewAdjustIdemKey(createClientIdempotencyKey());
+    } catch {
+      // Keep editor non-blocking if location inventory metadata fails to load
+    }
+  };
+
+  const addProductSupplierQuote = async () => {
+    if (!editTarget || !quoteDraft.supplier_id || !quoteDraft.unit_price) {
+      toast.error(t("products.supplier_select"));
+      return;
+    }
+    setQuoteAdding(true);
+    try {
+      const res = await apiFetch(`/api/admin/products/${encodeURIComponent(editTarget.id)}/suppliers`, {
+        method: "POST",
+        body: JSON.stringify({
+          supplier_id: quoteDraft.supplier_id,
+          variant_id: quoteDraft.variant_id === "__default__" ? null : quoteDraft.variant_id,
+          supplier_sku: quoteDraft.supplier_sku || null,
+          purchase_unit: quoteDraft.purchase_unit || "unit",
+          pack_size: Number(quoteDraft.pack_size || 1),
+          moq: Number(quoteDraft.moq || 1),
+          unit_price: Number(quoteDraft.unit_price),
+          currency: quoteDraft.currency || "MZN",
+          is_preferred: quoteDraft.is_preferred,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) throw new Error(extractApiErrorMessage(json, t("products.quote_save_failed")));
+      toast.success(t("suppliers.saved"));
+      setQuoteDraft((prev) => ({ ...prev, supplier_sku: "", unit_price: "", is_preferred: false }));
+      await loadProductLocationInventory(editTarget.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("products.quote_save_failed"));
+    } finally {
+      setQuoteAdding(false);
+    }
+  };
+
+  const setPreferredProductQuote = async (quoteId: string) => {
+    if (!editTarget) return;
+    try {
+      const res = await apiFetch(`/api/admin/products/${encodeURIComponent(editTarget.id)}/suppliers`, {
+        method: "PATCH",
+        body: JSON.stringify({ quote_id: quoteId, is_preferred: true }),
+      });
+      if (!res.ok) throw new Error(t("products.quote_action_failed"));
+      await loadProductLocationInventory(editTarget.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("products.quote_action_failed"));
+    }
+  };
+
   const openEdit = async (p?: Product) => {
     resetVariantBulkTools();
+    setConflictState(null);
+    setLocationInventoryRows([]);
+    setInventoryDrafts({});
     if (p) {
+      const rowForm = productToFormData(p as unknown as Record<string, unknown>);
       setEditTarget(p);
-      setForm({
-        title: p.title, title_en: p.title_en, title_pt: p.title_pt || "", description: p.description,
-        description_en: p.description_en, description_pt: p.description_pt || "", price: String(p.price),
-        compare_at_price: p.compare_at_price ? String(p.compare_at_price) : "",
-        cost_price: p.cost_price || "", category_id: p.category_id,
-        type: p.type, status: p.status, duration: p.duration || "",
-        attribute_unit: p.attribute_unit || "", delivery_method: p.delivery_method || "online",
-        barcode: p.barcode || "", vendor: p.vendor || "", collection: p.collection || "", tags: p.tags || "",
-        meta_title: p.meta_title || "", meta_description: p.meta_description || "",
-        meta_title_pt: p.meta_title_pt || "", meta_description_pt: p.meta_description_pt || "",
-        image_key: p.image_key || "",
-      });
-      // 拉已有 variants
-      try {
-        const res = await apiFetch(`/api/products/${p.id}/variants`);
-        const json = await res.json();
-        const existing = (json.data || []) as Array<Record<string, unknown>>;
-        setVariants(existing.map((v) => ({
-          id: v.id ? String(v.id) : undefined,
-          title: String(v.title || ""),
-          sku: String(v.sku || ""),
-          barcode: String(v.barcode || ""),
-          price: String(v.price || ""),
-          compare_at_price: String(v.compare_at_price || ""),
-          cost: String(v.cost || ""),
-          stock: String(v.stock ?? "0"),
-          weight: String(v.weight || ""),
-          weight_unit: String(v.weight_unit || "kg"),
-          option1: String(v.option1 || ""),
-          option2: String(v.option2 || ""),
-          option3: String(v.option3 || ""),
-          is_default: Boolean(v.is_default),
-          image: String(v.image || ""),
-        })));
-        setHasVariants(existing.length > 0);
-      } catch {
-        setVariants([]);
-      }
-      try {
-        const res = await apiFetch(`/api/admin/products/${p.id}/images`);
-        const json = await res.json();
-        const images = (json.data || []) as Array<Record<string, unknown>>;
-        setProductImages(images.map((image, index) => ({
-          id: image.id ? String(image.id) : undefined,
-          src: String(image.src || ""),
-          original_url: String(image.original_url || image.src || ""),
-          alt: String(image.alt || ""),
-          variant_id: String(image.variant_id || ""),
-          position: Number(image.position || index + 1),
-          mirror_status: String(image.mirror_status || "mirrored"),
-        })));
-      } catch {
-        setProductImages([]);
-      }
+      setForm(rowForm);
+      setInitialForm(rowForm);
+      setVariants([]);
+      setInitialVariants([]);
+      setHasVariants(false);
+      setInitialHasVariants(false);
+      setProductImages([]);
+      setInitialImages([]);
+      setEditOpen(true);
+      await Promise.all([
+        loadBasicProduct(p.id),
+        loadProductVariants(p.id),
+        loadProductImages(p.id),
+        loadProductLocationInventory(p.id),
+      ]);
     } else {
       setEditTarget(null);
       setForm(DEFAULT_FORM);
+      setInitialForm(DEFAULT_FORM);
       setVariants([]);
+      setInitialVariants([]);
+      setHasVariants(false);
+      setInitialHasVariants(false);
       setProductImages([]);
+      setInitialImages([]);
+      setBasicLoadState("loaded");
+      setBasicLoadError(null);
+      setVariantsLoadState("loaded");
+      setVariantsLoadError(null);
+      setImagesLoadState("loaded");
+      setImagesLoadError(null);
+      setEditOpen(true);
     }
-    setEditOpen(true);
   };
 
-  const saveProduct = async () => {
+  const applyServerConflictValues = (details: ProductConflictDetails) => {
+    if (details.latestProduct) {
+      const latestForm = productToFormData(details.latestProduct);
+      setInitialForm(latestForm);
+      setForm((prev) => {
+        const next = { ...prev };
+        for (const conflict of details.conflicts) {
+          if (conflict.scope === "product" && conflict.field in latestForm) {
+            const key = conflict.field as keyof ProductFormData;
+            next[key] = latestForm[key];
+          }
+        }
+        return next;
+      });
+    }
+    if (details.latestVariants) {
+      const latestVars = mapApiVariantsToForm(details.latestVariants);
+      setInitialVariants(latestVars);
+      setInitialHasVariants(latestVars.length > 0);
+      setVariants(latestVars);
+      setHasVariants(latestVars.length > 0);
+    }
+    setConflictState(null);
+  };
+
+  const confirmOverwriteConflicts = async (details: ProductConflictDetails) => {
+    const nextInitialForm = details.latestProduct
+      ? productToFormData(details.latestProduct)
+      : initialForm ?? form;
+    const nextInitialVariants = details.latestVariants
+      ? mapApiVariantsToForm(details.latestVariants)
+      : initialVariants;
+    const nextInitialHasVariants = details.latestVariants
+      ? nextInitialVariants.length > 0
+      : initialHasVariants;
+
+    setInitialForm(nextInitialForm);
+    setInitialVariants(nextInitialVariants);
+    setInitialHasVariants(nextInitialHasVariants);
+    setConflictState(null);
+
+    await saveProduct({
+      forceOverwrite: true,
+      overrideInitialForm: nextInitialForm,
+      overrideInitialVariants: nextInitialVariants,
+      overrideInitialHasVariants: nextInitialHasVariants,
+    });
+  };
+
+  const saveProduct = async (options?: {
+    forceOverwrite?: boolean;
+    overrideInitialForm?: ProductFormData;
+    overrideInitialVariants?: ProductVariant[];
+    overrideInitialHasVariants?: boolean;
+  }) => {
     // 客户端校验：必填字段提示
     if (!form.title.trim()) {
       toast.error("请填写商品标题（Title）");
@@ -712,24 +1426,164 @@ export default function AdminProductsPage() {
       return;
     }
     // price 在有变体时可为空（后端自动取最低价）
-    if (!form.price && variants.length === 0) {
+    if (!form.price && (!hasVariants || variants.length === 0) && variantsLoadState === "loaded") {
       toast.error("请填写价格（Price）或添加规格变体");
       return;
     }
 
     setSaving(true);
+    let savedBasicOrVariantsThisAttempt = false;
     try {
-      const body = { ...form, variants };
-      const res = await apiFetch(
-        editTarget ? `/api/admin/products/${editTarget.id}` : "/api/admin/products",
-        { method: editTarget ? "PUT" : "POST", body: JSON.stringify(body) }
-      );
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || json.error) {
-        throw new Error(json.error || "Failed to save product");
-      }
-      const productId = editTarget?.id || json.data?.id;
-      if (productId) {
+      let productId = editTarget?.id;
+
+      if (editTarget) {
+        const pendingStockAdjustments: ProductStockAdjustmentPayload[] = [];
+        for (const row of locationInventoryRows) {
+          if (!row.warehouse_id && !row.store_id) continue;
+          const draft = inventoryDrafts[row.id];
+          if (!draft || draft.targetStock.trim() === "") continue;
+          const targetNum = Number(draft.targetStock);
+          if (!Number.isInteger(targetNum) || targetNum < 0) {
+            toast.error(t("products.stock_non_negative_integer"));
+            return;
+          }
+          if (targetNum !== row.stock) {
+            pendingStockAdjustments.push({
+              variant_id: row.variant_id || null,
+              warehouse_id: row.warehouse_id || null,
+              store_id: row.store_id || null,
+              target_stock: targetNum,
+              note: draft.note.trim() || null,
+              idempotency_key: draft.idemKey,
+            });
+          }
+        }
+        if (newAdjustLocationKey && newAdjustTargetStock.trim() !== "") {
+          const loc = locationTargets.find((item) => item.key === newAdjustLocationKey);
+          const targetNum = Number(newAdjustTargetStock);
+          if (!loc) {
+            toast.error(t("inventory.location_required_hint"));
+            return;
+          }
+          if (!Number.isInteger(targetNum) || targetNum < 0) {
+            toast.error(t("products.stock_non_negative_integer"));
+            return;
+          }
+          if (hasVariants && variants.length > 0 && newAdjustVariantId === "__default__") {
+            toast.error(t("inventory.variant_required_hint"));
+            return;
+          }
+          pendingStockAdjustments.push({
+            variant_id: newAdjustVariantId === "__default__" ? null : newAdjustVariantId,
+            warehouse_id: loc.warehouse_id,
+            store_id: loc.store_id,
+            target_stock: targetNum,
+            note: newAdjustNote.trim() || null,
+            idempotency_key: newAdjustIdemKey || createClientIdempotencyKey(),
+          });
+        }
+
+        const plan = buildProductSaveRequest({
+          initialForm: options?.overrideInitialForm ?? initialForm ?? form,
+          currentForm: form,
+          variantsLoadState,
+          initialVariants: options?.overrideInitialVariants ?? initialVariants,
+          initialHasVariants: options?.overrideInitialHasVariants ?? initialHasVariants,
+          currentVariants: variants,
+          currentHasVariants: hasVariants,
+          imagesLoadState,
+          initialImages,
+          currentImages: productImages,
+          stockAdjustments: pendingStockAdjustments,
+          forceOverwrite: options?.forceOverwrite,
+        });
+
+        if (!plan.hasProductOrVariantSave && !plan.imagesSaveNeeded) {
+          toast.info(t("products.no_changes"));
+          setEditOpen(false);
+          return;
+        }
+
+        if (plan.hasProductOrVariantSave) {
+          const res = await apiFetch(`/api/admin/products/${editTarget.id}`, {
+            method: "PUT",
+            body: JSON.stringify(plan.productBody),
+          });
+          const json = await res.json().catch(() => ({}));
+          if (res.status === 409) {
+            const conflict = extractProductConflict(json);
+            if (conflict) {
+              setConflictState(conflict);
+              return;
+            }
+          }
+          if (!res.ok || json.error) {
+            throw new Error(extractApiErrorMessage(json, "Failed to save product"));
+          }
+          savedBasicOrVariantsThisAttempt = true;
+          if (json.data) {
+            const syncedForm = productToFormData(json.data as Record<string, unknown>);
+            setEditTarget(json.data as Product);
+            setForm(syncedForm);
+            setInitialForm(syncedForm);
+          }
+          if (Array.isArray(json.variants)) {
+            const syncedVariants = mapApiVariantsToForm(json.variants as Array<Record<string, unknown>>);
+            setVariants(syncedVariants);
+            setInitialVariants(syncedVariants);
+            setHasVariants(syncedVariants.length > 0);
+            setInitialHasVariants(syncedVariants.length > 0);
+          }
+          if (Array.isArray(json.inventory_adjustments) && json.inventory_adjustments.length > 0) {
+            await loadProductLocationInventory(editTarget.id);
+          }
+        }
+
+        if (plan.imagesSaveNeeded) {
+          const normalizedImages = productImages
+            .filter((image) => image.src.trim())
+            .map((image, index) => ({
+              ...image,
+              original_url: image.original_url || image.src,
+              position: index + 1,
+            }));
+          const imageRes = await apiFetch(`/api/admin/products/${editTarget.id}/images`, {
+            method: "PUT",
+            body: JSON.stringify({ images: normalizedImages }),
+          });
+          const imageJson = await imageRes.json().catch(() => ({}));
+          if (!imageRes.ok || imageJson.error) {
+            throw new Error(
+              savedBasicOrVariantsThisAttempt
+                ? t("products.images_retry_hint")
+                : extractApiErrorMessage(imageJson, "Failed to save product images"),
+            );
+          }
+          const syncedImages = mapApiImagesToForm((imageJson.data || []) as Array<Record<string, unknown>>);
+          setProductImages(syncedImages);
+          setInitialImages(syncedImages);
+        }
+      } else {
+        const body = { ...form, variants: hasVariants ? variants : [] };
+        const res = await apiFetch("/api/admin/products", {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json.error || !json.data?.id) {
+          throw new Error(extractApiErrorMessage(json, "Failed to save product"));
+        }
+        productId = String(json.data.id);
+        const createdForm = productToFormData(json.data as Record<string, unknown>);
+        setEditTarget(json.data as Product);
+        setForm(createdForm);
+        setInitialForm(createdForm);
+        setInitialVariants(variants);
+        setInitialHasVariants(hasVariants && variants.length > 0);
+        setVariantsLoadState("loaded");
+        setImagesLoadState("loaded");
+        savedBasicOrVariantsThisAttempt = true;
+
         const normalizedImages = productImages
           .filter((image) => image.src.trim())
           .map((image, index) => ({
@@ -737,21 +1591,32 @@ export default function AdminProductsPage() {
             original_url: image.original_url || image.src,
             position: index + 1,
           }));
-        const imageRes = await apiFetch(`/api/admin/products/${productId}/images`, {
-          method: "PUT",
-          body: JSON.stringify({ images: normalizedImages }),
-        });
-        const imageJson = await imageRes.json().catch(() => ({}));
-        if (!imageRes.ok || imageJson.error) {
-          throw new Error(imageJson.error || "Failed to save product images");
+        if (normalizedImages.length > 0) {
+          const imageRes = await apiFetch(`/api/admin/products/${productId}/images`, {
+            method: "PUT",
+            body: JSON.stringify({ images: normalizedImages }),
+          });
+          const imageJson = await imageRes.json().catch(() => ({}));
+          if (!imageRes.ok || imageJson.error) {
+            throw new Error(t("products.images_retry_hint"));
+          }
+          const syncedImages = mapApiImagesToForm((imageJson.data || []) as Array<Record<string, unknown>>);
+          setProductImages(syncedImages);
+          setInitialImages(syncedImages);
+        } else {
+          setInitialImages([]);
         }
       }
+
       toast.success(editTarget ? "Product updated" : "Product created");
       setEditOpen(false);
       fetchProducts();
     } catch (err) {
       console.error("[saveProduct] 保存失败:", err);
       toast.error(err instanceof Error ? err.message : "Failed to save product");
+      if (savedBasicOrVariantsThisAttempt) {
+        fetchProducts();
+      }
     } finally { setSaving(false); }
   };
 
@@ -772,32 +1637,104 @@ export default function AdminProductsPage() {
         }
       />
 
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        {PRODUCT_VIEWS.map((view) => {
-          const active = productView === view.key;
-          const count = viewCounts[view.key] ?? 0;
-          return (
-            <Button
-              key={view.key}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {PRODUCT_VIEWS.map((view) => {
+            const active = productView === view.key;
+            const countKey = granularity === "sku" && view.key === "out_of_stock"
+              ? "whole_out_of_stock"
+              : view.key;
+            const count = viewCounts[countKey] ?? 0;
+            return (
+              <Button
+                key={view.key}
+                type="button"
+                variant={active ? "default" : "outline"}
+                size="sm"
+                onClick={() => switchProductView(view.key)}
+                className={active ? "" : view.tone}
+              >
+                {view.labelKey ? t(view.labelKey) : view.label}
+                <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[11px] ${active ? "bg-white/20 text-current" : "bg-gray-100 text-gray-600"}`}>
+                  {count}
+                </span>
+              </Button>
+            );
+          })}
+        </div>
+        <div className="inline-flex rounded-md border bg-muted/40 p-0.5">
+          <Button
+            type="button"
+            variant={granularity === "product" ? "default" : "ghost"}
+            size="sm"
+            className="h-7 px-2.5 text-xs"
+            onClick={() => switchGranularity("product")}
+          >
+            {t("products.mode_product")}
+          </Button>
+          <Button
+            type="button"
+            variant={granularity === "sku" ? "default" : "ghost"}
+            size="sm"
+            className="h-7 px-2.5 text-xs"
+            onClick={() => switchGranularity("sku")}
+          >
+            {t("products.mode_sku")}
+          </Button>
+        </div>
+      </div>
+
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+        <span className="inline-flex items-center gap-1 font-medium text-muted-foreground">
+          <BookmarkSimple className="h-3.5 w-3.5" />
+          {t("products.saved_views_title")}:
+        </span>
+        {savedViews.map((sv) => (
+          <span
+            key={sv.id}
+            className="inline-flex items-center gap-1 rounded-full border bg-background px-2.5 py-0.5 hover:bg-muted/60"
+          >
+            <button type="button" className="font-medium" onClick={() => applySavedView(sv)}>
+              {sv.name}
+            </button>
+            <button
               type="button"
-              variant={active ? "default" : "outline"}
-              size="sm"
-              onClick={() => switchProductView(view.key)}
-              className={active ? "" : view.tone}
+              aria-label={translate(locale, "products.saved_view_remove_aria", { name: sv.name })}
+              className="text-muted-foreground hover:text-destructive"
+              onClick={() => removeSavedView(sv.id)}
             >
-              {view.label}
-              <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[11px] ${active ? "bg-white/20 text-current" : "bg-gray-100 text-gray-600"}`}>
-                {count}
-              </span>
+              ×
+            </button>
+          </span>
+        ))}
+        {saveViewOpen ? (
+          <div className="inline-flex items-center gap-1.5">
+            <Input
+              className="h-7 w-40 text-xs"
+              placeholder={t("products.saved_views_name")}
+              value={saveViewName}
+              onChange={(e) => setSaveViewName(e.target.value)}
+            />
+            <Button size="sm" className="h-7 px-2 text-xs" disabled={savingView || !saveViewName.trim()} onClick={createCurrentSavedView}>
+              <Plus className="h-3 w-3 mr-1" />
+              {t("products.saved_views_save")}
             </Button>
-          );
-        })}
+            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setSaveViewOpen(false)}>
+              <X className="h-3 w-3" />
+            </Button>
+          </div>
+        ) : (
+          <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setSaveViewOpen(true)}>
+            <Plus className="h-3 w-3 mr-1" />
+            {t("products.saved_views_save")}
+          </Button>
+        )}
       </div>
 
       <FilterBar
         searchValue={search}
         onSearchChange={(v) => { setSearch(v); setPage(1); }}
-        searchPlaceholder="Search products..."
+        searchPlaceholder={t("products.picker_placeholder")}
         filters={[
           {
             key: "type", label: "Type", value: typeFilter,
@@ -832,8 +1769,30 @@ export default function AdminProductsPage() {
 
       {selectedCount > 0 && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2">
-          <div className="text-sm text-blue-900">
-            Selected <span className="font-semibold">{selectedCount}</span> products
+          <div className="flex flex-wrap items-center gap-2 text-sm text-blue-900">
+            <span>
+              Selected <span className="font-semibold">{selectedCount}</span> products
+            </span>
+            {selectAllMatching ? (
+              <Badge variant="secondary" className="text-xs">
+                {translate(locale, "products.all_matching_selected", { total: selectedCount })}
+              </Badge>
+            ) : (
+              total > selectedCount && (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="h-auto p-0 text-xs text-blue-700 underline"
+                  onClick={() => {
+                    setSelectAllMatching(true);
+                    setExcludedMatchingIds(new Set());
+                  }}
+                >
+                  {translate(locale, "products.select_all_matching", { total })}
+                </Button>
+              )
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" disabled={bulkBusy} onClick={() => bulkSetStatus("active")}>
@@ -848,6 +1807,9 @@ export default function AdminProductsPage() {
             <Button variant="outline" size="sm" disabled={bulkBusy} onClick={() => setBulkCatalogOpen(true)}>
               <PencilSimple className="h-3.5 w-3.5" /> Bulk edit
             </Button>
+            <Button variant="outline" size="sm" disabled={bulkBusy} onClick={() => { resetBulkSkuForm(); setBulkSkuOpen(true); }}>
+              <PencilSimple className="h-3.5 w-3.5" /> {t("products.bulk_sku_edit")}
+            </Button>
             <Button variant="ghost" size="sm" disabled={bulkBusy} onClick={clearSelection}>
               <X className="h-3.5 w-3.5" /> Clear
             </Button>
@@ -861,26 +1823,29 @@ export default function AdminProductsPage() {
       <DataTable
         data={products}
         columns={productColumns}
-        keyExtractor={(r) => r.id}
+        keyExtractor={(r) => r.sku_key || r.id}
         loading={loading}
         pagination={{ page, pageSize, total, onPageChange: setPage }}
-        rowActions={(row) => (
+        rowActions={(row) => {
+          const productTarget = row.product_id ? { ...row, id: row.product_id, title: row.product_title || row.title } : row;
+          return (
           <>
             <Button
               variant="ghost" size="sm" className="h-8 w-8 p-0"
               title={row.status === "active" ? "下架" : "上架"}
-              onClick={() => toggleStatus(row)}
+              onClick={() => toggleStatus(productTarget)}
             >
               <Power className={`h-3.5 w-3.5 ${row.status === "active" ? "text-green-600" : "text-gray-400"}`} />
             </Button>
-            <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => openEdit(row)}>
+            <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => openEdit(productTarget)}>
               <PencilSimple className="h-3.5 w-3.5 text-gray-500" />
             </Button>
-            <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => openDelete(row)}>
+            <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => openDelete(productTarget)}>
               <Trash className="h-3.5 w-3.5 text-red-500" />
             </Button>
           </>
-        )}
+          );
+        }}
       />
 
       {/* Delete Confirm */}
@@ -1007,12 +1972,230 @@ export default function AdminProductsPage() {
         </DialogContent>
       </Dialog>
 
+      <Dialog
+        open={bulkSkuOpen}
+        onOpenChange={(open) => {
+          if (bulkSkuBusy) return;
+          setBulkSkuOpen(open);
+          if (!open) resetBulkSkuForm();
+        }}
+      >
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t("products.bulk_sku_edit")}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="rounded-md border bg-gray-50 px-3 py-2 text-sm text-gray-600">
+              {translate(locale, "products.bulk_sku_applying_hint", { count: selectedCount })}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-2 rounded-md border p-3">
+                <Label>{t("products.bulk_price_rule")}</Label>
+                <div className="grid grid-cols-[1fr_110px] gap-2">
+                  <Select value={bulkSkuPriceMode} onValueChange={(v) => { setBulkSkuPriceMode(v as BulkRuleMode); setBulkSkuPreview(null); }}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{t("products.bulk_rule_none")}</SelectItem>
+                      <SelectItem value="set">{t("products.bulk_rule_fixed")}</SelectItem>
+                      <SelectItem value="increase_percent">{t("products.bulk_rule_increase_pct")}</SelectItem>
+                      <SelectItem value="decrease_percent">{t("products.bulk_rule_decrease_pct")}</SelectItem>
+                      <SelectItem value="increase_fixed">{t("products.bulk_rule_increase_fixed")}</SelectItem>
+                      <SelectItem value="decrease_fixed">{t("products.bulk_rule_decrease_fixed")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    disabled={bulkSkuPriceMode === "none"}
+                    value={bulkSkuPriceValue}
+                    onChange={(e) => { setBulkSkuPriceValue(e.target.value); setBulkSkuPreview(null); }}
+                    placeholder={t("products.bulk_number_placeholder")}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 rounded-md border p-3">
+                <Label>{t("products.bulk_cost_rule")}</Label>
+                <div className="grid grid-cols-[1fr_110px] gap-2">
+                  <Select value={bulkSkuCostMode} onValueChange={(v) => { setBulkSkuCostMode(v as BulkRuleMode); setBulkSkuPreview(null); }}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{t("products.bulk_rule_none")}</SelectItem>
+                      <SelectItem value="set">{t("products.bulk_rule_fixed")}</SelectItem>
+                      <SelectItem value="increase_percent">{t("products.bulk_rule_increase_pct")}</SelectItem>
+                      <SelectItem value="decrease_percent">{t("products.bulk_rule_decrease_pct")}</SelectItem>
+                      <SelectItem value="increase_fixed">{t("products.bulk_rule_increase_fixed")}</SelectItem>
+                      <SelectItem value="decrease_fixed">{t("products.bulk_rule_decrease_fixed")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    disabled={bulkSkuCostMode === "none"}
+                    value={bulkSkuCostValue}
+                    onChange={(e) => { setBulkSkuCostValue(e.target.value); setBulkSkuPreview(null); }}
+                    placeholder={t("products.bulk_number_placeholder")}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label>{t("products.bulk_category_label")}</Label>
+                <Select value={bulkSkuCategoryId} onValueChange={(v) => { setBulkSkuCategoryId(v); setBulkSkuPreview(null); }}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={KEEP_CATEGORY_VALUE}>{t("products.bulk_keep_category")}</SelectItem>
+                    {categories.map((category) => (
+                      <SelectItem key={category.id} value={category.id}>
+                        {category.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>{t("products.bulk_tags_label")}</Label>
+                <div className="grid grid-cols-[120px_1fr] gap-2">
+                  <Select value={bulkSkuTagMode} onValueChange={(v) => { setBulkSkuTagMode(v as "none" | BulkTagMode); setBulkSkuPreview(null); }}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{t("products.bulk_rule_none")}</SelectItem>
+                      <SelectItem value="add">{t("products.bulk_tag_add")}</SelectItem>
+                      <SelectItem value="remove">{t("products.bulk_tag_remove")}</SelectItem>
+                      <SelectItem value="replace">{t("products.bulk_tag_replace")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    disabled={bulkSkuTagMode === "none"}
+                    value={bulkSkuTags}
+                    onChange={(e) => { setBulkSkuTags(e.target.value); setBulkSkuPreview(null); }}
+                    placeholder={t("products.bulk_tags_placeholder")}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {bulkSkuPreview && (
+              <div className="space-y-2 rounded-md border bg-gray-50/60 p-3">
+                <div className="text-xs font-medium text-gray-800">
+                  {translate(locale, "products.bulk_preview_summary", {
+                    changed: bulkSkuPreview.changed_skus,
+                    total: bulkSkuPreview.total_skus,
+                    products: bulkSkuPreview.affected_product_count,
+                  })}
+                </div>
+                {bulkSkuPreview.warnings.map((w, idx) => (
+                  <p key={idx} className="text-xs text-amber-700">{w}</p>
+                ))}
+                <div className="max-h-56 overflow-y-auto rounded border bg-white">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b bg-gray-50 text-left text-muted-foreground">
+                        <th className="px-2.5 py-1.5">{t("products.bulk_preview_col_item")}</th>
+                        <th className="px-2.5 py-1.5">{t("products.bulk_preview_col_price")}</th>
+                        <th className="px-2.5 py-1.5">{t("products.bulk_preview_col_cost")}</th>
+                        <th className="px-2.5 py-1.5">{t("products.bulk_category_label")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bulkSkuPreview.preview_rows.slice(0, 50).map((row) => (
+                        <tr key={row.row_id} className="border-b last:border-0">
+                          <td className="px-2.5 py-1.5">
+                            <div className="font-medium">{row.product_title}{row.variant_title ? ` (${row.variant_title})` : ""}</div>
+                            {row.sku && <div className="font-mono text-[11px] text-muted-foreground">{row.sku}</div>}
+                          </td>
+                          <td className="px-2.5 py-1.5 font-mono">
+                            {row.current_price.toFixed(2)} → <span className="font-semibold text-blue-700">{row.next_price.toFixed(2)}</span>
+                          </td>
+                          <td className="px-2.5 py-1.5 font-mono">
+                            {(row.current_cost ?? 0).toFixed(2)} → {(row.next_cost ?? 0).toFixed(2)}
+                          </td>
+                          <td className="px-2.5 py-1.5">{row.next_category_name || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBulkSkuOpen(false)} disabled={bulkSkuBusy}>{t("common.cancel")}</Button>
+            <Button variant="outline" onClick={() => runBulkSkuEdit(false)} disabled={bulkSkuBusy}>
+              {t("products.bulk_sku_preview")}
+            </Button>
+            <Button onClick={() => runBulkSkuEdit(true)} disabled={bulkSkuBusy}>
+              {t("products.bulk_sku_apply")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Create/Edit Dialog */}
-      <Dialog open={editOpen} onOpenChange={(o) => { if (!saving) { setEditOpen(o); if (!o) setSaving(false); } }}>
+      <Dialog open={editOpen} onOpenChange={(o) => { if (!saving) { setEditOpen(o); if (!o) { setSaving(false); setConflictState(null); } } }}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editTarget ? "Edit Product" : "New Product"}</DialogTitle>
           </DialogHeader>
+          {editTarget && basicLoadState === "error" && (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              <span>{t("products.basic_load_failed")}{basicLoadError ? ` (${basicLoadError})` : ""}</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => loadBasicProduct(editTarget.id)}>
+                <ArrowsClockwise className="h-3.5 w-3.5 mr-1" /> {t("products.retry_load")}
+              </Button>
+            </div>
+          )}
+          {conflictState && (
+            <div className="space-y-3 rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900">
+              <div className="flex items-center gap-2 font-semibold text-sm">
+                <WarningCircle className="h-4 w-4 text-red-600" />
+                {t("products.conflict_title")}
+              </div>
+              <p>{t("products.conflict_desc")}</p>
+              <div className="overflow-x-auto rounded border border-red-200 bg-white">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b bg-red-50/50">
+                    <tr>
+                      <th className="px-2 py-1.5">{t("products.conflict_field")}</th>
+                      <th className="px-2 py-1.5">{t("products.conflict_yours_old")}</th>
+                      <th className="px-2 py-1.5">{t("products.conflict_server_now")}</th>
+                      <th className="px-2 py-1.5">{t("products.conflict_proposed")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {conflictState.conflicts.map((item, idx) => (
+                      <tr key={idx} className="border-b last:border-b-0">
+                        <td className="px-2 py-1.5 font-mono">
+                          {item.scope === "variant"
+                            ? `${t("products.conflict_variant_prefix")} ${item.variant_label || item.variant_id || ""}: ${item.field}`
+                            : item.field}
+                        </td>
+                        <td className="px-2 py-1.5">{item.expected ?? t("products.empty_value")}</td>
+                        <td className="px-2 py-1.5 font-semibold text-blue-700">{item.current ?? t("products.empty_value")}</td>
+                        <td className="px-2 py-1.5 font-semibold text-red-700">{item.proposed ?? t("products.empty_value")}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => applyServerConflictValues(conflictState)}>
+                  {t("products.conflict_use_server")}
+                </Button>
+                <Button type="button" size="sm" variant="destructive" disabled={saving} onClick={() => confirmOverwriteConflicts(conflictState)}>
+                  {t("products.conflict_force_save")}
+                </Button>
+                <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setConflictState(null)}>
+                  {t("products.conflict_cancel")}
+                </Button>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-4 py-4">
             {/* Basic fields */}
             <div className="space-y-2">
@@ -1103,16 +2286,58 @@ export default function AdminProductsPage() {
               </Select>
             </div>
             <div className="space-y-2">
-              <Label>Status</Label>
-              <Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v })}>
+              <Label>{t("products.lifecycle_label")}</Label>
+              <Select
+                value={form.publish_status || "published"}
+                onValueChange={(v) =>
+                  setForm({
+                    ...form,
+                    publish_status: v,
+                    status: v === "published" ? "active" : "inactive",
+                  })
+                }
+              >
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="active">Active</SelectItem>
-                  <SelectItem value="inactive">Inactive</SelectItem>
-                  <SelectItem value="sold">Sold</SelectItem>
+                  <SelectItem value="draft">{t("products.lifecycle_draft")}</SelectItem>
+                  <SelectItem value="in_review">{t("products.lifecycle_in_review")}</SelectItem>
+                  <SelectItem value="scheduled">{t("products.lifecycle_scheduled")}</SelectItem>
+                  <SelectItem value="published">{t("products.lifecycle_published")}</SelectItem>
+                  <SelectItem value="archived">{t("products.lifecycle_archived")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
+            {form.publish_status === "scheduled" && (
+              <div className="space-y-2">
+                <Label>{t("products.scheduled_at")}</Label>
+                <Input
+                  type="datetime-local"
+                  value={form.scheduled_publish_at}
+                  onChange={(e) => setForm({ ...form, scheduled_publish_at: e.target.value })}
+                />
+              </div>
+            )}
+            <div className="space-y-2">
+              <Label>{t("products.slug_label")}</Label>
+              <Input
+                value={form.slug}
+                onChange={(e) => setForm({ ...form, slug: e.target.value })}
+                placeholder={t("products.slug_placeholder")}
+              />
+            </div>
+            {(() => {
+              const missing: string[] = [];
+              if (!form.title_pt.trim() || !form.description_pt.trim()) missing.push("PT");
+              if (!form.meta_title.trim() || !form.meta_description.trim()) missing.push("SEO");
+              const hasCost = Number(form.cost_price || 0) > 0 || (hasVariants && variants.length > 0 && variants.every((v) => Number(v.cost || 0) > 0 || Number(form.cost_price || 0) > 0));
+              if (!hasCost) missing.push("Cost");
+              if (!form.image_key.trim() && productImages.length === 0) missing.push("Media");
+              return missing.length > 0 ? (
+                <div className="col-span-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  {t("products.readiness_missing")}: {missing.join(", ")}
+                </div>
+              ) : null;
+            })()}
             <div className="space-y-2">
               <Label>Duration</Label>
               <Input value={form.duration} onChange={(e) => setForm({ ...form, duration: e.target.value })} placeholder="e.g. 30min" />
@@ -1164,6 +2389,7 @@ export default function AdminProductsPage() {
                     <input
                       type="checkbox"
                       checked={hasVariants}
+                      disabled={variantsLoadState !== "loaded"}
                       onChange={(e) => {
                         setHasVariants(e.target.checked);
                         if (!e.target.checked) {
@@ -1176,7 +2402,7 @@ export default function AdminProductsPage() {
                     <span className="text-xs text-muted-foreground">启用多规格</span>
                   </label>
                 </div>
-                {hasVariants && (
+                {hasVariants && variantsLoadState === "loaded" && (
                   <Button
                     type="button"
                     variant="ghost"
@@ -1192,7 +2418,18 @@ export default function AdminProductsPage() {
                   </Button>
                 )}
               </div>
-              {!hasVariants ? (
+              {variantsLoadState === "loading" ? (
+                <p className="text-xs text-muted-foreground">{t("products.section_loading")}</p>
+              ) : variantsLoadState === "error" ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  <span>{t("products.variants_load_failed")}{variantsLoadError ? ` (${variantsLoadError})` : ""}</span>
+                  {editTarget && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => loadProductVariants(editTarget.id)}>
+                      <ArrowsClockwise className="h-3.5 w-3.5 mr-1" /> {t("products.retry_load")}
+                    </Button>
+                  )}
+                </div>
+              ) : !hasVariants ? (
                 <p className="text-xs text-muted-foreground">未启用多规格。如需不同版本/属性定价，请开启上方开关。</p>
               ) : variants.length === 0 ? (
                 <p className="text-xs text-muted-foreground">已启用多规格，请点击“新增规格”添加变体（每条规格独立的价格、库存、属性）。</p>
@@ -1281,9 +2518,14 @@ export default function AdminProductsPage() {
                         </div>
                         <div className="space-y-1">
                           <Label className="text-xs text-muted-foreground">库存</Label>
-                          <Input type="number" value={v.stock} onChange={(e) => {
-                            const next = [...variants]; next[i] = { ...v, stock: e.target.value }; setVariants(next);
-                          }} />
+                          <Input
+                            type="number"
+                            value={v.stock}
+                            disabled={Boolean(editTarget)}
+                            onChange={(e) => {
+                              const next = [...variants]; next[i] = { ...v, stock: e.target.value }; setVariants(next);
+                            }}
+                          />
                         </div>
                       </div>
                       <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -1321,6 +2563,195 @@ export default function AdminProductsPage() {
                 </div>
               )}
             </div>
+
+            {editTarget && form.type === "physical" && (
+              <div className="col-span-2 space-y-3 rounded-lg border p-3 bg-gray-50/40">
+                <div>
+                  <Label className="text-sm font-medium">{t("products.location_inventory_title")}</Label>
+                  <p className="text-xs text-muted-foreground mt-0.5">{t("products.location_stock_hint")}</p>
+                </div>
+
+                {locationInventoryRows.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">{t("products.no_location_stock")}</p>
+                ) : (
+                  <div className="space-y-2">
+                    {locationInventoryRows.map((row) => {
+                      const draft = inventoryDrafts[row.id] ?? { targetStock: String(row.stock ?? 0), note: "", idemKey: "" };
+                      const skuName = row.variants
+                        ? [row.variants.title, row.variants.sku].filter(Boolean).join(" / ")
+                        : "—";
+                      const isUnattributed = !row.warehouse_id && !row.store_id;
+                      return (
+                        <div key={row.id} className="grid grid-cols-1 gap-2 rounded border bg-white p-2 sm:grid-cols-12 items-center">
+                          <div className="sm:col-span-4 text-xs">
+                            <div className="font-medium flex items-center gap-1.5">
+                              <span>{row.location_label || t("inventory.location_unattributed")}</span>
+                              {isUnattributed && (
+                                <Badge variant="outline" className="text-[10px] border-amber-300 text-amber-700">
+                                  {t("inventory.location_unattributed")}
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="text-muted-foreground font-mono">{skuName}</div>
+                          </div>
+                          <div className="sm:col-span-3">
+                            <Input
+                              type="number"
+                              min="0"
+                              disabled={isUnattributed}
+                              value={draft.targetStock}
+                              onChange={(e) => setInventoryDrafts((prev) => ({
+                                ...prev,
+                                [row.id]: { ...draft, targetStock: e.target.value },
+                              }))}
+                            />
+                          </div>
+                          <div className="sm:col-span-5">
+                            <Input
+                              disabled={isUnattributed}
+                              placeholder={t("products.adjust_note")}
+                              value={draft.note}
+                              onChange={(e) => setInventoryDrafts((prev) => ({
+                                ...prev,
+                                [row.id]: { ...draft, note: e.target.value },
+                              }))}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {locationTargets.length > 0 && (
+                  <div className="grid grid-cols-1 gap-2 border-t pt-2 sm:grid-cols-12 items-end">
+                    <div className="sm:col-span-4 space-y-1">
+                      <Label className="text-xs">{t("products.adjust_location_label")}</Label>
+                      <Select value={newAdjustLocationKey} onValueChange={setNewAdjustLocationKey}>
+                        <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {locationTargets.map((loc) => (
+                            <SelectItem key={loc.key} value={loc.key}>{loc.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {hasVariants && variants.some((v) => v.id) && (
+                      <div className="sm:col-span-3 space-y-1">
+                        <Label className="text-xs">{t("products.adjust_sku_label")}</Label>
+                        <Select value={newAdjustVariantId} onValueChange={setNewAdjustVariantId}>
+                          <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__default__">—</SelectItem>
+                            {variants.filter((v) => v.id).map((v) => (
+                              <SelectItem key={v.id} value={v.id!}>{v.title || v.sku || v.id}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                    <div className="sm:col-span-2 space-y-1">
+                      <Label className="text-xs">{t("products.adjust_target_stock")}</Label>
+                      <Input
+                        type="number"
+                        min="0"
+                        className="h-8 text-xs"
+                        value={newAdjustTargetStock}
+                        onChange={(e) => setNewAdjustTargetStock(e.target.value)}
+                      />
+                    </div>
+                    <div className="sm:col-span-3 space-y-1">
+                      <Label className="text-xs">{t("products.adjust_note")}</Label>
+                      <Input
+                        className="h-8 text-xs"
+                        value={newAdjustNote}
+                        onChange={(e) => setNewAdjustNote(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {editTarget && (
+              <div className="col-span-2 space-y-3 rounded-lg border p-3 bg-gray-50/40">
+                <Label className="text-sm font-medium">{t("products.supplier_quotes_title")}</Label>
+                {supplierQuotes.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">{t("products.supplier_quotes_empty")}</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {supplierQuotes.map((q) => (
+                      <div key={q.id} className="flex flex-wrap items-center justify-between gap-2 rounded border bg-white px-2.5 py-1.5 text-xs">
+                        <div>
+                          <div className="font-medium flex items-center gap-1.5">
+                            <span>{q.supplier_name} ({q.supplier_code})</span>
+                            {q.is_preferred && <Badge className="text-[10px]">{t("suppliers.sourcing_preferred")}</Badge>}
+                            {q.is_lowest_price && <Badge variant="secondary" className="text-[10px] text-green-700 bg-green-50">{t("suppliers.sourcing_lowest_badge")}</Badge>}
+                          </div>
+                          <div className="text-muted-foreground font-mono">
+                            {q.variant_sku || q.variant_title || "—"} · {q.purchase_unit}×{q.pack_size} = {q.unit_price} {q.currency}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-semibold">{q.base_unit_price.toFixed(2)} {q.currency}</span>
+                          {!q.is_preferred && (
+                            <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => setPreferredProductQuote(q.id)}>
+                              {t("suppliers.sourcing_set_preferred")}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {activeSupplierList.length > 0 && (
+                  <div className="grid grid-cols-1 gap-2 border-t pt-2 sm:grid-cols-12 items-end">
+                    <div className="sm:col-span-3 space-y-1">
+                      <Label className="text-xs">{t("products.supplier_select")}</Label>
+                      <Select value={quoteDraft.supplier_id} onValueChange={(val) => setQuoteDraft((p) => ({ ...p, supplier_id: val }))}>
+                        <SelectTrigger className="h-8 text-xs"><SelectValue placeholder={t("products.supplier_select")} /></SelectTrigger>
+                        <SelectContent>
+                          {activeSupplierList.map((s) => (
+                            <SelectItem key={s.id} value={s.id}>{s.code} · {s.name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {hasVariants && variants.some((v) => v.id) && (
+                      <div className="sm:col-span-2 space-y-1">
+                        <Label className="text-xs">{t("products.adjust_sku_label")}</Label>
+                        <Select value={quoteDraft.variant_id} onValueChange={(val) => setQuoteDraft((p) => ({ ...p, variant_id: val }))}>
+                          <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__default__">—</SelectItem>
+                            {variants.filter((v) => v.id).map((v) => (
+                              <SelectItem key={v.id} value={v.id!}>{v.title || v.sku || v.id}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                    <div className="sm:col-span-2 space-y-1">
+                      <Label className="text-xs">{t("suppliers.sourcing_unit")}</Label>
+                      <Input className="h-8 text-xs" value={quoteDraft.purchase_unit} onChange={(e) => setQuoteDraft((p) => ({ ...p, purchase_unit: e.target.value }))} />
+                    </div>
+                    <div className="sm:col-span-1 space-y-1">
+                      <Label className="text-xs">{t("suppliers.sourcing_pack_size")}</Label>
+                      <Input type="number" min="1" className="h-8 text-xs" value={quoteDraft.pack_size} onChange={(e) => setQuoteDraft((p) => ({ ...p, pack_size: e.target.value }))} />
+                    </div>
+                    <div className="sm:col-span-2 space-y-1">
+                      <Label className="text-xs">{t("suppliers.sourcing_pack_price")}</Label>
+                      <Input type="number" min="0" step="0.01" className="h-8 text-xs" value={quoteDraft.unit_price} onChange={(e) => setQuoteDraft((p) => ({ ...p, unit_price: e.target.value }))} />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Button type="button" size="sm" className="h-8 w-full text-xs" disabled={quoteAdding} onClick={addProductSupplierQuote}>
+                        {t("suppliers.sourcing_add")}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Image upload */}
             <div className="col-span-2 space-y-2">
@@ -1370,34 +2801,47 @@ export default function AdminProductsPage() {
             <div className="col-span-2 space-y-3">
               <div className="flex items-center justify-between">
                 <Label>商品图库</Label>
-                <div className="flex gap-2">
-                  {form.image_key && (
+                {imagesLoadState === "loaded" && (
+                  <div className="flex gap-2">
+                    {form.image_key && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setProductImages((prev) => [
+                          ...prev,
+                          { ...EMPTY_PRODUCT_IMAGE, src: form.image_key, original_url: form.image_key, position: prev.length + 1 },
+                        ])}
+                      >
+                        使用主图
+                      </Button>
+                    )}
                     <Button
                       type="button"
-                      variant="outline"
+                      variant="ghost"
                       size="sm"
                       onClick={() => setProductImages((prev) => [
                         ...prev,
-                        { ...EMPTY_PRODUCT_IMAGE, src: form.image_key, original_url: form.image_key, position: prev.length + 1 },
+                        { ...EMPTY_PRODUCT_IMAGE, position: prev.length + 1 },
                       ])}
                     >
-                      使用主图
+                      <Plus className="h-3.5 w-3.5 mr-1" /> 添加图片
+                    </Button>
+                  </div>
+                )}
+              </div>
+              {imagesLoadState === "loading" ? (
+                <p className="text-xs text-muted-foreground">{t("products.section_loading")}</p>
+              ) : imagesLoadState === "error" ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  <span>{t("products.images_load_failed")}{imagesLoadError ? ` (${imagesLoadError})` : ""}</span>
+                  {editTarget && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => loadProductImages(editTarget.id)}>
+                      <ArrowsClockwise className="h-3.5 w-3.5 mr-1" /> {t("products.retry_load")}
                     </Button>
                   )}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setProductImages((prev) => [
-                      ...prev,
-                      { ...EMPTY_PRODUCT_IMAGE, position: prev.length + 1 },
-                    ])}
-                  >
-                    <Plus className="h-3.5 w-3.5 mr-1" /> 添加图片
-                  </Button>
                 </div>
-              </div>
-              {productImages.length === 0 ? (
+              ) : productImages.length === 0 ? (
                 <p className="text-xs text-muted-foreground">暂无详情图。导入的 Shopify 图片会显示在这里，也可以手动添加图片 URL。</p>
               ) : (
                 <div className="space-y-2">
@@ -1430,7 +2874,7 @@ export default function AdminProductsPage() {
                           ))}
                         </select>
                         <div className="rounded-md border bg-white px-2 py-2 text-xs text-muted-foreground">
-                          {image.mirror_status || "mirrored"}
+                          {image.mirror_status || t("products.mirror_skipped")}
                         </div>
                       </div>
                       <Button
@@ -1448,9 +2892,14 @@ export default function AdminProductsPage() {
               )}
             </div>
           </div>
+          {editTarget && (
+            <div className="pt-2">
+              <EntityTimelineCard entityType="product" entityId={editTarget.id} />
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditOpen(false)} disabled={saving}>Cancel</Button>
-            <Button onClick={saveProduct} disabled={saving}>
+            <Button onClick={() => saveProduct()} disabled={saving}>
               {saving ? "Saving..." : (editTarget ? "Update" : "Create")}
             </Button>
           </DialogFooter>

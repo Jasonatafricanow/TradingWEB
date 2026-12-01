@@ -5,14 +5,16 @@ import { products, productVariants, categories } from "@/storage/database/shared
 import { randomUUID } from "node:crypto";
 import { normalizeProductPayload } from "@/services/admin/product-payload";
 import { listProductTypes } from "@/services/admin/product-type-service";
-import { eq } from "drizzle-orm";
-import { IMPORT_MESSAGES } from "@/lib/api-messages";
+import { eq, inArray } from "drizzle-orm";
+import { API_MESSAGES, IMPORT_MESSAGES } from "@/lib/api-messages";
+import { logActionSafely } from "@/services/admin/audit-service";
 
 const PRODUCT_STATUSES = new Set(["active", "inactive"]);
 // Plain decimal only: "1.234,56" would otherwise parse as 1.234 and silently misprice.
 const DECIMAL_PATTERN = /^\d+(\.\d{1,4})?$/;
 
 interface ImportProduct {
+  product_id?: string;
   title: string;
   title_en?: string;
   title_pt?: string;
@@ -39,6 +41,7 @@ interface ImportProduct {
 }
 
 interface ParsedVariant {
+  id?: string | null;
   title?: string | null;
   sku?: string | null;
   barcode?: string | null;
@@ -53,6 +56,17 @@ interface ParsedVariant {
   option3?: string | null;
   image?: string | null;
   is_default?: boolean | string | number | null;
+}
+
+interface ImportPreviewRow {
+  row: number;
+  action: "create" | "update" | "error";
+  product_id: string | null;
+  title: string;
+  matched_by: "product_id" | "barcode" | "variant_sku" | null;
+  changes: string[];
+  variant_count: number;
+  error?: string;
 }
 
 function pickString(row: Record<string, unknown>, ...keys: string[]): string {
@@ -111,6 +125,7 @@ function parseVariants(raw: string, fallbackPrice: number): ParsedVariant[] {
       if (!item || typeof item !== "object") throw new Error("Each variant must be an object");
       const obj = item as Record<string, unknown>;
       return {
+        id: obj.id ? String(obj.id).trim() : null,
         title: obj.title ? String(obj.title) : null,
         sku: obj.sku ? String(obj.sku) : null,
         barcode: obj.barcode ? String(obj.barcode) : null,
@@ -150,11 +165,151 @@ function parseVariants(raw: string, fallbackPrice: number): ParsedVariant[] {
   });
 }
 
+function mapRawImportRow(rawRow: Record<string, unknown>): ImportProduct {
+  return {
+    product_id: pickString(rawRow, "product_id", "Product_ID", "Product ID", "id") || undefined,
+    title: pickString(rawRow, "title", "Title"),
+    title_en: pickString(rawRow, "title_en", "Title_EN", "Title EN"),
+    title_pt: pickString(rawRow, "title_pt", "Title_PT", "Title PT"),
+    description: pickString(rawRow, "description", "Description"),
+    description_en: pickString(rawRow, "description_en", "Description_EN", "Description EN"),
+    description_pt: pickString(rawRow, "description_pt", "Description_PT", "Description PT"),
+    price: pickString(rawRow, "price", "Price"),
+    compare_at_price: pickString(rawRow, "compare_at_price", "Compare_At_Price", "Compare At Price", "Compare-at Price"),
+    cost_price: pickString(rawRow, "cost_price", "Cost_Price", "Cost Price"),
+    category: pickString(rawRow, "category", "Category"),
+    status: pickString(rawRow, "status", "Status").toLowerCase(),
+    type: pickString(rawRow, "type", "Type").toLowerCase(),
+    delivery_method: pickString(rawRow, "delivery_method", "Delivery_Method", "Delivery Method"),
+    duration: pickString(rawRow, "duration", "Duration"),
+    barcode: pickString(rawRow, "barcode", "Barcode", "Variant Barcode"),
+    vendor: pickString(rawRow, "vendor", "Vendor"),
+    collection: pickString(rawRow, "collection", "Collection"),
+    tags: pickString(rawRow, "tags", "Tags"),
+    meta_title: pickString(rawRow, "meta_title", "Meta_Title", "Meta Title"),
+    meta_title_pt: pickString(rawRow, "meta_title_pt", "Meta_Title_PT", "Meta Title PT"),
+    meta_description: pickString(rawRow, "meta_description", "Meta_Description", "Meta Description"),
+    meta_description_pt: pickString(rawRow, "meta_description_pt", "Meta_Description_PT", "Meta Description PT"),
+    variants: pickString(rawRow, "variants", "Variants"),
+  };
+}
+
+async function resolveExistingProductForUpsert(
+  row: ImportProduct,
+  variantItems: ParsedVariant[],
+): Promise<{
+  existing: typeof products.$inferSelect | null;
+  matchedBy: "product_id" | "barcode" | "variant_sku" | null;
+  conflictError?: string;
+}> {
+  const pid = row.product_id?.trim();
+  if (pid) {
+    const [byId] = await db.select().from(products).where(eq(products.id, pid)).limit(1);
+    if (byId) {
+      return { existing: byId, matchedBy: "product_id" };
+    }
+  }
+
+  const barcode = row.barcode?.trim();
+  if (barcode) {
+    const [byBarcode] = await db.select().from(products).where(eq(products.barcode, barcode)).limit(1);
+    if (byBarcode) {
+      return { existing: byBarcode, matchedBy: "barcode" };
+    }
+  }
+
+  const variantSkus = Array.from(
+    new Set(variantItems.map((item) => item.sku?.trim() || "").filter(Boolean)),
+  );
+  if (variantSkus.length > 0) {
+    const matchedVariants = await db
+      .select({ product_id: productVariants.product_id })
+      .from(productVariants)
+      .where(inArray(productVariants.sku, variantSkus));
+    const distinctProductIds = Array.from(new Set(matchedVariants.map((item) => item.product_id)));
+    if (distinctProductIds.length > 1) {
+      return {
+        existing: null,
+        matchedBy: null,
+        conflictError: "Variant SKUs in this row match multiple existing products; provide Product_ID",
+      };
+    }
+    if (distinctProductIds.length === 1) {
+      const [byVariant] = await db
+        .select()
+        .from(products)
+        .where(eq(products.id, distinctProductIds[0]))
+        .limit(1);
+      if (byVariant) {
+        return { existing: byVariant, matchedBy: "variant_sku" };
+      }
+    }
+  }
+
+  return { existing: null, matchedBy: null };
+}
+
+function summarizeProductDiff(
+  existing: typeof products.$inferSelect,
+  nextPayload: Record<string, unknown>,
+  variantCount: number,
+): string[] {
+  const changes: string[] = [];
+  const compareFields = [
+    "title",
+    "title_en",
+    "title_pt",
+    "price",
+    "compare_at_price",
+    "cost_price",
+    "category_id",
+    "status",
+    "type",
+    "barcode",
+    "vendor",
+    "collection",
+    "tags",
+    "meta_title",
+    "meta_description",
+  ] as const;
+
+  for (const field of compareFields) {
+    const prevRaw = existing[field];
+    const nextRaw = nextPayload[field];
+    const prevStr = prevRaw === null || prevRaw === undefined ? "" : String(prevRaw);
+    const nextStr = nextRaw === null || nextRaw === undefined ? "" : String(nextRaw);
+    if (field === "price" || field === "compare_at_price" || field === "cost_price") {
+      if (prevStr === "" && nextStr === "") continue;
+      if (Number(prevStr || 0) !== Number(nextStr || 0) || Boolean(prevStr) !== Boolean(nextStr)) {
+        changes.push(`${field}: ${prevStr || "—"} -> ${nextStr || "—"}`);
+      }
+    } else if (prevStr !== nextStr) {
+      changes.push(field);
+    }
+  }
+  if (variantCount > 0) {
+    changes.push(`variants (${variantCount})`);
+  }
+  return changes;
+}
+
 export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const bearerToken = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim() || "";
+    let actorUserId: string | null = null;
+    if (bearerToken && "insert" in db) {
+      const { verifyToken } = await import("@/lib/auth-local");
+      actorUserId = verifyToken(bearerToken)?.sub ?? null;
+    }
     const body = await request.json();
-    const { products: importProducts }: { products: ImportProduct[] } = body;
+    const {
+      products: importProducts,
+      mode: rawMode,
+      dry_run: rawDryRun,
+    }: { products: ImportProduct[]; mode?: string; dry_run?: boolean } = body;
+    const mode: "create" | "upsert" = rawMode === "upsert" ? "upsert" : "create";
+    const dryRun = Boolean(rawDryRun);
 
     if (!importProducts || !Array.isArray(importProducts) || importProducts.length === 0) {
       return NextResponse.json({ error: "No products provided" }, { status: 400 });
@@ -171,93 +326,52 @@ export async function POST(request: NextRequest) {
     const { data: typeRows } = await listProductTypes({ active: true });
     const allowedTypes = new Set(typeRows.map((type) => type.code));
     const seenBarcodes = new Set<string>();
+    const seenTargetProductIds = new Set<string>();
 
     let imported = 0;
+    let created = 0;
+    let updated = 0;
     let failed = 0;
     const errors: { row: number; error: string }[] = [];
     const warnings: { row: number; warning: string }[] = [];
+    const previewRows: ImportPreviewRow[] = [];
 
     for (let i = 0; i < importProducts.length; i++) {
       const rawRow = importProducts[i] as unknown as Record<string, unknown>;
-      const row: ImportProduct = {
-        title: pickString(rawRow, "title", "Title"),
-        title_en: pickString(rawRow, "title_en", "Title_EN", "Title EN"),
-        title_pt: pickString(rawRow, "title_pt", "Title_PT", "Title PT"),
-        description: pickString(rawRow, "description", "Description"),
-        description_en: pickString(rawRow, "description_en", "Description_EN", "Description EN"),
-        description_pt: pickString(rawRow, "description_pt", "Description_PT", "Description PT"),
-        price: pickString(rawRow, "price", "Price"),
-        compare_at_price: pickString(rawRow, "compare_at_price", "Compare_At_Price", "Compare At Price", "Compare-at Price"),
-        cost_price: pickString(rawRow, "cost_price", "Cost_Price", "Cost Price"),
-        category: pickString(rawRow, "category", "Category"),
-        status: pickString(rawRow, "status", "Status").toLowerCase(),
-        type: pickString(rawRow, "type", "Type").toLowerCase(),
-        delivery_method: pickString(rawRow, "delivery_method", "Delivery_Method", "Delivery Method"),
-        duration: pickString(rawRow, "duration", "Duration"),
-        barcode: pickString(rawRow, "barcode", "Barcode", "Variant Barcode"),
-        vendor: pickString(rawRow, "vendor", "Vendor"),
-        collection: pickString(rawRow, "collection", "Collection"),
-        tags: pickString(rawRow, "tags", "Tags"),
-        meta_title: pickString(rawRow, "meta_title", "Meta_Title", "Meta Title"),
-        meta_title_pt: pickString(rawRow, "meta_title_pt", "Meta_Title_PT", "Meta Title PT"),
-        meta_description: pickString(rawRow, "meta_description", "Meta_Description", "Meta Description"),
-        meta_description_pt: pickString(rawRow, "meta_description_pt", "Meta_Description_PT", "Meta Description PT"),
-        variants: pickString(rawRow, "variants", "Variants"),
-      };
+      const row = mapRawImportRow(rawRow);
       try {
-        // Validate required fields
         if (!row.title || !row.title.trim()) {
-          errors.push({ row: i + 1, error: "Title is required" });
-          failed++;
-          continue;
+          throw new Error("Title is required");
         }
         if (row.price === undefined || row.price === null || row.price === "") {
-          errors.push({ row: i + 1, error: "Price is required" });
-          failed++;
-          continue;
+          throw new Error("Price is required");
         }
         const parsedPrice = parseFloat(String(row.price));
         if (!DECIMAL_PATTERN.test(String(row.price).trim()) || !Number.isFinite(parsedPrice)) {
-          errors.push({ row: i + 1, error: "Price must be a valid number" });
-          failed++;
-          continue;
+          throw new Error("Price must be a valid number");
         }
 
-        // Resolve category_id from name
         let categoryId: string | null = null;
         if (row.category && row.category.trim()) {
           const found = categoryMap.get(row.category.trim().toLowerCase());
           if (found) categoryId = found;
         }
         if (!categoryId) {
-          errors.push({ row: i + 1, error: "Category is required and must match an existing category" });
-          failed++;
-          continue;
+          throw new Error("Category is required and must match an existing category");
         }
 
         if (row.type && !allowedTypes.has(row.type)) {
-          errors.push({ row: i + 1, error: IMPORT_MESSAGES.unknownProductType(row.type) });
-          failed++;
-          continue;
+          throw new Error(IMPORT_MESSAGES.unknownProductType(row.type));
         }
         if (row.status && !PRODUCT_STATUSES.has(row.status)) {
-          errors.push({ row: i + 1, error: IMPORT_MESSAGES.invalidProductStatus(row.status) });
-          failed++;
-          continue;
-        }
-        // Barcode is the re-import identity: a retried or repeated file must not duplicate products.
-        const barcode = row.barcode?.trim();
-        if (barcode) {
-          const [existing] = await db.select({ id: products.id }).from(products).where(eq(products.barcode, barcode)).limit(1);
-          if (existing || seenBarcodes.has(barcode)) {
-            errors.push({ row: i + 1, error: IMPORT_MESSAGES.duplicateBarcode(barcode) });
-            failed++;
-            continue;
-          }
-          seenBarcodes.add(barcode);
+          throw new Error(IMPORT_MESSAGES.invalidProductStatus(row.status));
         }
 
-        const productId = randomUUID();
+        const barcode = row.barcode?.trim();
+        if (barcode && seenBarcodes.has(barcode)) {
+          throw new Error(IMPORT_MESSAGES.duplicateBarcode(barcode));
+        }
+
         const variantItems = row.variants && row.variants.trim()
           ? parseVariants(row.variants, parsedPrice)
           : [];
@@ -266,17 +380,14 @@ export async function POST(request: NextRequest) {
           warnings.push({ row: i + 1, warning: IMPORT_MESSAGES.variantStockIgnored });
         }
 
-        // Product and variants commit together so a bad variant cannot leave a half-imported product.
-        await db.transaction(async (tx) => {
-        await tx.insert(products).values(normalizeProductPayload({
-          id: productId,
+        const normalizedFields = normalizeProductPayload({
           title: row.title.trim(),
           title_en: row.title_en?.trim() || null,
           title_pt: row.title_pt?.trim() || null,
           description: row.description || null,
           description_en: row.description_en || null,
           description_pt: row.description_pt || null,
-          price: parsedPrice.toString(),
+          price: parsedPrice.toFixed(2),
           compare_at_price: row.compare_at_price,
           cost_price: row.cost_price,
           category_id: categoryId || "",
@@ -292,50 +403,251 @@ export async function POST(request: NextRequest) {
           meta_title_pt: row.meta_title_pt?.trim() || null,
           meta_description: row.meta_description?.trim() || null,
           meta_description_pt: row.meta_description_pt?.trim() || null,
-          seller_id: "admin",
-          created_at: new Date(),
-          updated_at: new Date(),
-        }) as typeof products.$inferInsert);
-
-        // Handle variants string
-        if (variantItems.length > 0) {
-          const explicitDefaultIndex = variantItems.findIndex((v) => boolValue(v.is_default));
-          for (let j = 0; j < variantItems.length; j++) {
-            const variant = variantItems[j];
-            await tx.insert(productVariants).values({
-              id: randomUUID(),
-              product_id: productId,
-              title: variant.title || null,
-              sku: variant.sku || null,
-              barcode: variant.barcode || null,
-              price: optionalDecimal(variant.price ?? parsedPrice, `Variant #${j + 1} price`) || parsedPrice.toFixed(2),
-              compare_at_price: optionalDecimal(variant.compare_at_price, `Variant #${j + 1} compare_at_price`),
-              cost: optionalDecimal(variant.cost, `Variant #${j + 1} cost`),
-              weight: optionalDecimal(variant.weight, `Variant #${j + 1} weight`),
-              weight_unit: variant.weight_unit || "kg",
-              option1: variant.option1 || null,
-              option2: variant.option2 || null,
-              option3: variant.option3 || null,
-              image: variant.image || null,
-              is_default: explicitDefaultIndex >= 0 ? j === explicitDefaultIndex : j === 0,
-              position: j + 1,
-            } as typeof productVariants.$inferInsert);
-          }
-        }
         });
 
-        imported++;
+        let existingProduct: typeof products.$inferSelect | null = null;
+        let matchedBy: "product_id" | "barcode" | "variant_sku" | null = null;
+
+        if (mode === "create") {
+          if (barcode) {
+            const [existing] = await db
+              .select({ id: products.id })
+              .from(products)
+              .where(eq(products.barcode, barcode))
+              .limit(1);
+            if (existing) {
+              throw new Error(IMPORT_MESSAGES.duplicateBarcode(barcode));
+            }
+          }
+        } else {
+          const resolution = await resolveExistingProductForUpsert(row, variantItems);
+          if (resolution.conflictError) {
+            throw new Error(resolution.conflictError);
+          }
+          existingProduct = resolution.existing;
+          matchedBy = resolution.matchedBy;
+          if (existingProduct) {
+            if (seenTargetProductIds.has(existingProduct.id)) {
+              throw new Error(`Product ${existingProduct.title} (${existingProduct.id}) appears more than once in this file`);
+            }
+            seenTargetProductIds.add(existingProduct.id);
+          }
+        }
+
+        if (barcode) {
+          seenBarcodes.add(barcode);
+        }
+
+        if (dryRun) {
+          // Validate numeric variant values in dry-run without mutating DB.
+          for (let j = 0; j < variantItems.length; j++) {
+            const v = variantItems[j];
+            optionalDecimal(v.price ?? parsedPrice, `Variant #${j + 1} price`);
+            optionalDecimal(v.compare_at_price, `Variant #${j + 1} compare_at_price`);
+            optionalDecimal(v.cost, `Variant #${j + 1} cost`);
+            optionalDecimal(v.weight, `Variant #${j + 1} weight`);
+          }
+          if (existingProduct) {
+            updated++;
+            imported++;
+            previewRows.push({
+              row: i + 1,
+              action: "update",
+              product_id: existingProduct.id,
+              title: row.title.trim(),
+              matched_by: matchedBy,
+              changes: summarizeProductDiff(existingProduct, normalizedFields, variantItems.length),
+              variant_count: variantItems.length,
+            });
+          } else {
+            created++;
+            imported++;
+            previewRows.push({
+              row: i + 1,
+              action: "create",
+              product_id: row.product_id?.trim() || null,
+              title: row.title.trim(),
+              matched_by: null,
+              changes: ["create"],
+              variant_count: variantItems.length,
+            });
+          }
+          continue;
+        }
+
+        if (existingProduct) {
+          const targetProductId = existingProduct.id;
+          // Preserve image_key, product_images gallery rows, and location inventory when upserting CSV metadata.
+          await db.transaction(async (tx) => {
+            await tx
+              .update(products)
+              .set({
+                ...(normalizedFields as Partial<typeof products.$inferInsert>),
+                updated_at: new Date(),
+              })
+              .where(eq(products.id, targetProductId));
+
+            if (variantItems.length > 0) {
+              const existingVariants = await tx
+                .select()
+                .from(productVariants)
+                .where(eq(productVariants.product_id, targetProductId));
+              const byVariantId = new Map(existingVariants.map((v) => [v.id, v]));
+              const byVariantSku = new Map(
+                existingVariants.filter((v) => Boolean(v.sku)).map((v) => [String(v.sku), v]),
+              );
+              const byVariantBarcode = new Map(
+                existingVariants.filter((v) => Boolean(v.barcode)).map((v) => [String(v.barcode), v]),
+              );
+              const explicitDefaultIndex = variantItems.findIndex((v) => boolValue(v.is_default));
+              let nextPosition =
+                existingVariants.reduce((maxPos, v) => Math.max(maxPos, Number(v.position || 0)), 0) + 1;
+
+              for (let j = 0; j < variantItems.length; j++) {
+                const variant = variantItems[j];
+                const match =
+                  (variant.id ? byVariantId.get(variant.id) : undefined) ||
+                  (variant.sku ? byVariantSku.get(variant.sku.trim()) : undefined) ||
+                  (variant.barcode ? byVariantBarcode.get(variant.barcode.trim()) : undefined);
+
+                const priceStr =
+                  optionalDecimal(variant.price ?? parsedPrice, `Variant #${j + 1} price`) ||
+                  parsedPrice.toFixed(2);
+                const compareAtStr = optionalDecimal(variant.compare_at_price, `Variant #${j + 1} compare_at_price`);
+                const costStr = optionalDecimal(variant.cost, `Variant #${j + 1} cost`);
+                const weightStr = optionalDecimal(variant.weight, `Variant #${j + 1} weight`);
+
+                if (match) {
+                  await tx
+                    .update(productVariants)
+                    .set({
+                      title: variant.title || match.title || null,
+                      sku: variant.sku || null,
+                      barcode: variant.barcode || null,
+                      price: priceStr,
+                      compare_at_price: compareAtStr,
+                      cost: costStr,
+                      weight: weightStr,
+                      weight_unit: variant.weight_unit || match.weight_unit || "kg",
+                      option1: variant.option1 || null,
+                      option2: variant.option2 || null,
+                      option3: variant.option3 || null,
+                      image: variant.image || match.image || null,
+                      is_default:
+                        explicitDefaultIndex >= 0 ? j === explicitDefaultIndex : match.is_default,
+                    } as Partial<typeof productVariants.$inferInsert>)
+                    .where(eq(productVariants.id, match.id));
+                } else {
+                  await tx.insert(productVariants).values({
+                    id: variant.id && !byVariantId.has(variant.id) ? variant.id : randomUUID(),
+                    product_id: targetProductId,
+                    title: variant.title || null,
+                    sku: variant.sku || null,
+                    barcode: variant.barcode || null,
+                    price: priceStr,
+                    compare_at_price: compareAtStr,
+                    cost: costStr,
+                    weight: weightStr,
+                    weight_unit: variant.weight_unit || "kg",
+                    option1: variant.option1 || null,
+                    option2: variant.option2 || null,
+                    option3: variant.option3 || null,
+                    image: variant.image || null,
+                    is_default: explicitDefaultIndex >= 0 ? j === explicitDefaultIndex : false,
+                    position: nextPosition++,
+                  } as typeof productVariants.$inferInsert);
+                }
+              }
+            }
+          });
+          updated++;
+          imported++;
+        } else {
+          const productId = mode === "upsert" && row.product_id?.trim() ? row.product_id.trim() : randomUUID();
+          // Product and variants commit together so a bad variant cannot leave a half-imported product.
+          await db.transaction(async (tx) => {
+            await tx.insert(products).values({
+              ...normalizedFields,
+              id: productId,
+              price: parsedPrice.toString(),
+              seller_id: "admin",
+              created_at: new Date(),
+              updated_at: new Date(),
+            } as typeof products.$inferInsert);
+
+            if (variantItems.length > 0) {
+              const explicitDefaultIndex = variantItems.findIndex((v) => boolValue(v.is_default));
+              for (let j = 0; j < variantItems.length; j++) {
+                const variant = variantItems[j];
+                await tx.insert(productVariants).values({
+                  id: randomUUID(),
+                  product_id: productId,
+                  title: variant.title || null,
+                  sku: variant.sku || null,
+                  barcode: variant.barcode || null,
+                  price: optionalDecimal(variant.price ?? parsedPrice, `Variant #${j + 1} price`) || parsedPrice.toFixed(2),
+                  compare_at_price: optionalDecimal(variant.compare_at_price, `Variant #${j + 1} compare_at_price`),
+                  cost: optionalDecimal(variant.cost, `Variant #${j + 1} cost`),
+                  weight: optionalDecimal(variant.weight, `Variant #${j + 1} weight`),
+                  weight_unit: variant.weight_unit || "kg",
+                  option1: variant.option1 || null,
+                  option2: variant.option2 || null,
+                  option3: variant.option3 || null,
+                  image: variant.image || null,
+                  is_default: explicitDefaultIndex >= 0 ? j === explicitDefaultIndex : j === 0,
+                  position: j + 1,
+                } as typeof productVariants.$inferInsert);
+              }
+            }
+          });
+          created++;
+          imported++;
+        }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Unknown error";
+        const msg = err instanceof Error ? err.message : API_MESSAGES.unknownError;
         errors.push({ row: i + 1, error: msg });
         failed++;
+        if (dryRun) {
+          previewRows.push({
+            row: i + 1,
+            action: "error",
+            product_id: row.product_id?.trim() || null,
+            title: row.title || `#${i + 1}`,
+            matched_by: null,
+            changes: [],
+            variant_count: 0,
+            error: msg,
+          });
+        }
       }
     }
 
+    if (!dryRun && imported > 0 && "insert" in db) {
+      await logActionSafely({
+        userId: actorUserId,
+        action: mode === "upsert" ? "csv_upsert_import" : "csv_create_import",
+        entityType: "product",
+        details: {
+          source: "csv_import",
+          mode,
+          total: importProducts.length,
+          imported,
+          created,
+          updated,
+          failed,
+        },
+      });
+    }
+
     return NextResponse.json({
+      dry_run: dryRun,
+      mode,
       imported,
+      created,
+      updated,
       failed,
       total: importProducts.length,
+      preview_rows: dryRun ? previewRows.slice(0, 100) : undefined,
       errors: errors.length > 0 ? errors : undefined,
       warnings: warnings.length > 0 ? warnings : undefined,
     });

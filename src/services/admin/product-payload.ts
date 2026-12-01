@@ -1,6 +1,7 @@
 import { ValidationError } from "@/lib/errors";
 
 const OPTIONAL_TEXT_FIELDS = [
+  "slug",
   "title_en",
   "title_pt",
   "description",

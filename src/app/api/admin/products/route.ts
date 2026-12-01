@@ -6,28 +6,58 @@ import {
   bulkUpdateProductsStatus,
   listAdminProducts,
 } from "@/services/admin/products-service";
+import {
+  applyBulkSkuEdit,
+  previewBulkSkuEdit,
+  resolveTargetProductIds,
+  type BulkSelectionScope,
+  type BulkSkuEditRules,
+} from "@/services/admin/product-bulk-service";
+import { logActionSafely, logAction } from "@/services/admin/audit-service";
+import {
+  evaluateProductPublishReadiness,
+  parsePublishStatus,
+  statusForPublishState,
+} from "@/services/admin/product-lifecycle-service";
 import { db } from "@/lib/db";
 import { randomUUID } from "node:crypto";
 import { categories, products } from "@/storage/database/shared/schema";
 import { eq } from "drizzle-orm";
-import { ValidationError } from "@/lib/errors";
+import { AppError, ValidationError } from "@/lib/errors";
 import { normalizeProductPayload } from "@/services/admin/product-payload";
 
 const PRODUCT_STATUSES = new Set(["active", "inactive", "sold"]);
 const TAG_MODES = new Set(["add", "remove", "replace"]);
 
-function cleanProductIds(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    throw new ValidationError("ids must be an array");
-  }
-  const ids = Array.from(new Set(value.map((id) => String(id || "").trim()).filter(Boolean)));
-  if (ids.length === 0) {
-    throw new ValidationError("Select at least one product");
-  }
-  if (ids.length > 200) {
-    throw new ValidationError("Bulk operation supports up to 200 products at a time");
-  }
-  return ids;
+function extractSelectionScope(body: Record<string, unknown>): BulkSelectionScope {
+  const selectionMode = body.selection_mode === "matching" ? "matching" : "explicit";
+  const granularity = body.granularity === "sku" ? "sku" : "product";
+  const rawIds = Array.isArray(body.ids)
+    ? body.ids.map((id) => String(id || "").trim()).filter(Boolean)
+    : undefined;
+  const rawExcluded = Array.isArray(body.excluded_ids)
+    ? body.excluded_ids.map((id) => String(id || "").trim()).filter(Boolean)
+    : undefined;
+  const filters =
+    body.filters && typeof body.filters === "object"
+      ? (body.filters as Record<string, unknown>)
+      : undefined;
+
+  return {
+    ids: rawIds,
+    selection_mode: selectionMode,
+    granularity,
+    filters: filters
+      ? {
+          search: typeof filters.search === "string" ? filters.search : undefined,
+          type: typeof filters.type === "string" ? filters.type : undefined,
+          status: typeof filters.status === "string" ? filters.status : undefined,
+          view: typeof filters.view === "string" ? filters.view : undefined,
+          granularity: filters.granularity === "sku" ? "sku" : "product",
+        }
+      : undefined,
+    excluded_ids: rawExcluded,
+  };
 }
 
 function hasOwn(input: Record<string, unknown>, key: string) {
@@ -56,11 +86,14 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const page = Number(searchParams.get("page"));
     const pageSize = Number(searchParams.get("pageSize"));
+    const granularityParam = searchParams.get("granularity");
+    const granularity = granularityParam === "sku" ? "sku" : "product";
     const result = await listAdminProducts({
       search: searchParams.get("search") || undefined,
       type: searchParams.get("type") || undefined,
       status: searchParams.get("status") || undefined,
       view: searchParams.get("view") || undefined,
+      granularity,
       page: Number.isFinite(page) ? page : undefined,
       pageSize: Number.isFinite(pageSize) ? pageSize : undefined,
     });
@@ -106,11 +139,52 @@ export async function POST(request: Request) {
         effectivePrice = Math.min(...variantPrices).toFixed(2);
       }
 
+      const rawPublishStatus = body.publish_status !== undefined && body.publish_status !== null && String(body.publish_status).trim() !== ""
+        ? parsePublishStatus(body.publish_status)
+        : null;
+      const effectiveStatus = rawPublishStatus
+        ? statusForPublishState(rawPublishStatus)
+        : String(body.status || "active");
+      const publishStatus = rawPublishStatus ?? (effectiveStatus === "inactive" ? "draft" : "published");
+      const now = new Date();
+      let scheduledAt: Date | null = null;
+
+      if (publishStatus === "scheduled") {
+        if (!body.scheduled_publish_at) {
+          throw new ValidationError("Scheduled publish date and time is required");
+        }
+        scheduledAt = new Date(String(body.scheduled_publish_at));
+        if (Number.isNaN(scheduledAt.getTime())) {
+          throw new ValidationError("Invalid scheduled_publish_at timestamp");
+        }
+      }
+
+      if (rawPublishStatus === "published" || rawPublishStatus === "scheduled") {
+        const readiness = evaluateProductPublishReadiness({
+          product: { ...body, price: effectivePrice },
+          variants: (variants ?? []) as Array<{ cost?: unknown; price?: unknown }>,
+          galleryCount: 0,
+        });
+        if (!readiness.ready) {
+          throw new AppError(
+            `Product is missing required fields before publishing: ${readiness.missing.join(", ")}`,
+            400,
+            "PUBLISH_READINESS_FAILED",
+            { details: { missing: readiness.missing } },
+          );
+        }
+      }
+
       // 构建商品 payload（去掉 variants）
       const productPayload: Record<string, unknown> = {
         ...body,
         id: productId,
         price: effectivePrice,
+        status: effectiveStatus,
+        publish_status: publishStatus,
+        scheduled_publish_at: scheduledAt,
+        published_at: publishStatus === "published" ? now : null,
+        archived_at: publishStatus === "archived" ? now : null,
         seller_id: sellerId,
       };
       delete productPayload.variants;
@@ -122,6 +196,22 @@ export async function POST(request: Request) {
         const { bulkSaveVariantsWithTx } = await import("@/services/products/variant-service");
         await bulkSaveVariantsWithTx(productId, variants, tx);
       }
+
+      await logAction(
+        {
+          userId: user.staffId || user.id,
+          action: "product.create",
+          entityType: "product",
+          entityId: productId,
+          details: {
+            source: "admin_product_create",
+            title: String(body.title),
+            publish_status: publishStatus,
+            status: effectiveStatus,
+          },
+        },
+        tx,
+      );
 
       const [created] = await tx.select().from(products).where(eq(products.id, productId)).limit(1);
       return created;
@@ -136,10 +226,32 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    await requireStaffRole(request, ['admin', 'operator']);
-    const body = await request.json();
+    await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request);
+    const body = (await request.json()) as Record<string, unknown>;
     const action = String(body.action || "").trim();
-    const ids = cleanProductIds(body.ids);
+    const scope = extractSelectionScope(body);
+    const ipAddress =
+      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      request.headers.get("x-real-ip") ||
+      null;
+
+    if (action === "preview_sku_edit") {
+      const rules = (body.rules && typeof body.rules === "object" ? body.rules : {}) as BulkSkuEditRules;
+      const result = await previewBulkSkuEdit(scope, rules);
+      return NextResponse.json({ success: true, data: result });
+    }
+
+    if (action === "bulk_sku_edit") {
+      const rules = (body.rules && typeof body.rules === "object" ? body.rules : {}) as BulkSkuEditRules;
+      const result = await applyBulkSkuEdit(scope, rules, {
+        userId: user.id,
+        ipAddress,
+      });
+      return NextResponse.json({ success: true, data: result });
+    }
+
+    const ids = await resolveTargetProductIds(scope);
 
     if (action === "set_status") {
       const status = String(body.status || "").trim();
@@ -147,12 +259,25 @@ export async function PATCH(request: Request) {
         throw new ValidationError("Invalid product status");
       }
       const result = await bulkUpdateProductsStatus(ids, status);
+      await logActionSafely({
+        userId: user.id,
+        action: "bulk_product_status",
+        entityType: "product",
+        entityId: ids[0],
+        ipAddress,
+        details: {
+          source: scope.selection_mode === "matching" ? "bulk_matching_filter" : "bulk_selected",
+          status,
+          count: ids.length,
+          product_ids: ids.slice(0, 50),
+        },
+      });
       return NextResponse.json({ success: true, data: result });
     }
 
     if (action === "update_catalog") {
       const rawFields = body.fields && typeof body.fields === "object"
-        ? body.fields as Record<string, unknown>
+        ? (body.fields as Record<string, unknown>)
         : {};
       const fields: {
         category_id?: string;
@@ -190,11 +315,37 @@ export async function PATCH(request: Request) {
       }
 
       const result = await bulkUpdateProductsCatalog(ids, { ...fields, tags });
+      await logActionSafely({
+        userId: user.id,
+        action: "bulk_product_catalog",
+        entityType: "product",
+        entityId: ids[0],
+        ipAddress,
+        details: {
+          source: scope.selection_mode === "matching" ? "bulk_matching_filter" : "bulk_selected",
+          fields,
+          tags: tags || null,
+          count: ids.length,
+          product_ids: ids.slice(0, 50),
+        },
+      });
       return NextResponse.json({ success: true, data: result });
     }
 
     if (action === "delete") {
       const result = await bulkDeleteProducts(ids);
+      await logActionSafely({
+        userId: user.id,
+        action: "bulk_product_delete",
+        entityType: "product",
+        entityId: ids[0],
+        ipAddress,
+        details: {
+          source: scope.selection_mode === "matching" ? "bulk_matching_filter" : "bulk_selected",
+          count: ids.length,
+          product_ids: ids.slice(0, 50),
+        },
+      });
       return NextResponse.json({ success: true, data: result });
     }
 

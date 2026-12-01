@@ -78,8 +78,3 @@ export async function seedDemoData() {
 
   return { categories: DEMO_CATEGORIES.length, products: DEMO_PRODUCTS.length };
 }
-
-export async function clearDemoData() {
-  // Records lack reliable demo provenance; do not delete business data.
-  throw Object.assign(new Error('Demo cleanup is disabled: records lack reliable demo provenance'), { status: 403 });
-}

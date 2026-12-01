@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
 import { db } from "@/lib/db";
-import { products, productVariants, categories, inventory } from "@/storage/database/shared/schema";
-import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { productVariants, categories, inventory } from "@/storage/database/shared/schema";
+import { asc, inArray, sql } from "drizzle-orm";
 import { csvStream } from "@/lib/csv";
+import { buildAdminCatalogWhere, PRODUCT_VIEW_CONDITIONS } from "@/services/admin/products-service";
 
 export async function GET(request: NextRequest) {
   try {
@@ -12,15 +13,46 @@ export async function GET(request: NextRequest) {
     const url = new URL(request.url);
     const categoryFilter = url.searchParams.get("category");
     const statusFilter = url.searchParams.get("status");
+    const typeFilter = url.searchParams.get("type");
+    const viewFilter = url.searchParams.get("view");
+    const searchFilter = url.searchParams.get("search");
+    const idsParam = url.searchParams.get("ids");
+    const explicitIds = idsParam
+      ? Array.from(new Set(idsParam.split(",").map((id) => id.trim()).filter(Boolean))).slice(0, 2000)
+      : [];
 
-    const conditions: SQL[] = [];
-    if (statusFilter && statusFilter !== "all") conditions.push(eq(products.status, statusFilter));
-    if (categoryFilter && categoryFilter !== "all") conditions.push(eq(products.category_id, categoryFilter));
+    const { whereSql: catalogWhereSql, params: catalogParams } = buildAdminCatalogWhere(
+      {
+        search: searchFilter || undefined,
+        type: typeFilter || undefined,
+        status: statusFilter || undefined,
+        view: viewFilter || undefined,
+      },
+      true,
+      PRODUCT_VIEW_CONDITIONS,
+    );
+
+    const extraClauses: string[] = [];
+    const extraParams: Array<string | number> = [];
+    if (catalogWhereSql) {
+      extraClauses.push(catalogWhereSql.replace(/^ WHERE /, ""));
+      extraParams.push(...catalogParams);
+    }
+    if (categoryFilter && categoryFilter !== "all") {
+      extraClauses.push("p.category_id = ?");
+      extraParams.push(categoryFilter);
+    }
+    if (explicitIds.length > 0) {
+      extraClauses.push(`p.id IN (${explicitIds.map(() => "?").join(", ")})`);
+      extraParams.push(...explicitIds);
+    }
+    const finalWhereSql = extraClauses.length ? ` WHERE ${extraClauses.join(" AND ")}` : "";
 
     const allCategories = await db.select().from(categories);
     const catMap = new Map(allCategories.map((c) => [c.id, c.name || ""]));
 
     const headers = [
+      "Product_ID",
       "Title",
       "Title_EN",
       "Title_PT",
@@ -46,15 +78,15 @@ export async function GET(request: NextRequest) {
       "Variants",
     ];
 
-
     // Filters run in SQL and variants/stock load once per page, not per product.
     const fetchPage = async (offset: number, limit: number) => {
-      const page = await db.select().from(products)
-        .where(conditions.length ? and(...conditions) : undefined)
-        .orderBy(asc(products.created_at), asc(products.id))
-        .limit(limit).offset(offset);
+      const [pageRows] = await db.$client.execute(
+        `SELECT p.* FROM products p${finalWhereSql} ORDER BY p.created_at ASC, p.id ASC LIMIT ? OFFSET ?`,
+        [...extraParams, String(limit), String(offset)],
+      );
+      const page = (pageRows as Array<Record<string, unknown>>) || [];
       if (page.length === 0) return [];
-      const ids = page.map((product) => product.id);
+      const ids = page.map((product) => String(product.id || "")).filter(Boolean);
       const variantRows = await db.select().from(productVariants)
         .where(inArray(productVariants.product_id, ids))
         .orderBy(asc(productVariants.product_id), asc(productVariants.position));
@@ -71,8 +103,10 @@ export async function GET(request: NextRequest) {
       }
 
       return page.map((product) => {
-        const vRecords = variantsByProduct.get(product.id) ?? [];
+        const productId = String(product.id || "");
+        const vRecords = variantsByProduct.get(productId) ?? [];
         const variantsStr = vRecords.length === 0 ? "" : JSON.stringify(vRecords.map((v) => ({
+          id: v.id,
           title: v.title || "",
           sku: v.sku || "",
           barcode: v.barcode || "",
@@ -89,18 +123,19 @@ export async function GET(request: NextRequest) {
           is_default: Boolean(v.is_default),
         })));
         return [
-          product.title,
+          productId,
+          product.title || "",
           product.title_en || "",
           product.title_pt || "",
           product.description || "",
           product.description_en || "",
           product.description_pt || "",
-          product.price,
+          product.price ?? "",
           product.compare_at_price || "",
           product.cost_price || "",
-          catMap.get(product.category_id) || "",
-          product.status,
-          product.type,
+          catMap.get(String(product.category_id || "")) || "",
+          product.status || "",
+          product.type || "",
           product.delivery_method || "",
           product.duration || "",
           product.barcode || "",
@@ -116,7 +151,7 @@ export async function GET(request: NextRequest) {
       });
     };
 
-    return new NextResponse(csvStream(headers, fetchPage), {
+    return new NextResponse(csvStream(headers, fetchPage, { bom: true }), {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": 'attachment; filename="products-export.csv"',

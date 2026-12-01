@@ -1,4 +1,5 @@
 ﻿import { NextResponse } from 'next/server';
+import { API_MESSAGES } from '@/lib/api-messages';
 import { requireStaffRole, errorResponse } from '@/services/auth/auth-middleware';
 import { getVariants, bulkSaveVariants } from '@/services/products/variant-service';
 
@@ -10,6 +11,9 @@ export async function GET(
     await requireStaffRole(request, ['admin', 'operator']);
     const { id } = await params;
     const result = await getVariants(id);
+    if (result.error) {
+      return NextResponse.json({ error: API_MESSAGES.variantsLoadFailed, data: [] }, { status: 500 });
+    }
     return NextResponse.json(result);
   } catch (err) {
     return errorResponse(err);

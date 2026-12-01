@@ -1,7 +1,9 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import Link from "next/link"
 import { useI18n } from "@/contexts/i18n-context"
+import { apiFetch } from "@/lib/client-api"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -20,7 +22,7 @@ import {
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "sonner"
-import { PageHeader } from "../_components";
+import { PageHeader, CatalogSkuPicker, type CatalogSkuOption } from "../_components";
 import { ArrowsClockwise, ArrowsLeftRight, Eye, Package, Plus, Truck, Warehouse, X } from "@phosphor-icons/react";
 
 interface Warehouse {
@@ -41,8 +43,12 @@ interface Transfer {
   items?: TransferItem[]
 }
 
-interface Product {
-  id: string; title: string; title_en?: string
+interface SupplierOption {
+  id: string;
+  code: string;
+  name: string;
+  address?: string | null;
+  is_active: boolean;
 }
 
 const statusLabels: Record<string, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
@@ -52,11 +58,16 @@ const statusLabels: Record<string, { label: string; variant: "default" | "second
   cancelled: { label: "已取消", variant: "destructive" },
 }
 
+function createClientIdempotencyKey() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID()
+  return `idem-${Math.random().toString(36).slice(2, 12)}`
+}
+
 export default function AdminWarehousesPage() {
   const { t } = useI18n()
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
+  const [supplierRecords, setSupplierRecords] = useState<SupplierOption[]>([])
   const [transfers, setTransfers] = useState<Transfer[]>([])
-  const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
 
@@ -74,8 +85,8 @@ export default function AdminWarehousesPage() {
   const [txToWh, setTxToWh] = useState("")
   const [txNote, setTxNote] = useState("")
   const [txShipping, setTxShipping] = useState("")
-  const [txItems, setTxItems] = useState<Array<{ productId: string; quantity: string; unitCost: string }>>([
-    { productId: "", quantity: "1", unitCost: "" },
+  const [txItems, setTxItems] = useState<Array<{ productId: string; variantId: string | null; skuOption: CatalogSkuOption | null; quantity: string; unitCost: string }>>([
+    { productId: "", variantId: null, skuOption: null, quantity: "1", unitCost: "" },
   ])
 
   // Transfer detail
@@ -87,24 +98,31 @@ export default function AdminWarehousesPage() {
   const [restockOpen, setRestockOpen] = useState(false)
   const [restocking, setRestocking] = useState(false)
   const [restockSupplier, setRestockSupplier] = useState("")
+  const [restockWarehouse, setRestockWarehouse] = useState("")
   const [restockProduct, setRestockProduct] = useState("")
+  const [restockSkuOption, setRestockSkuOption] = useState<CatalogSkuOption | null>(null)
   const [restockQty, setRestockQty] = useState("")
   const [restockNote, setRestockNote] = useState("")
+  const [restockIdemKey, setRestockIdemKey] = useState("")
+
+  const resetRestockIdemKey = () => {
+    setRestockIdemKey(createClientIdempotencyKey())
+  }
 
   const load = async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true)
     try {
-      const [whRes, txRes, prodRes] = await Promise.all([
-        fetch("/api/admin/warehouses"),
-        fetch("/api/admin/inventory/transfers"),
-        fetch("/api/admin/products"),
+      const [whRes, supRes, txRes] = await Promise.all([
+        apiFetch("/api/admin/warehouses"),
+        apiFetch("/api/admin/suppliers"),
+        apiFetch("/api/admin/inventory/transfers"),
       ])
       const whJson = await whRes.json()
+      const supJson = await supRes.json().catch(() => ({ data: [] }))
       const txJson = await txRes.json()
-      const prodJson = await prodRes.json()
       setWarehouses(whJson.data || [])
+      setSupplierRecords(supJson.data || [])
       setTransfers(txJson.data || [])
-      setProducts(prodJson.data || [])
     } catch {
       toast.error("加载失败")
     } finally { setLoading(false); setRefreshing(false) }
@@ -112,15 +130,17 @@ export default function AdminWarehousesPage() {
 
   useEffect(() => { load() }, [])
 
-  const suppliers = warehouses.filter((w) => w.type === "supplier")
-  const realWarehouses = warehouses.filter((w) => w.type !== "supplier" && w.is_active)
+  const activeSuppliers = supplierRecords.filter((s) => s.is_active)
+  const suppliers = supplierRecords
+  const allOrdinaryWarehouses = warehouses.filter((w) => w.type !== "supplier")
+  const realWarehouses = allOrdinaryWarehouses.filter((w) => w.is_active)
 
   const handleAdd = async () => {
     if (!name) return toast.error("请填写名称")
     setAdding(true)
     try {
-      const res = await fetch("/api/admin/warehouses", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+      const res = await apiFetch("/api/admin/warehouses", {
+        method: "POST",
         body: JSON.stringify({ name, location, type: whType }),
       })
       if (!res.ok) { const err = await res.json(); throw new Error(err.error || "添加失败") }
@@ -132,8 +152,8 @@ export default function AdminWarehousesPage() {
 
   const handleToggle = async (wh: Warehouse) => {
     try {
-      await fetch("/api/admin/warehouses", {
-        method: "PUT", headers: { "Content-Type": "application/json" },
+      await apiFetch("/api/admin/warehouses", {
+        method: "PUT",
         body: JSON.stringify({ id: wh.id, is_active: !wh.is_active }),
       })
       load()
@@ -141,7 +161,7 @@ export default function AdminWarehousesPage() {
   }
 
   const addTransferItem = () => {
-    setTxItems([...txItems, { productId: "", quantity: "1", unitCost: "" }])
+    setTxItems([...txItems, { productId: "", variantId: null, skuOption: null, quantity: "1", unitCost: "" }])
   }
 
   const removeTransferItem = (index: number) => {
@@ -151,8 +171,22 @@ export default function AdminWarehousesPage() {
 
   const updateTransferItem = (index: number, field: string, value: string) => {
     const newItems = [...txItems]
-    ;(newItems[index] as any)[field] = value
+    ;(newItems[index] as Record<string, unknown>)[field] = value
     setTxItems(newItems)
+  }
+
+  const updateTransferItemSelection = (index: number, opt: CatalogSkuOption) => {
+    setTxItems((prev) => prev.map((item, idx) => (
+      idx === index
+        ? {
+            ...item,
+            productId: opt.product_id,
+            variantId: opt.variant_id,
+            skuOption: opt,
+            unitCost: item.unitCost || (opt.cost !== null ? String(opt.cost) : ""),
+          }
+        : item
+    )))
   }
 
   const handleTransfer = async () => {
@@ -172,6 +206,7 @@ export default function AdminWarehousesPage() {
           shippingMethod: txShipping || undefined,
           items: validItems.map((item) => ({
             productId: item.productId,
+            variantId: item.variantId || undefined,
             quantity: Number(item.quantity),
             unitCost: item.unitCost ? Number(item.unitCost) : undefined,
           })),
@@ -182,25 +217,36 @@ export default function AdminWarehousesPage() {
       toast.success("调拨已创建")
       setTransferOpen(false)
       setTxFromWh(""); setTxToWh(""); setTxNote(""); setTxShipping("")
-      setTxItems([{ productId: "", quantity: "1", unitCost: "" }])
+      setTxItems([{ productId: "", variantId: null, skuOption: null, quantity: "1", unitCost: "" }])
       load()
     } catch (err) { toast.error(err instanceof Error ? (err as Error).message : "调拨失败") }
     finally { setTransferring(false) }
   }
 
   const handleRestock = async () => {
+    if (!restockWarehouse) return toast.error(t("inventory.location_required_hint"))
     if (!restockSupplier || !restockProduct || !restockQty) return toast.error("请填写完整信息")
     const quantity = parseInt(restockQty)
     if (isNaN(quantity) || quantity <= 0) return toast.error("数量必须为正整数")
+    const idempotencyKey = restockIdemKey || createClientIdempotencyKey()
+    if (!restockIdemKey) setRestockIdemKey(idempotencyKey)
     setRestocking(true)
     try {
-      const res = await fetch("/api/admin/inventory/restock", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ supplierId: restockSupplier, productId: restockProduct, quantity, note: restockNote }),
+      const res = await apiFetch("/api/admin/inventory/restock", {
+        method: "POST",
+        body: JSON.stringify({
+          supplierId: restockSupplier,
+          warehouseId: restockWarehouse,
+          productId: restockProduct,
+          variantId: restockSkuOption?.variant_id || null,
+          quantity,
+          note: restockNote,
+          idempotencyKey,
+        }),
       })
-      if (!res.ok) { const err = await res.json(); throw new Error(err.error || "补货失败") }
+      if (!res.ok) { const err = await res.json(); throw new Error(typeof err.error === "string" ? err.error : err.error?.message || "补货失败") }
       toast.success("补货完成")
-      setRestockOpen(false); setRestockSupplier(""); setRestockProduct(""); setRestockQty(""); setRestockNote(""); load()
+      setRestockOpen(false); setRestockSupplier(""); setRestockWarehouse(""); setRestockProduct(""); setRestockSkuOption(null); setRestockQty(""); setRestockNote(""); setRestockIdemKey(""); load()
     } catch (err) { toast.error(err instanceof Error ? (err as Error).message : "补货失败") }
     finally { setRestocking(false) }
   }
@@ -278,7 +324,7 @@ export default function AdminWarehousesPage() {
             </Button>
 
             {/* Restock dialog */}
-            <Dialog open={restockOpen} onOpenChange={setRestockOpen}>
+            <Dialog open={restockOpen} onOpenChange={(open) => { setRestockOpen(open); if (open) resetRestockIdemKey(); }}>
               <DialogTrigger asChild>
                 <Button size="sm" variant="outline">
                   <Truck className="h-4 w-4 mr-1" /> 补货
@@ -292,24 +338,35 @@ export default function AdminWarehousesPage() {
                     <Select value={restockSupplier} onValueChange={setRestockSupplier}>
                       <SelectTrigger><SelectValue placeholder="选择供应商" /></SelectTrigger>
                       <SelectContent>
-                        {suppliers.length === 0 ? (
+                        {activeSuppliers.length === 0 ? (
                           <SelectItem value="__none" disabled>暂无供应商，请先添加</SelectItem>
-                        ) : suppliers.map((s) => (
-                          <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
+                        ) : activeSuppliers.map((s) => (
+                          <SelectItem key={s.id} value={s.id}>{s.code} · {s.name}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   </div>
                   <div>
-                    <Label>商品</Label>
-                    <Select value={restockProduct} onValueChange={setRestockProduct}>
-                      <SelectTrigger><SelectValue placeholder="选择商品" /></SelectTrigger>
+                    <Label>{t("warehouses.location_label")}</Label>
+                    <Select value={restockWarehouse} onValueChange={setRestockWarehouse}>
+                      <SelectTrigger><SelectValue placeholder={t("warehouses.location_placeholder")} /></SelectTrigger>
                       <SelectContent>
-                        {products.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>{p.title || p.title_en || String(p.id || "").slice(0, 8) || "-"}</SelectItem>
+                        {realWarehouses.map((w) => (
+                          <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
+                  </div>
+                  <div>
+                    <Label>{t("products.picker_select")}</Label>
+                    <CatalogSkuPicker
+                      value={restockSkuOption}
+                      typeFilter="physical"
+                      onSelect={(opt) => {
+                        setRestockSkuOption(opt)
+                        setRestockProduct(opt.product_id)
+                      }}
+                    />
                   </div>
                   <div>
                     <Label>数量</Label>
@@ -369,17 +426,12 @@ export default function AdminWarehousesPage() {
                     {txItems.map((item, idx) => (
                       <div key={idx} className="flex items-end gap-2">
                         <div className="flex-1">
-                          {idx === 0 && <Label className="text-xs">商品</Label>}
-                          <Select value={item.productId} onValueChange={(v) => updateTransferItem(idx, "productId", v)}>
-                            <SelectTrigger><SelectValue placeholder="选择商品" /></SelectTrigger>
-                            <SelectContent>
-                              {products.map((p) => (
-                                <SelectItem key={p.id} value={p.id}>
-                                  {p.title || p.title_en || String(p.id || "").slice(0, 8) || "-"}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                          {idx === 0 && <Label className="text-xs">{t("products.picker_select")}</Label>}
+                          <CatalogSkuPicker
+                            value={item.skuOption}
+                            typeFilter="physical"
+                            onSelect={(opt) => updateTransferItemSelection(idx, opt)}
+                          />
                         </div>
                         <div className="w-20">
                           {idx === 0 && <Label className="text-xs">数量</Label>}
@@ -450,13 +502,13 @@ export default function AdminWarehousesPage() {
 
         <Tabs defaultValue="warehouses">
           <TabsList className="mb-4">
-            <TabsTrigger value="warehouses">仓库列表 ({realWarehouses.length})</TabsTrigger>
+            <TabsTrigger value="warehouses">仓库列表 ({allOrdinaryWarehouses.length})</TabsTrigger>
             <TabsTrigger value="suppliers">供应商 ({suppliers.length})</TabsTrigger>
             <TabsTrigger value="transfers">调拨记录 ({transfers.length})</TabsTrigger>
           </TabsList>
 
           <TabsContent value="warehouses">
-            {realWarehouses.length === 0 ? (
+            {allOrdinaryWarehouses.length === 0 ? (
               <Card>
                 <CardContent className="flex flex-col items-center justify-center py-16 text-muted-foreground">
                   <Package className="h-12 w-12 mb-4" />
@@ -466,7 +518,7 @@ export default function AdminWarehousesPage() {
               </Card>
             ) : (
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {realWarehouses.map((wh) => (
+                {allOrdinaryWarehouses.map((wh) => (
                   <Card key={wh.id} className={wh.is_active ? "" : "opacity-60"}>
                     <CardHeader className="pb-2">
                       <div className="flex items-center justify-between">
@@ -491,6 +543,12 @@ export default function AdminWarehousesPage() {
           </TabsContent>
 
           <TabsContent value="suppliers">
+            <div className="mb-3 flex items-center justify-between rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+              <span>{t("warehouses.suppliers_moved_hint")}</span>
+              <Link href="/admin/suppliers">
+                <Button size="sm" variant="outline">{t("warehouses.suppliers_manage_link")}</Button>
+              </Link>
+            </div>
             {suppliers.length === 0 ? (
               <Card>
                 <CardContent className="flex flex-col items-center justify-center py-16 text-muted-foreground">
@@ -502,20 +560,20 @@ export default function AdminWarehousesPage() {
             ) : (
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                 {suppliers.map((s) => (
-                  <Card key={s.id} className="border-dashed">
+                  <Card key={s.id} className={`border-dashed ${s.is_active ? "" : "opacity-60"}`}>
                     <CardHeader className="pb-2">
                       <div className="flex items-center justify-between">
                         <CardTitle className="text-base flex items-center gap-2">
-                          <Truck className="h-4 w-4 text-green-600" /> {s.name}
+                          <Truck className="h-4 w-4 text-green-600" />
+                          <Link href={`/admin/suppliers/${s.id}`} className="hover:underline">{s.name}</Link>
                         </CardTitle>
-                        <Badge variant="outline" className="text-green-600 border-green-300 bg-green-50">
-                          供应商
+                        <Badge variant={s.is_active ? "outline" : "secondary"}>
+                          {s.is_active ? s.code : t("suppliers.inactive")}
                         </Badge>
                       </div>
                     </CardHeader>
                     <CardContent>
-                      <p className="text-sm text-muted-foreground">{s.location || "未设置"}</p>
-                      <p className="text-xs text-muted-foreground mt-1">无库存数据</p>
+                      <p className="text-sm text-muted-foreground">{s.address || "未设置"}</p>
                     </CardContent>
                   </Card>
                 ))}
