@@ -37,6 +37,8 @@ interface DashboardStats {
   todayDelivery: number;
   deliveryFailed: number;
   needsPtProducts: number;
+  openTasks?: number;
+  overduePos?: number;
   // optional growth fields — calculated client-side if absent
   todayOrdersGrowth?: number;
   todayRevenueGrowth?: number;
@@ -158,7 +160,7 @@ export default function AdminDashboardPage() {
     {
       label: "Low Stock Items",
       value: stats?.lowStockItems ?? 0,
-      href: "/admin/inventory",
+      href: "/admin/inventory?view=low_stock",
       icon: Cube,
       tone: "bg-red-50 text-red-700",
     },
@@ -182,6 +184,20 @@ export default function AdminDashboardPage() {
       href: "/admin/imports?status=failed",
       icon: CloudArrowDown,
       tone: "bg-purple-50 text-purple-700",
+    },
+    {
+      label: t("dashboard.open_tasks"),
+      value: stats?.openTasks ?? 0,
+      href: "/admin/tasks",
+      icon: WarningCircle,
+      tone: "bg-rose-50 text-rose-700",
+    },
+    {
+      label: t("dashboard.overdue_pos"),
+      value: stats?.overduePos ?? 0,
+      href: "/admin/purchase-orders?view=overdue",
+      icon: Truck,
+      tone: "bg-amber-50 text-amber-700",
     },
   ];
 

@@ -18,10 +18,9 @@ import { enqueuePosAuditEvent, type EnqueuePosAuditEvent } from './pos-audit-out
 import { findOpenShiftId } from './pos-shift-service';
 
 // P3 POS:门店收银。
-// 与线上支付回调不同,POS 结账必须强一致:库存不足直接失败、不创建已付款订单、
+// POS 结账必须强一致:库存不足直接失败、不创建已付款订单、
 // 不吞异常 —— 校验、扣门店库存、orders/order_items/inventory_transactions/
 // order_timeline 全部在同一个数据库事务里,任何一步失败整体回滚。
-// (刻意不走 runOrderPaidSideEffects:那条路径为外部支付回调设计,扣库存失败只打日志。)
 //
 // 库存口径(catalog 与 checkout 严格一致):
 // - 无变体商品:只使用 variant_id IS NULL 的 inventory 行;本门店行优先,
