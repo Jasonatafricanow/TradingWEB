@@ -7,7 +7,7 @@ import { recordOrderPayment } from './order-payment-service';
 import { randomUUID } from 'node:crypto';
 import { consumeCouponInTransaction, validateCoupon } from '@/services/admin/coupon-service';
 import { ValidationError } from '@/lib/errors';
-import { emptyToNull, dateOrNull, logDbError } from '@/lib/sanitize';
+import { emptyToNull, dateOrNull } from '@/lib/sanitize';
 import { OrderStatus, FinancialStatus, PaymentStatus } from '@/lib/enums';
 import { deductInventoryForOrderInTransaction } from './order-stock-service';
 import { insertOrderTimeline } from './order-timeline';

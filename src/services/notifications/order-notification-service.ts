@@ -5,6 +5,7 @@ import { orderItems, staff, users } from '@/storage/database/shared/schema';
 import { createNotification } from '@/services/notification-service';
 import { EMAIL_TEMPLATES, STAFF_NOTIFICATIONS } from './email-messages';
 import { deliverQueuedEmailSafely, enqueueEmail } from './email-service';
+import { markRecovered } from './abandoned-cart-service';
 
 /**
  * Order events -> recipients.
@@ -92,6 +93,9 @@ async function customerEmail(order: OrderEventOrder, executor: Executor): Promis
 
 /** Inside the paid transaction: staff notice + queued confirmation email. Returns the email row to deliver after commit. */
 export async function recordOrderPaidEvents(order: OrderEventOrder, tx: Executor): Promise<string | null> {
+  if (order.user_id && order.source !== 'pos') {
+    await sideEffect(tx, 'cart recovery', (ex) => markRecovered(order.user_id!, ex));
+  }
   await sideEffect(tx, 'paid notification', (ex) =>
     notifyStaff(order, 'order-paid', order.id, STAFF_NOTIFICATIONS.orderPaid(order), ex));
   const queued = await sideEffect(tx, 'confirmation email', async (ex) => {

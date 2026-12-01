@@ -3,7 +3,6 @@ import { eq, desc } from 'drizzle-orm';
 import { orders } from '@/storage/database/shared/schema';
 import { paidOrderCondition } from '@/services/orders/paid-criteria';
 import { markOrderPaidIfNotAlready } from '@/services/orders/order-service';
-import { runOrderPaidSideEffects } from '@/services/orders/order-paid-effects';
 import { restoreInventoryForOrder } from '@/services/orders/order-stock-service';
 import { addOrderTimeline } from '@/services/orders/order-timeline';
 
@@ -352,12 +351,9 @@ export async function updateAdminOrder(id: string, data: Record<string, unknown>
     // 敏感转换 1:改成已付款必须走统一 paid 管道(原子翻转 + 扣库存/优惠券/时间线),
     // 不允许 PUT 裸写字段绕过 P1-04 的副作用。
     if (data.paymentStatus === 'paid' && current.payment_status !== 'paid') {
-      const { transitioned, order: paidOrder } = await markOrderPaidIfNotAlready(id, {
+      await markOrderPaidIfNotAlready(id, {
         payment_id: (data.payment_id as string) || `manual:${operatorId || 'admin'}`,
       });
-      if (transitioned && paidOrder) {
-        await runOrderPaidSideEffects(paidOrder, { source: 'admin_update', operatorId });
-      }
       // paid 管道已原子写入这几列,从裸更新里剔除
       delete updates.payment_status;
       delete updates.financial_status;

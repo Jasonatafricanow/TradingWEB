@@ -1,54 +1,26 @@
-import { NextRequest, NextResponse } from "next/server"
-import { requireUser } from "@/services/auth/auth-middleware"
-import { recordAbandonedCart, markRecovered } from "@/services/notifications/abandoned-cart-service"
+import { NextRequest, NextResponse } from "next/server";
+import { errorResponse, requireUser } from "@/services/auth/auth-middleware";
+import { recordAbandonedCart, markRecovered } from "@/services/notifications/abandoned-cart-service";
+import { ValidationError } from "@/lib/errors";
 
-function normalizeCartItems(value: unknown): unknown[] | null {
-  if (!Array.isArray(value) || value.length === 0 || value.length > 100) return null
-  return value
-}
-
-function normalizeTotal(value: unknown): number | null {
-  const total = Number(value)
-  if (!Number.isFinite(total) || total < 0) return null
-  return Math.round(total * 100) / 100
-}
-
-function normalizeEmail(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined
-  const trimmed = value.trim().toLowerCase()
-  if (!trimmed || trimmed.length > 255 || !trimmed.includes("@")) return undefined
-  return trimmed
-}
-
-// POST /api/abandoned-carts — 前端记录弃单
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
-    const items = normalizeCartItems(body.items)
-    const total = normalizeTotal(body.total)
-
-    if (!items || total === null) {
-      return NextResponse.json({ error: "valid items and total are required" }, { status: 400 })
-    }
-
-    const result = await recordAbandonedCart({
-      email: normalizeEmail(body.email),
-      items,
-      total,
-    })
-    return NextResponse.json({ data: result })
-  } catch {
-    return NextResponse.json({ error: "Failed to record abandoned cart" }, { status: 500 })
+    const user = await requireUser(request);
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") throw new ValidationError("Invalid cart snapshot");
+    const result = await recordAbandonedCart({ user_id: user.id, items: body.items, total: body.total });
+    return NextResponse.json({ data: result });
+  } catch (error) {
+    return errorResponse(error);
   }
 }
 
-// PUT /api/abandoned-carts — 前端标记已恢复（完成支付后调用）
 export async function PUT(request: NextRequest) {
   try {
-    const user = await requireUser(request)
-    await markRecovered(user.id)
-    return NextResponse.json({ success: true })
-  } catch {
-    return NextResponse.json({ error: "Failed to mark recovered" }, { status: 500 })
+    const user = await requireUser(request);
+    await markRecovered(user.id);
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    return errorResponse(error);
   }
 }

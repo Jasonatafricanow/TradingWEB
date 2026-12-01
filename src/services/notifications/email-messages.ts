@@ -9,6 +9,11 @@ function money(order: OrderRef) {
 }
 
 export const EMAIL_TEMPLATES = {
+  abandonedCart: {
+    key: "abandoned_cart",
+    subject: "Your shopping cart is waiting",
+    body: "You left items in your shopping cart. Sign in to review your cart and current prices before checking out.",
+  },
   passwordReset: {
     key: "password_reset",
     subject: "Reset your TradingWEB password",
