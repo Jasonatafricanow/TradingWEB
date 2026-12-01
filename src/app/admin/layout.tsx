@@ -6,8 +6,8 @@ import { useAuth } from "@/contexts/auth-context";
 import { useI18n } from "@/contexts/i18n-context";
 import { AdminSidebar } from "@/components/admin-sidebar";
 import { ErrorBoundary } from "@/components/error-boundary";
-import { Breadcrumb } from "./_components/Breadcrumb";
 import { BreadcrumbProvider } from "./_components/breadcrumb-context";
+import { GlobalSearchPalette } from "./_components/GlobalSearchPalette";
 import {
   Sheet,
   SheetContent,
@@ -75,7 +75,10 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
 
         {/* Main content */}
         <main className="flex-1 overflow-y-auto pt-14 md:pt-0">
-          <div className="mx-auto max-w-7xl p-6 lg:p-8">
+          <div className="mx-auto max-w-7xl px-6 pt-4 lg:px-8 flex items-center justify-end gap-3 print:hidden">
+            <GlobalSearchPalette />
+          </div>
+          <div className="mx-auto max-w-7xl p-6 lg:p-8 pt-3">
             <ErrorBoundary resetKey={pathname}>
               {children}
             </ErrorBoundary>
