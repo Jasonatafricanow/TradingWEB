@@ -95,6 +95,10 @@ export const products = mysqlTable(
 		meta_title_pt: varchar("meta_title_pt", { length: 200 }),
 		meta_description: text("meta_description"),
 		meta_description_pt: text("meta_description_pt"),
+		publish_status: varchar("publish_status", { length: 20 }).notNull().default("published"),
+		scheduled_publish_at: timestamp("scheduled_publish_at"),
+		published_at: timestamp("published_at"),
+		archived_at: timestamp("archived_at"),
 		created_at: timestamp("created_at").defaultNow().notNull(),
 		updated_at: timestamp("updated_at"),
 	},
@@ -108,6 +112,7 @@ export const products = mysqlTable(
 		index("products_barcode_idx").on(table.barcode),
 		index("products_vendor_idx").on(table.vendor),
 		index("products_collection_idx").on(table.collection),
+		index("products_publish_status_idx").on(table.publish_status, table.scheduled_publish_at),
 	]
 );
 
@@ -334,6 +339,10 @@ export const inventoryTransactions = mysqlTable(
 		id: varchar("id", { length: 36 }).primaryKey().default(sql`(UUID())`),
 		product_id: varchar("product_id", { length: 36 }).notNull().references(() => products.id, { onDelete: "cascade" }),
 		variant_id: varchar("variant_id", { length: 36 }),
+		inventory_id: varchar("inventory_id", { length: 36 }),
+		store_id: varchar("store_id", { length: 36 }),
+		warehouse_id: varchar("warehouse_id", { length: 36 }),
+		idempotency_key: varchar("idempotency_key", { length: 128 }),
 		type: varchar("type", { length: 20 }).notNull(),
 		quantity: int("quantity").notNull(),
 		before_stock: int("before_stock").notNull(),
@@ -346,6 +355,10 @@ export const inventoryTransactions = mysqlTable(
 	},
 	(table) => [
 		index("inv_tx_product_id_idx").on(table.product_id),
+		index("inv_tx_inventory_idx").on(table.inventory_id),
+		index("inv_tx_store_idx").on(table.store_id),
+		index("inv_tx_warehouse_idx").on(table.warehouse_id),
+		uniqueIndex("inv_tx_idempotency_unique").on(table.idempotency_key),
 		index("inv_tx_created_at_idx").on(table.created_at),
 		index("inv_tx_ref_idx").on(table.reference_type, table.reference_id),
 	]
@@ -643,7 +656,7 @@ export const wishlistItems = mysqlTable(
 	]
 );
 
-// 浠撳簱
+// 仓库
 export const warehouses = mysqlTable(
 	"warehouses",
 	{
@@ -654,6 +667,59 @@ export const warehouses = mysqlTable(
 		type: varchar("type", { length: 20 }).default("warehouse").notNull(),
 		created_at: timestamp("created_at").defaultNow().notNull(),
 	}
+);
+
+// 供应商档案
+export const suppliers = mysqlTable(
+	"suppliers",
+	{
+		id: varchar("id", { length: 36 }).primaryKey().default(sql`(UUID())`),
+		code: varchar("code", { length: 64 }).notNull(),
+		name: varchar("name", { length: 200 }).notNull(),
+		contact_name: varchar("contact_name", { length: 120 }),
+		contact_phone: varchar("contact_phone", { length: 64 }),
+		contact_email: varchar("contact_email", { length: 255 }),
+		address: varchar("address", { length: 500 }),
+		notes: text("notes"),
+		is_active: boolean("is_active").default(true).notNull(),
+		source_warehouse_id: varchar("source_warehouse_id", { length: 36 }),
+		created_at: timestamp("created_at").defaultNow().notNull(),
+		updated_at: timestamp("updated_at"),
+	},
+	(table) => [
+		uniqueIndex("suppliers_code_unique").on(table.code),
+		uniqueIndex("suppliers_source_warehouse_unique").on(table.source_warehouse_id),
+		index("suppliers_name_idx").on(table.name),
+		index("suppliers_active_idx").on(table.is_active),
+	]
+);
+
+export const supplierProducts = mysqlTable(
+	"supplier_products",
+	{
+		id: varchar("id", { length: 36 }).primaryKey().default(sql`(UUID())`),
+		supplier_id: varchar("supplier_id", { length: 36 }).notNull().references(() => suppliers.id, { onDelete: "cascade" }),
+		product_id: varchar("product_id", { length: 36 }).notNull().references(() => products.id, { onDelete: "cascade" }),
+		variant_id: varchar("variant_id", { length: 36 }).references(() => productVariants.id, { onDelete: "cascade" }),
+		supplier_sku: varchar("supplier_sku", { length: 100 }),
+		purchase_unit: varchar("purchase_unit", { length: 40 }).notNull().default("unit"),
+		pack_size: int("pack_size").notNull().default(1),
+		moq: int("moq").notNull().default(1),
+		unit_price: decimal("unit_price", { precision: 12, scale: 2 }).notNull(),
+		currency: varchar("currency", { length: 8 }).notNull().default("MZN"),
+		lead_time_days: int("lead_time_days"),
+		effective_from: timestamp("effective_from").defaultNow().notNull(),
+		is_preferred: boolean("is_preferred").default(false).notNull(),
+		is_active: boolean("is_active").default(true).notNull(),
+		notes: text("notes"),
+		created_at: timestamp("created_at").defaultNow().notNull(),
+		updated_at: timestamp("updated_at"),
+	},
+	(table) => [
+		index("sp_supplier_active_idx").on(table.supplier_id, table.is_active),
+		index("sp_product_variant_idx").on(table.product_id, table.variant_id),
+		index("sp_supplier_sku_idx").on(table.supplier_sku),
+	]
 );
 
 // ==================== 澶氬簵閾虹鐞?====================
@@ -1222,20 +1288,31 @@ export const posPurchaseOrders = mysqlTable(
 		id: varchar("id", { length: 36 }).primaryKey().default(sql`(UUID())`),
 		number: varchar("number", { length: 64 }).notNull(),
 		supplier: varchar("supplier", { length: 200 }).notNull(),
-		store_id: varchar("store_id", { length: 36 }).notNull().references(() => stores.id),
+		supplier_id: varchar("supplier_id", { length: 36 }).references(() => suppliers.id),
+		store_id: varchar("store_id", { length: 36 }).references(() => stores.id),
 		location_id: varchar("location_id", { length: 36 }).references(() => warehouses.id),
 		status: varchar("status", { length: 20 }).notNull().default("ordered"),
+		expected_arrival_at: timestamp("expected_arrival_at"),
+		payment_terms: varchar("payment_terms", { length: 120 }),
+		currency: varchar("currency", { length: 8 }).notNull().default("MZN"),
+		notes: text("notes"),
 		created_by: varchar("created_by", { length: 36 }).notNull().references(() => staff.id),
+		confirmed_by: varchar("confirmed_by", { length: 36 }).references(() => staff.id),
 		received_by: varchar("received_by", { length: 36 }).references(() => staff.id),
 		idempotency_key: varchar("idempotency_key", { length: 160 }).notNull(),
 		created_at: timestamp("created_at").defaultNow().notNull(),
+		confirmed_at: timestamp("confirmed_at"),
 		received_at: timestamp("received_at"),
+		cancelled_at: timestamp("cancelled_at"),
+		updated_at: timestamp("updated_at"),
 	},
 	(table) => [
 		uniqueIndex("pos_purchase_orders_number_unique").on(table.number),
 		uniqueIndex("pos_purchase_orders_idempotency_unique").on(table.idempotency_key),
 		index("pos_purchase_orders_store_status_idx").on(table.store_id, table.status, table.created_at),
-		check("pos_purchase_orders_status_check", sql`${table.status} IN ('ordered', 'received', 'cancelled')`),
+		index("pos_purchase_orders_supplier_idx").on(table.supplier_id),
+		index("pos_purchase_orders_eta_idx").on(table.expected_arrival_at),
+		check("pos_purchase_orders_status_check", sql`${table.status} IN ('draft', 'ordered', 'partially_received', 'received', 'cancelled')`),
 	]
 );
 
@@ -1247,8 +1324,17 @@ export const posPurchaseOrderItems = mysqlTable(
 			.references(() => posPurchaseOrders.id, { onDelete: "cascade" }),
 		product_id: varchar("product_id", { length: 36 }).notNull().references(() => products.id),
 		variant_id: varchar("variant_id", { length: 36 }).references(() => productVariants.id),
+		supplier_product_id: varchar("supplier_product_id", { length: 36 }),
+		supplier_sku: varchar("supplier_sku", { length: 100 }),
+		purchase_unit: varchar("purchase_unit", { length: 40 }).notNull().default("unit"),
+		pack_size: int("pack_size").notNull().default(1),
+		purchase_qty: int("purchase_qty").notNull().default(1),
+		pack_price: decimal("pack_price", { precision: 12, scale: 2 }),
+		currency: varchar("currency", { length: 8 }).notNull().default("MZN"),
+		line_total: decimal("line_total", { precision: 14, scale: 2 }),
 		ordered_qty: int("ordered_qty").notNull(),
 		received_qty: int("received_qty").notNull().default(0),
+		rejected_qty: int("rejected_qty").notNull().default(0),
 		unit_cost: decimal("unit_cost", { precision: 12, scale: 2 }).notNull(),
 	},
 	(table) => [
@@ -1256,7 +1342,156 @@ export const posPurchaseOrderItems = mysqlTable(
 		index("pos_purchase_order_items_product_idx").on(table.product_id, table.variant_id),
 		check("pos_purchase_order_items_ordered_qty_check", sql`${table.ordered_qty} > 0`),
 		check("pos_purchase_order_items_received_qty_check", sql`${table.received_qty} BETWEEN 0 AND ${table.ordered_qty}`),
+		check("pos_purchase_order_items_rejected_qty_check", sql`${table.rejected_qty} >= 0`),
+		check("pos_purchase_order_items_total_qty_check", sql`${table.received_qty} + ${table.rejected_qty} <= ${table.ordered_qty}`),
 		check("pos_purchase_order_items_unit_cost_check", sql`${table.unit_cost} >= 0`),
+	]
+);
+
+export const posPurchaseReceipts = mysqlTable(
+	"pos_purchase_receipts",
+	{
+		id: varchar("id", { length: 36 }).primaryKey().default(sql`(UUID())`),
+		purchase_order_id: varchar("purchase_order_id", { length: 36 }).notNull()
+			.references(() => posPurchaseOrders.id, { onDelete: "cascade" }),
+		receipt_number: varchar("receipt_number", { length: 64 }).notNull(),
+		warehouse_id: varchar("warehouse_id", { length: 36 }).references(() => warehouses.id),
+		store_id: varchar("store_id", { length: 36 }).references(() => stores.id),
+		status: varchar("status", { length: 20 }).notNull().default("completed"),
+		idempotency_key: varchar("idempotency_key", { length: 160 }).notNull(),
+		received_by: varchar("received_by", { length: 36 }).notNull().references(() => staff.id),
+		approved_by: varchar("approved_by", { length: 36 }).references(() => staff.id),
+		notes: text("notes"),
+		received_at: timestamp("received_at").defaultNow().notNull(),
+		created_at: timestamp("created_at").defaultNow().notNull(),
+	},
+	(table) => [
+		uniqueIndex("pos_po_receipts_number_unique").on(table.receipt_number),
+		uniqueIndex("pos_po_receipts_idempotency_unique").on(table.idempotency_key),
+		index("pos_po_receipts_po_idx").on(table.purchase_order_id, table.received_at),
+	]
+);
+
+export const posPurchaseReceiptItems = mysqlTable(
+	"pos_purchase_receipt_items",
+	{
+		id: varchar("id", { length: 36 }).primaryKey().default(sql`(UUID())`),
+		receipt_id: varchar("receipt_id", { length: 36 }).notNull()
+			.references(() => posPurchaseReceipts.id, { onDelete: "cascade" }),
+		purchase_order_item_id: varchar("purchase_order_item_id", { length: 36 }).notNull()
+			.references(() => posPurchaseOrderItems.id, { onDelete: "cascade" }),
+		product_id: varchar("product_id", { length: 36 }).notNull().references(() => products.id),
+		variant_id: varchar("variant_id", { length: 36 }).references(() => productVariants.id),
+		accepted_qty: int("accepted_qty").notNull().default(0),
+		rejected_qty: int("rejected_qty").notNull().default(0),
+		rejection_reason: varchar("rejection_reason", { length: 200 }),
+		lot_number: varchar("lot_number", { length: 100 }),
+		unit_cost: decimal("unit_cost", { precision: 12, scale: 2 }).notNull(),
+		inventory_transaction_id: varchar("inventory_transaction_id", { length: 36 }),
+	},
+	(table) => [
+		index("pos_po_receipt_items_receipt_idx").on(table.receipt_id),
+		index("pos_po_receipt_items_po_item_idx").on(table.purchase_order_item_id),
+		check("pos_po_receipt_items_accepted_check", sql`${table.accepted_qty} >= 0`),
+		check("pos_po_receipt_items_rejected_check", sql`${table.rejected_qty} >= 0`),
+	]
+);
+
+export const adminSavedViews = mysqlTable(
+	"admin_saved_views",
+	{
+		id: varchar("id", { length: 36 }).primaryKey().default(sql`(UUID())`),
+		scope: varchar("scope", { length: 40 }).notNull().default("products"),
+		name: varchar("name", { length: 120 }).notNull(),
+		filters: json("filters").notNull(),
+		created_by: varchar("created_by", { length: 36 }),
+		created_at: timestamp("created_at").defaultNow().notNull(),
+		updated_at: timestamp("updated_at"),
+	},
+	(table) => [
+		index("admin_saved_views_scope_idx").on(table.scope, table.created_at),
+	]
+);
+
+export const adminTasks = mysqlTable(
+	"admin_tasks",
+	{
+		id: varchar("id", { length: 36 }).primaryKey().default(sql`(UUID())`),
+		task_type: varchar("task_type", { length: 40 }).notNull(),
+		source_type: varchar("source_type", { length: 40 }).notNull(),
+		source_id: varchar("source_id", { length: 36 }).notNull(),
+		dedupe_key: varchar("dedupe_key", { length: 160 }).notNull(),
+		title: varchar("title", { length: 255 }).notNull(),
+		details: json("details"),
+		store_id: varchar("store_id", { length: 36 }),
+		warehouse_id: varchar("warehouse_id", { length: 36 }),
+		assignee_staff_id: varchar("assignee_staff_id", { length: 36 }),
+		due_at: timestamp("due_at"),
+		priority: varchar("priority", { length: 20 }).notNull().default("normal"),
+		status: varchar("status", { length: 20 }).notNull().default("open"),
+		resolution_note: text("resolution_note"),
+		resolved_by: varchar("resolved_by", { length: 36 }),
+		resolved_at: timestamp("resolved_at"),
+		created_at: timestamp("created_at").defaultNow().notNull(),
+		updated_at: timestamp("updated_at"),
+	},
+	(table) => [
+		uniqueIndex("admin_tasks_dedupe_unique").on(table.dedupe_key),
+		index("admin_tasks_status_type_idx").on(table.status, table.task_type, table.created_at),
+		index("admin_tasks_assignee_idx").on(table.assignee_staff_id, table.status),
+	]
+);
+
+export const supplierInvoices = mysqlTable(
+	"supplier_invoices",
+	{
+		id: varchar("id", { length: 36 }).primaryKey().default(sql`(UUID())`),
+		supplier_id: varchar("supplier_id", { length: 36 }).notNull().references(() => suppliers.id, { onDelete: "restrict" }),
+		purchase_order_id: varchar("purchase_order_id", { length: 36 }).notNull().references(() => posPurchaseOrders.id, { onDelete: "restrict" }),
+		invoice_number: varchar("invoice_number", { length: 80 }).notNull(),
+		currency: varchar("currency", { length: 8 }).notNull().default("MZN"),
+		invoice_date: timestamp("invoice_date"),
+		billed_total: decimal("billed_total", { precision: 14, scale: 2 }).notNull().default("0.00"),
+		accepted_value: decimal("accepted_value", { precision: 14, scale: 2 }).notNull().default("0.00"),
+		variance_amount: decimal("variance_amount", { precision: 14, scale: 2 }).notNull().default("0.00"),
+		status: varchar("status", { length: 30 }).notNull().default("pending_review"),
+		notes: text("notes"),
+		resolution_note: text("resolution_note"),
+		resolved_by: varchar("resolved_by", { length: 36 }),
+		resolved_at: timestamp("resolved_at"),
+		idempotency_key: varchar("idempotency_key", { length: 120 }),
+		created_by: varchar("created_by", { length: 36 }),
+		created_at: timestamp("created_at").defaultNow().notNull(),
+		updated_at: timestamp("updated_at"),
+	},
+	(table) => [
+		uniqueIndex("supplier_invoices_supplier_number_unique").on(table.supplier_id, table.invoice_number),
+		uniqueIndex("supplier_invoices_idem_unique").on(table.idempotency_key),
+		index("supplier_invoices_po_status_idx").on(table.purchase_order_id, table.status),
+	]
+);
+
+export const supplierInvoiceItems = mysqlTable(
+	"supplier_invoice_items",
+	{
+		id: varchar("id", { length: 36 }).primaryKey().default(sql`(UUID())`),
+		invoice_id: varchar("invoice_id", { length: 36 }).notNull().references(() => supplierInvoices.id, { onDelete: "cascade" }),
+		purchase_order_item_id: varchar("purchase_order_item_id", { length: 36 }).notNull().references(() => posPurchaseOrderItems.id, { onDelete: "restrict" }),
+		receipt_id: varchar("receipt_id", { length: 36 }),
+		product_id: varchar("product_id", { length: 36 }).notNull(),
+		variant_id: varchar("variant_id", { length: 36 }),
+		billed_qty: int("billed_qty").notNull(),
+		billed_unit_price: decimal("billed_unit_price", { precision: 12, scale: 2 }).notNull(),
+		billed_line_total: decimal("billed_line_total", { precision: 14, scale: 2 }).notNull(),
+		accepted_qty: int("accepted_qty").notNull().default(0),
+		rejected_qty: int("rejected_qty").notNull().default(0),
+		accepted_value: decimal("accepted_value", { precision: 14, scale: 2 }).notNull().default("0.00"),
+		variance_amount: decimal("variance_amount", { precision: 14, scale: 2 }).notNull().default("0.00"),
+		variance_reason: varchar("variance_reason", { length: 255 }),
+	},
+	(table) => [
+		index("supplier_invoice_items_inv_idx").on(table.invoice_id),
+		index("supplier_invoice_items_po_item_idx").on(table.purchase_order_item_id),
 	]
 );
 
