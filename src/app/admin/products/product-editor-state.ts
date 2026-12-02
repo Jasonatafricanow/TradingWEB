@@ -397,6 +397,34 @@ export function buildProductSaveRequest(params: {
   };
 }
 
+export function mapCatalogViewForQuery(granularity: "product" | "sku", view: string): string {
+  if (granularity === "sku" && view === "out_of_stock") {
+    return "variant_out_of_stock";
+  }
+  return view;
+}
+
+export function parseAdminProductsUrlParams(searchQuery: string): {
+  view?: string;
+  search?: string;
+  granularity?: "product" | "sku";
+  type?: string;
+  status?: string;
+  edit?: string;
+} {
+  const params = new URLSearchParams(searchQuery);
+  const rawGranularity = params.get("granularity");
+  const granularity = rawGranularity === "sku" || rawGranularity === "product" ? rawGranularity : undefined;
+  return {
+    view: params.get("view")?.trim() || undefined,
+    search: params.get("search")?.trim() || undefined,
+    granularity,
+    type: params.get("type")?.trim() || undefined,
+    status: params.get("status")?.trim() || undefined,
+    edit: params.get("edit")?.trim() || undefined,
+  };
+}
+
 export function extractApiErrorMessage(json: unknown, fallback: string): string {
   if (!json || typeof json !== "object") return fallback;
   const err = (json as { error?: unknown }).error;

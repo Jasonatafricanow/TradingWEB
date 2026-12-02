@@ -18,6 +18,9 @@ import { consumeApprovalToken } from './pos-approval-service';
 import { enqueuePosAuditEvent, type EnqueuePosAuditEvent } from './pos-audit-outbox-service';
 import { runIdempotent, type IdempotencyCompletion, type IdempotencyInput } from './pos-idempotency-service';
 import { createTransfer, type CreateTransferParams, type TransferResult } from './transfer-service';
+import { NotFoundError, ValidationError } from '@/lib/errors';
+import { API_MESSAGES } from '@/lib/api-messages';
+import { logAction } from './audit-service';
 import {
   runLocationInventoryMutation,
   type LocationInventoryMutationHooks,
@@ -368,8 +371,47 @@ export async function getStockTransactions(
   }
 }
 
-export async function setLowStockThreshold(inventoryId: string, threshold: number) {
-  await db.update(inventory).set({ low_stock_threshold: threshold }).where(eq(inventory.id, inventoryId));
+export async function setLowStockThreshold(
+  inventoryId: string,
+  threshold: number,
+  operatorId?: string | null,
+) {
+  if (!Number.isInteger(threshold) || threshold < 0) {
+    throw new ValidationError(API_MESSAGES.inventoryInvalidThreshold);
+  }
+  await db.transaction(async (tx) => {
+    const [current] = await tx
+      .select()
+      .from(inventory)
+      .where(eq(inventory.id, inventoryId))
+      .for('update')
+      .limit(1);
+    if (!current) {
+      throw new NotFoundError('Inventory record not found');
+    }
+    if (current.low_stock_threshold === threshold) return;
+    await tx
+      .update(inventory)
+      .set({ low_stock_threshold: threshold, updated_at: new Date() })
+      .where(eq(inventory.id, inventoryId));
+    await logAction(
+      {
+        userId: operatorId ?? null,
+        action: 'inventory.threshold_update',
+        entityType: 'inventory',
+        entityId: inventoryId,
+        details: {
+          product_id: current.product_id,
+          variant_id: current.variant_id,
+          store_id: current.store_id,
+          warehouse_id: current.warehouse_id,
+          before: current.low_stock_threshold,
+          after: threshold,
+        },
+      },
+      tx,
+    );
+  });
   return getJoinedInventoryById(inventoryId);
 }
 

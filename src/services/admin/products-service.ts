@@ -1,10 +1,15 @@
 import { db } from '@/lib/db';
-import { eq, and, isNull, inArray } from 'drizzle-orm';
-import { products, inventory } from '@/storage/database/shared/schema';
+import { eq, and, isNull, inArray, sql } from 'drizzle-orm';
+import { products, inventory, productImages, productVariants } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 import { IS_DEMO_MODE } from '@/config/constants';
 import { DEMO_PRODUCTS as CATALOG_PRODUCTS } from '@/lib/demo/catalog';
-import { maybePublishDueProducts } from '@/services/admin/product-lifecycle-service';
+import { AppError } from '@/lib/errors';
+import { API_MESSAGES } from '@/lib/api-messages';
+import {
+  evaluateProductPublishReadiness,
+  maybePublishDueProducts,
+} from '@/services/admin/product-lifecycle-service';
 
 interface MockProduct {
   id: string; title?: string; title_en?: string; title_pt?: string; title_ja?: string; title_es?: string;
@@ -721,8 +726,86 @@ export async function bulkUpdateProductsStatus(ids: string[], status: string) {
       return { updated: uniqueIds.length };
     }
 
-    await db.update(products)
-      .set({ status, updated_at: new Date() } as Partial<typeof products.$inferInsert>)
+    const now = new Date();
+    if (status === "active") {
+      const [targetProducts, variantRows, imageCounts] = await Promise.all([
+        db.select().from(products).where(inArray(products.id, uniqueIds)),
+        db
+          .select({
+            product_id: productVariants.product_id,
+            cost: productVariants.cost,
+            price: productVariants.price,
+          })
+          .from(productVariants)
+          .where(inArray(productVariants.product_id, uniqueIds)),
+        db
+          .select({
+            product_id: productImages.product_id,
+            cnt: sql<number>`COUNT(*)`,
+          })
+          .from(productImages)
+          .where(inArray(productImages.product_id, uniqueIds))
+          .groupBy(productImages.product_id),
+      ]);
+
+      const variantsByProduct = new Map<string, Array<{ cost?: unknown; price?: unknown }>>();
+      for (const row of variantRows) {
+        const bucket = variantsByProduct.get(row.product_id) ?? [];
+        bucket.push({ cost: row.cost, price: row.price });
+        variantsByProduct.set(row.product_id, bucket);
+      }
+      const galleryByProduct = new Map<string, number>(
+        imageCounts.map((row) => [row.product_id, Number(row.cnt || 0)]),
+      );
+
+      const blocked: Array<{ id: string; title: string; missing: string[] }> = [];
+      for (const p of targetProducts) {
+        const readiness = evaluateProductPublishReadiness({
+          product: p,
+          variants: variantsByProduct.get(p.id) ?? [],
+          galleryCount: galleryByProduct.get(p.id) ?? 0,
+        });
+        if (!readiness.ready) {
+          blocked.push({ id: p.id, title: p.title, missing: readiness.missing });
+        }
+      }
+
+      if (blocked.length > 0) {
+        const summary = blocked
+          .slice(0, 5)
+          .map((b) => `${b.title || b.id} (${b.missing.join(", ")})`)
+          .join("; ");
+        throw new AppError(
+          `${API_MESSAGES.productNotReadyToPublish}: ${summary}`,
+          400,
+          "PUBLISH_READINESS_FAILED",
+          { details: { blocked } },
+        );
+      }
+
+      await db
+        .update(products)
+        .set({
+          status: "active",
+          publish_status: "published",
+          published_at: sql`COALESCE(${products.published_at}, ${now})`,
+          scheduled_publish_at: null,
+          archived_at: null,
+          updated_at: now,
+        } as unknown as Partial<typeof products.$inferInsert>)
+        .where(inArray(products.id, uniqueIds));
+
+      return { updated: targetProducts.length };
+    }
+
+    await db
+      .update(products)
+      .set({
+        status,
+        publish_status: sql`CASE WHEN ${products.publish_status} = 'archived' THEN 'archived' ELSE 'draft' END`,
+        scheduled_publish_at: null,
+        updated_at: now,
+      } as unknown as Partial<typeof products.$inferInsert>)
       .where(inArray(products.id, uniqueIds));
 
     return { updated: uniqueIds.length };

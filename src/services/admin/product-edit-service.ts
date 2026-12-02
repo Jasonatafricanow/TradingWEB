@@ -205,14 +205,32 @@ export async function updateAdminProduct(
       } else {
         updatePayload.scheduled_publish_at = null;
       }
-    } else if ("scheduled_publish_at" in updatePayload && updatePayload.scheduled_publish_at) {
-      const dt = updatePayload.scheduled_publish_at instanceof Date
-        ? updatePayload.scheduled_publish_at
-        : new Date(String(updatePayload.scheduled_publish_at));
-      if (Number.isNaN(dt.getTime())) {
-        throw new ValidationError("Invalid scheduled_publish_at timestamp");
+    } else {
+      if (typeof updatePayload.status === "string") {
+        const nextStatus = updatePayload.status.trim();
+        const now = new Date();
+        if (nextStatus === "active" && currentProduct.publish_status !== "published") {
+          updatePayload.publish_status = "published";
+          updatePayload.published_at = currentProduct.published_at ?? now;
+          updatePayload.scheduled_publish_at = null;
+          updatePayload.archived_at = null;
+        } else if (
+          (nextStatus === "inactive" || nextStatus === "sold") &&
+          currentProduct.publish_status === "published"
+        ) {
+          updatePayload.publish_status = "draft";
+          updatePayload.scheduled_publish_at = null;
+        }
       }
-      updatePayload.scheduled_publish_at = dt;
+      if ("scheduled_publish_at" in updatePayload && updatePayload.scheduled_publish_at) {
+        const dt = updatePayload.scheduled_publish_at instanceof Date
+          ? updatePayload.scheduled_publish_at
+          : new Date(String(updatePayload.scheduled_publish_at));
+        if (Number.isNaN(dt.getTime())) {
+          throw new ValidationError("Invalid scheduled_publish_at timestamp");
+        }
+        updatePayload.scheduled_publish_at = dt;
+      }
     }
 
     if ("slug" in updatePayload && typeof updatePayload.slug === "string") {

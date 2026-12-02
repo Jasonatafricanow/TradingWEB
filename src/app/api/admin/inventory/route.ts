@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
-import { listInventory, stockIn, stockOut, adjustStock } from "@/services/admin/inventory-service"
+import { listInventory, stockIn, stockOut, adjustStock, setLowStockThreshold } from "@/services/admin/inventory-service"
 import { API_MESSAGES } from "@/lib/api-messages"
 
 // GET /api/admin/inventory
@@ -85,5 +85,29 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: err.message }, { status: 409 })
     }
     return errorResponse(err)
+  }
+}
+
+// PATCH /api/admin/inventory — 更新低库存预警阈值
+export async function PATCH(request: NextRequest) {
+  try {
+    await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request);
+    const body = (await request.json()) as {
+      inventory_id?: unknown;
+      low_stock_threshold?: unknown;
+    };
+    const inventoryId = typeof body.inventory_id === "string" ? body.inventory_id.trim() : "";
+    const threshold = Number(body.low_stock_threshold);
+    if (!inventoryId || !Number.isInteger(threshold) || threshold < 0) {
+      return NextResponse.json(
+        { error: API_MESSAGES.inventoryInvalidThreshold },
+        { status: 400 },
+      );
+    }
+    const data = await setLowStockThreshold(inventoryId, threshold, user.staffId || user.id);
+    return NextResponse.json({ data });
+  } catch (err) {
+    return errorResponse(err);
   }
 }

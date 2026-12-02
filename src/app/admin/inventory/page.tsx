@@ -161,6 +161,9 @@ export default function AdminInventoryPage() {
   const [variants, setVariants] = useState<VariantOption[]>([])
   const [stores, setStores] = useState<StoreOption[]>([])
   const [warehouses, setWarehouses] = useState<WarehouseOption[]>([])
+  const [thresholdItem, setThresholdItem] = useState<InventoryRecord | null>(null)
+  const [thresholdValue, setThresholdValue] = useState("")
+  const [thresholdSaving, setThresholdSaving] = useState(false)
 
   const loadInventory = async () => {
     try {
@@ -314,6 +317,41 @@ export default function AdminInventoryPage() {
       toast.error(err instanceof Error ? err.message : "操作失败")
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const openThresholdDialog = (item: InventoryRecord) => {
+    setThresholdItem(item)
+    setThresholdValue(String(item.low_stock_threshold ?? 0))
+  }
+
+  const handleSaveThreshold = async () => {
+    if (!thresholdItem) return
+    const nextVal = Number(thresholdValue)
+    if (!Number.isInteger(nextVal) || nextVal < 0) {
+      toast.error(t("products.stock_non_negative_integer"))
+      return
+    }
+    setThresholdSaving(true)
+    try {
+      const res = await apiFetch("/api/admin/inventory", {
+        method: "PATCH",
+        body: JSON.stringify({
+          inventory_id: thresholdItem.id,
+          low_stock_threshold: nextVal,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) {
+        throw new Error(typeof json.error === "string" ? json.error : json.error?.message || t("common.unexpected_error"))
+      }
+      toast.success(t("inventory.threshold_saved"))
+      setThresholdItem(null)
+      loadInventory()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.unexpected_error"))
+    } finally {
+      setThresholdSaving(false)
     }
   }
 
@@ -618,7 +656,18 @@ export default function AdminInventoryPage() {
                             {item.stock}
                           </span>
                         </TableCell>
-                        <TableCell>{item.low_stock_threshold}</TableCell>
+                        <TableCell>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 font-mono text-xs"
+                            title={t("inventory.edit_threshold")}
+                            onClick={() => openThresholdDialog(item)}
+                          >
+                            {item.low_stock_threshold}
+                          </Button>
+                        </TableCell>
                         <TableCell>
                           {isOut ? (
                             <Badge variant="destructive">缺货</Badge>
@@ -710,6 +759,40 @@ export default function AdminInventoryPage() {
                   })}
                 </TableBody>
               </Table>
+            )}
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={Boolean(thresholdItem)} onOpenChange={(open) => { if (!open && !thresholdSaving) setThresholdItem(null) }}>
+          <DialogContent className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle>{t("inventory.edit_threshold")}</DialogTitle>
+            </DialogHeader>
+            {thresholdItem && (
+              <div className="space-y-3">
+                <div className="text-xs text-muted-foreground">
+                  {thresholdItem.products?.title || thresholdItem.product_id}
+                  {thresholdItem.variants ? ` · ${variantLabel(thresholdItem.variants)}` : ""}
+                  {thresholdItem.location_label ? ` @ ${thresholdItem.location_label}` : ""}
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">{t("inventory.edit_threshold")}</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    value={thresholdValue}
+                    onChange={(e) => setThresholdValue(e.target.value)}
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button variant="outline" size="sm" onClick={() => setThresholdItem(null)} disabled={thresholdSaving}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button size="sm" onClick={handleSaveThreshold} disabled={thresholdSaving}>
+                    {t("common.save")}
+                  </Button>
+                </div>
+              </div>
             )}
           </DialogContent>
         </Dialog>

@@ -32,7 +32,7 @@ export async function listActiveProducts(options?: { type?: string; category?: s
   const { db } = await import('@/lib/db');
 
   const whereSql =
-    'WHERE p.status = ?' +
+    'WHERE p.status = ? AND COALESCE(p.publish_status, \'published\') = \'published\'' +
     (options?.type ? ' AND p.type = ?' : '') +
     (options?.category ? ' AND p.category_id = ?' : '');
   const whereParams: Array<string | number> = [

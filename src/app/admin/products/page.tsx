@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useI18n } from "@/contexts/i18n-context";
 import { translate } from "@/i18n";
 import { apiFetch } from "@/lib/client-api";
@@ -31,6 +32,8 @@ import {
   extractProductConflict,
   mapApiImagesToForm,
   mapApiVariantsToForm,
+  mapCatalogViewForQuery,
+  parseAdminProductsUrlParams,
   productToFormData,
   type ProductConflictDetails,
   type ProductFormData,
@@ -490,6 +493,19 @@ function buildProductColumns(
   ];
 }
 
+function ProductsUrlSync({
+  onSync,
+}: {
+  onSync: (parsed: ReturnType<typeof parseAdminProductsUrlParams>) => void;
+}) {
+  const searchParams = useSearchParams();
+  const searchString = searchParams.toString();
+  useEffect(() => {
+    onSync(parseAdminProductsUrlParams(searchString));
+  }, [searchString, onSync]);
+  return null;
+}
+
 export default function AdminProductsPage() {
   const { t, locale } = useI18n();
   const [products, setProducts] = useState<Product[]>([]);
@@ -503,16 +519,46 @@ export default function AdminProductsPage() {
   const [saveViewOpen, setSaveViewOpen] = useState(false);
   const [saveViewName, setSaveViewName] = useState("");
   const [savingView, setSavingView] = useState(false);
-  useEffect(() => {
-    const view = new URLSearchParams(window.location.search).get("view");
-    if (view && Object.prototype.hasOwnProperty.call(DEFAULT_VIEW_COUNTS, view)) setProductView(view as ProductViewKey);
-  }, []);
   const [viewCounts, setViewCounts] = useState<ProductViewCounts>(DEFAULT_VIEW_COUNTS);
   const [typeFilter, setTypeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const pageSize = 20;
+  const lastEditParamRef = useRef<string | null>(null);
+  const openEditRef = useRef<((p?: Product) => void) | null>(null);
+  const [pendingEditId, setPendingEditId] = useState<string | null>(null);
+
+  const applyUrlParams = useCallback((parsed: ReturnType<typeof parseAdminProductsUrlParams>) => {
+    let filterChanged = false;
+    if (parsed.view && Object.prototype.hasOwnProperty.call(DEFAULT_VIEW_COUNTS, parsed.view)) {
+      setProductView(parsed.view as ProductViewKey);
+      filterChanged = true;
+    }
+    if (parsed.search !== undefined) {
+      setSearch(parsed.search);
+      filterChanged = true;
+    }
+    if (parsed.granularity) {
+      setGranularity(parsed.granularity);
+      filterChanged = true;
+    }
+    if (parsed.type) {
+      setTypeFilter(parsed.type);
+      filterChanged = true;
+    }
+    if (parsed.status) {
+      setStatusFilter(parsed.status);
+      filterChanged = true;
+    }
+    if (filterChanged) {
+      setPage(1);
+    }
+    if (parsed.edit && lastEditParamRef.current !== parsed.edit) {
+      lastEditParamRef.current = parsed.edit;
+      setPendingEditId(parsed.edit);
+    }
+  }, []);
 
   // Delete state
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -592,6 +638,8 @@ export default function AdminProductsPage() {
   const [newAdjustTargetStock, setNewAdjustTargetStock] = useState("");
   const [newAdjustNote, setNewAdjustNote] = useState("");
   const [newAdjustIdemKey, setNewAdjustIdemKey] = useState("");
+  const [createLocationKey, setCreateLocationKey] = useState("");
+  const [createSingleStock, setCreateSingleStock] = useState("");
   const [supplierQuotes, setSupplierQuotes] = useState<Array<{
     id: string;
     supplier_id: string;
@@ -701,10 +749,7 @@ export default function AdminProductsPage() {
       const params = new URLSearchParams();
       if (search) params.set("search", search);
       if (productView !== "all") {
-        const mappedView = granularity === "sku" && productView === "out_of_stock"
-          ? "whole_out_of_stock"
-          : productView;
-        params.set("view", mappedView);
+        params.set("view", mapCatalogViewForQuery(granularity, productView));
       }
       if (typeFilter !== "all") params.set("type", typeFilter);
       if (statusFilter !== "all") params.set("status", statusFilter);
@@ -920,9 +965,7 @@ export default function AdminProductsPage() {
     setExcludedMatchingIds(new Set());
   };
   const buildSelectionPayload = (forSkuAction: boolean) => {
-    const mappedView = granularity === "sku" && productView === "out_of_stock"
-      ? "variant_out_of_stock"
-      : productView;
+    const mappedView = mapCatalogViewForQuery(granularity, productView);
     if (selectAllMatching) {
       return {
         selection_mode: "matching" as const,
@@ -982,15 +1025,16 @@ export default function AdminProductsPage() {
 
   // ── 一键上下架 ──
   const toggleStatus = async (p: Product) => {
-    const next = p.status === "active" ? "inactive" : "active";
+    const isCurrentlyActive = p.status === "active";
+    const targetStatus = isCurrentlyActive ? "draft" : "published";
     try {
-      const res = await apiFetch(`/api/admin/products/${p.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ status: next }),
+      const res = await apiFetch(`/api/admin/products/${p.id}/lifecycle`, {
+        method: "POST",
+        body: JSON.stringify({ target_status: targetStatus }),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok || json.error) throw new Error(json.error || "操作失败");
-      toast.success(next === "active" ? `「${p.title}」已上架` : `「${p.title}」已下架`);
+      if (!res.ok || json.error) throw new Error(extractApiErrorMessage(json, "操作失败"));
+      toast.success(targetStatus === "published" ? `「${p.title}」已上架` : `「${p.title}」已下架`);
       fetchProducts();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "操作失败");
@@ -1006,7 +1050,7 @@ export default function AdminProductsPage() {
       const res = await apiFetch(`/api/admin/products/${deleteTarget.id}`, { method: "DELETE" });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) {
-        throw new Error(json.error || "Failed to delete product");
+        throw new Error(extractApiErrorMessage(json, "Failed to delete product"));
       }
       toast.success("Product deleted");
       setDeleteOpen(false);
@@ -1029,7 +1073,7 @@ export default function AdminProductsPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) {
-        throw new Error(json.error || "Bulk update failed");
+        throw new Error(extractApiErrorMessage(json, "Bulk update failed"));
       }
       toast.success(`Updated ${json.data?.updated ?? selectedCount} products`);
       clearSelection();
@@ -1064,7 +1108,7 @@ export default function AdminProductsPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) {
-        throw new Error(json.error || "Bulk edit failed");
+        throw new Error(extractApiErrorMessage(json, "Bulk edit failed"));
       }
       toast.success(`Updated ${json.data?.updated ?? selectedCount} products`);
       setBulkCatalogOpen(false);
@@ -1088,7 +1132,7 @@ export default function AdminProductsPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) {
-        throw new Error(json.error || "Bulk delete failed");
+        throw new Error(extractApiErrorMessage(json, "Bulk delete failed"));
       }
       toast.success(`Deleted ${json.data?.deleted ?? selectedCount} products`);
       setBulkDeleteOpen(false);
@@ -1222,18 +1266,35 @@ export default function AdminProductsPage() {
     }
   };
 
+  const fetchActiveLocationTargets = async () => {
+    const [whRes, storeRes] = await Promise.all([
+      apiFetch("/api/admin/warehouses?type=warehouse"),
+      apiFetch("/api/admin/stores"),
+    ]);
+    const whJson = await whRes.json().catch(() => ({ data: [] }));
+    const storeJson = await storeRes.json().catch(() => ({ data: [] }));
+    const targets: typeof locationTargets = [];
+    for (const w of (whJson.data || []) as Array<{ id: string; name: string; is_active?: boolean; type?: string }>) {
+      if (w.is_active === false || w.type === "supplier") continue;
+      targets.push({ key: `wh:${w.id}`, label: w.name, warehouse_id: w.id, store_id: null });
+    }
+    for (const s of (storeJson.data || []) as Array<{ id: string; name: string; status?: string }>) {
+      if (s.status && s.status !== "active") continue;
+      targets.push({ key: `store:${s.id}`, label: s.name, warehouse_id: null, store_id: s.id });
+    }
+    setLocationTargets(targets);
+    return targets;
+  };
+
   const loadProductLocationInventory = async (productId: string) => {
     try {
-      const [invRes, whRes, storeRes, quoteRes, supRes] = await Promise.all([
+      const [invRes, targets, quoteRes, supRes] = await Promise.all([
         apiFetch(`/api/admin/inventory?product_id=${encodeURIComponent(productId)}`),
-        apiFetch("/api/admin/warehouses?type=warehouse"),
-        apiFetch("/api/admin/stores"),
+        fetchActiveLocationTargets(),
         apiFetch(`/api/admin/products/${encodeURIComponent(productId)}/suppliers`),
         apiFetch("/api/admin/suppliers?active=true"),
       ]);
       const invJson = await invRes.json().catch(() => ({ data: [] }));
-      const whJson = await whRes.json().catch(() => ({ data: [] }));
-      const storeJson = await storeRes.json().catch(() => ({ data: [] }));
       const quoteJson = await quoteRes.json().catch(() => ({ data: { quotes: [] } }));
       const supJson = await supRes.json().catch(() => ({ data: [] }));
       setSupplierQuotes(quoteJson.data?.quotes || []);
@@ -1247,16 +1308,6 @@ export default function AdminProductsPage() {
       }
       setInventoryDrafts(drafts);
 
-      const targets: typeof locationTargets = [];
-      for (const w of (whJson.data || []) as Array<{ id: string; name: string; is_active?: boolean; type?: string }>) {
-        if (w.is_active === false || w.type === "supplier") continue;
-        targets.push({ key: `wh:${w.id}`, label: w.name, warehouse_id: w.id, store_id: null });
-      }
-      for (const s of (storeJson.data || []) as Array<{ id: string; name: string; status?: string }>) {
-        if (s.status && s.status !== "active") continue;
-        targets.push({ key: `store:${s.id}`, label: s.name, warehouse_id: null, store_id: s.id });
-      }
-      setLocationTargets(targets);
       setNewAdjustLocationKey(targets[0]?.key || "");
       setNewAdjustVariantId("__default__");
       setNewAdjustTargetStock("");
@@ -1319,6 +1370,7 @@ export default function AdminProductsPage() {
     setConflictState(null);
     setLocationInventoryRows([]);
     setInventoryDrafts({});
+    setCreateSingleStock("");
     if (p) {
       const rowForm = productToFormData(p as unknown as Record<string, unknown>);
       setEditTarget(p);
@@ -1354,8 +1406,22 @@ export default function AdminProductsPage() {
       setImagesLoadState("loaded");
       setImagesLoadError(null);
       setEditOpen(true);
+      fetchActiveLocationTargets()
+        .then((targets) => {
+          setCreateLocationKey((prev) => prev || targets[0]?.key || "");
+        })
+        .catch(() => {});
     }
   };
+
+  useEffect(() => {
+    openEditRef.current = openEdit;
+  });
+
+  useEffect(() => {
+    if (!pendingEditId) return;
+    openEditRef.current?.({ id: pendingEditId } as Product);
+  }, [pendingEditId]);
 
   const applyServerConflictValues = (details: ProductConflictDetails) => {
     if (details.latestProduct) {
@@ -1564,7 +1630,68 @@ export default function AdminProductsPage() {
           setInitialImages(syncedImages);
         }
       } else {
-        const body = { ...form, variants: hasVariants ? variants : [] };
+        const normalizedImages = productImages
+          .filter((image) => image.src.trim())
+          .map((image, index) => ({
+            ...image,
+            original_url: image.original_url || image.src,
+            position: index + 1,
+          }));
+
+        const initialStockAdjustments: Array<ProductStockAdjustmentPayload & { variant_index?: number }> = [];
+        if (form.type === "physical") {
+          const selectedLoc = locationTargets.find((item) => item.key === createLocationKey) || null;
+          if (hasVariants && variants.length > 0) {
+            for (let idx = 0; idx < variants.length; idx++) {
+              const rawStock = variants[idx].stock.trim();
+              if (!rawStock || rawStock === "0") continue;
+              const num = Number(rawStock);
+              if (!Number.isInteger(num) || num < 0) {
+                toast.error(t("products.stock_non_negative_integer"));
+                return;
+              }
+              if (num > 0 && !selectedLoc) {
+                toast.error(t("inventory.location_required_hint"));
+                return;
+              }
+              if (selectedLoc) {
+                initialStockAdjustments.push({
+                  variant_index: idx,
+                  warehouse_id: selectedLoc.warehouse_id,
+                  store_id: selectedLoc.store_id,
+                  target_stock: num,
+                  idempotency_key: createClientIdempotencyKey(),
+                });
+              }
+            }
+          } else if (createSingleStock.trim() !== "") {
+            const num = Number(createSingleStock.trim());
+            if (!Number.isInteger(num) || num < 0) {
+              toast.error(t("products.stock_non_negative_integer"));
+              return;
+            }
+            if (num > 0 && !selectedLoc) {
+              toast.error(t("inventory.location_required_hint"));
+              return;
+            }
+            if (selectedLoc) {
+              initialStockAdjustments.push({
+                variant_id: null,
+                warehouse_id: selectedLoc.warehouse_id,
+                store_id: selectedLoc.store_id,
+                target_stock: num,
+                idempotency_key: createClientIdempotencyKey(),
+              });
+            }
+          }
+        }
+
+        const body: Record<string, unknown> = {
+          ...form,
+          variants: hasVariants ? variants : [],
+          ...(normalizedImages.length > 0 ? { images: normalizedImages } : {}),
+          ...(initialStockAdjustments.length > 0 ? { initial_stock_adjustments: initialStockAdjustments } : {}),
+        };
         const res = await apiFetch("/api/admin/products", {
           method: "POST",
           body: JSON.stringify(body),
@@ -1584,14 +1711,11 @@ export default function AdminProductsPage() {
         setImagesLoadState("loaded");
         savedBasicOrVariantsThisAttempt = true;
 
-        const normalizedImages = productImages
-          .filter((image) => image.src.trim())
-          .map((image, index) => ({
-            ...image,
-            original_url: image.original_url || image.src,
-            position: index + 1,
-          }));
-        if (normalizedImages.length > 0) {
+        if (Array.isArray(json.images)) {
+          const syncedImages = mapApiImagesToForm(json.images as Array<Record<string, unknown>>);
+          setProductImages(syncedImages);
+          setInitialImages(syncedImages);
+        } else if (normalizedImages.length > 0) {
           const imageRes = await apiFetch(`/api/admin/products/${productId}/images`, {
             method: "PUT",
             body: JSON.stringify({ images: normalizedImages }),
@@ -1622,6 +1746,9 @@ export default function AdminProductsPage() {
 
   return (
     <>
+      <Suspense fallback={null}>
+        <ProductsUrlSync onSync={applyUrlParams} />
+      </Suspense>
       <PageHeader
         title={t("admin.products")}
         description={t("admin.manage_products") || "Manage your product catalog"}
@@ -2458,10 +2585,12 @@ export default function AdminProductsPage() {
                         <Input type="number" step="0.01" placeholder="Cost" value={variantBulkCost} onChange={(e) => setVariantBulkCost(e.target.value)} />
                         <Button type="button" variant="outline" size="sm" onClick={() => applyVariantBulkValue("cost", variantBulkCost)}>Apply</Button>
                       </div>
-                      <div className="flex gap-1">
-                        <Input type="number" min="0" placeholder="Stock" value={variantBulkStock} onChange={(e) => setVariantBulkStock(e.target.value)} />
-                        <Button type="button" variant="outline" size="sm" disabled={!variantBulkStock} onClick={() => applyVariantBulkValue("stock", variantBulkStock)}>Apply</Button>
-                      </div>
+                      {!editTarget && (
+                        <div className="flex gap-1">
+                          <Input type="number" min="0" placeholder="Stock" value={variantBulkStock} onChange={(e) => setVariantBulkStock(e.target.value)} />
+                          <Button type="button" variant="outline" size="sm" disabled={!variantBulkStock} onClick={() => applyVariantBulkValue("stock", variantBulkStock)}>Apply</Button>
+                        </div>
+                      )}
                       <div className="flex gap-1">
                         <Input type="number" step="0.01" placeholder="Weight" value={variantBulkWeight} onChange={(e) => setVariantBulkWeight(e.target.value)} />
                         <Button type="button" variant="outline" size="sm" onClick={() => {
@@ -2563,6 +2692,34 @@ export default function AdminProductsPage() {
                 </div>
               )}
             </div>
+
+            {!editTarget && form.type === "physical" && locationTargets.length > 0 && (
+              <div className="col-span-2 grid grid-cols-1 gap-3 rounded-lg border p-3 bg-gray-50/40 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label className="text-xs">{t("products.initial_location_label")}</Label>
+                  <Select value={createLocationKey} onValueChange={setCreateLocationKey}>
+                    <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {locationTargets.map((loc) => (
+                        <SelectItem key={loc.key} value={loc.key}>{loc.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {!hasVariants && (
+                  <div className="space-y-1">
+                    <Label className="text-xs">{t("products.initial_stock_label")}</Label>
+                    <Input
+                      type="number"
+                      min="0"
+                      className="h-9 text-xs"
+                      value={createSingleStock}
+                      onChange={(e) => setCreateSingleStock(e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {editTarget && form.type === "physical" && (
               <div className="col-span-2 space-y-3 rounded-lg border p-3 bg-gray-50/40">

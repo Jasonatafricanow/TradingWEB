@@ -45,6 +45,7 @@ export const API_MESSAGES = {
   inventoryVariantRequired: "Variant SKU selection is required for multi-variant product",
   inventoryProductVariantMismatch: "Variant does not belong to product",
   inventoryStockInsufficient: "Insufficient stock at target location",
+  inventoryInvalidThreshold: "inventory_id and a non-negative integer low_stock_threshold are required",
   supplierSkuNotFound: "Supplier SKU quote not found",
   supplierSkuInvalidPack: "Pack size and MOQ must be positive integers",
   supplierSkuInvalidPrice: "Unit price must be a non-negative number",
