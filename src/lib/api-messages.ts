@@ -75,6 +75,8 @@ export const API_MESSAGES = {
   supplierInvoiceItemsRequired: "At least one invoice line item is required",
   supplierInvoiceResolveNoteRequired: "Resolution note is required when closing a variance",
   supplierInvoiceResolveSupervisorOnly: "Supervisor or admin permission is required to resolve invoice variances",
+  shippingTemplateNotFound: "Template not found",
+  shippingTemplateInvalid: "name, valid type, and base_rate are required",
 } as const;
 
 export const IMPORT_MESSAGES = {

@@ -85,14 +85,9 @@ export default function AdminMediaPage() {
     try {
       const formData = new FormData();
       formData.append("file", file);
-      const { getStoredToken } = await import("@/contexts/auth-context");
-      const token = getStoredToken() || "";
-      const headers: Record<string, string> = {};
-      if (token) headers.Authorization = "Bearer " + token;
-      const res = await fetch("/api/admin/media/upload", {
+      const { apiFetch } = await import("@/lib/client-api");
+      const res = await apiFetch("/api/admin/media/upload", {
         method: "POST",
-        credentials: "include",
-        headers,
         body: formData,
       });
       if (res.ok) {

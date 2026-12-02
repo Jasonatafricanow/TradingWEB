@@ -13,6 +13,8 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { toast } from "sonner"
+import { apiFetch } from "@/lib/client-api"
+import { getErrorMessage } from "@/lib/error-message"
 import { PageHeader } from "../_components";
 import { ArrowsClockwise, CaretLeft, CaretRight, ClipboardText, MagnifyingGlass } from "@phosphor-icons/react";
 
@@ -74,13 +76,16 @@ export default function AdminAuditLogsPage() {
       params.set("page", String(currentPage))
       params.set("limit", String(limit))
 
-      const res = await fetch(`/api/admin/audit-logs?${params}`)
-      const json = await res.json()
+      const res = await apiFetch(`/api/admin/audit-logs?${params}`)
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) {
+        throw new Error(getErrorMessage(json.error, "加载日志失败"))
+      }
       setLogs(json.data || [])
       setTotal(json.total || 0)
       setPage(json.page || currentPage)
-    } catch {
-      toast.error("加载日志失败")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载日志失败")
     } finally {
       setLoading(false)
     }

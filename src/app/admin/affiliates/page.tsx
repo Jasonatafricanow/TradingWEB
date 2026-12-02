@@ -15,6 +15,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from "@/components/ui/table"
 import { toast } from "sonner";
+import { apiFetch } from "@/lib/client-api";
+import { getErrorMessage } from "@/lib/error-message";
 import { PageHeader } from "../_components";
 import { ArrowsClockwise, CheckCircle, Plus, ShareNetwork, SignOut, Warning, XCircle } from "@phosphor-icons/react";
 import { AffiliateCommissionDialog } from "./commission-dialog";
@@ -46,12 +48,18 @@ export default function AdminAffiliatesPage() {
   const load = async () => {
     try {
       const [aRes, pRes] = await Promise.all([
-        fetch("/api/admin/affiliates"),
-        fetch("/api/admin/affiliates/payouts"),
+        apiFetch("/api/admin/affiliates"),
+        apiFetch("/api/admin/affiliates/payouts"),
       ]);
-      setAffiliates((await aRes.json()).data || []);
-      setPayouts((await pRes.json()).data || []);
-    } catch { toast.error("Failed to load"); }
+      const [aJson, pJson] = await Promise.all([
+        aRes.json().catch(() => ({})),
+        pRes.json().catch(() => ({})),
+      ]);
+      if (!aRes.ok) throw new Error(getErrorMessage(aJson.error, "Failed to load affiliates"));
+      if (!pRes.ok) throw new Error(getErrorMessage(pJson.error, "Failed to load payouts"));
+      setAffiliates(aJson.data || []);
+      setPayouts(pJson.data || []);
+    } catch (err) { toast.error(err instanceof Error ? err.message : "Failed to load"); }
     finally { setLoading(false); }
   };
 
@@ -68,13 +76,13 @@ export default function AdminAffiliatesPage() {
     if (!newEmail || !newNickname) return toast.error("请填写邮箱和昵称")
     setCreating(true)
     try {
-      const res = await fetch("/api/admin/affiliates", {
+      const res = await apiFetch("/api/admin/affiliates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: newEmail, nickname: newNickname, rate: parseFloat(newRate) || 5 }),
       })
-      const json = await res.json()
-      if (!res.ok) throw new Error(json.error || "添加失败")
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, "添加失败"))
       toast.success("推广者已添加")
       setCreateOpen(false); setNewEmail(""); setNewNickname(""); setNewRate("5"); load()
     } catch (err) { toast.error(err instanceof Error ? err.message : "添加失败") }
@@ -83,23 +91,25 @@ export default function AdminAffiliatesPage() {
 
   const handleReview = async (id: string, status: string) => {
     try {
-      const res = await fetch(`/api/admin/affiliates/${id}`, {
+      const res = await apiFetch(`/api/admin/affiliates/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
+      const json = await res.json().catch(() => ({}));
       if (res.ok) { toast.success(status === "active" ? "Approved" : "Suspended"); load(); }
-      else { toast.error("Operation failed"); }
+      else { toast.error(getErrorMessage(json.error, "Operation failed")); }
     } catch { toast.error("Network error"); }
   };
 
   const handlePayout = async (id: string, action: "approve" | "reject") => {
     try {
-      const res = await fetch(`/api/admin/affiliates/payouts/${id}/${action}`, {
+      const res = await apiFetch(`/api/admin/affiliates/payouts/${id}/${action}`, {
         method: "POST",
       });
+      const json = await res.json().catch(() => ({}));
       if (res.ok) { toast.success(action === "approve" ? "Payout approved" : "Payout rejected"); load(); }
-      else { toast.error("Operation failed"); }
+      else { toast.error(getErrorMessage(json.error, "Operation failed")); }
     } catch { toast.error("Network error"); }
   };
 

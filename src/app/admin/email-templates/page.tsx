@@ -10,6 +10,8 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "sonner"
+import { apiFetch } from "@/lib/client-api"
+import { getErrorMessage } from "@/lib/error-message"
 import { PageHeader } from "../_components";
 import { ArrowsClockwise, Envelope, FloppyDisk } from "@phosphor-icons/react";
 
@@ -30,11 +32,14 @@ export default function AdminEmailTemplatesPage() {
 
   const loadTemplates = async () => {
     try {
-      const res = await fetch("/api/admin/email-templates")
-      const json = await res.json()
+      const res = await apiFetch("/api/admin/email-templates")
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) {
+        throw new Error(getErrorMessage(json.error, "加载模板失败"))
+      }
       setTemplates(json.data || [])
-    } catch {
-      toast.error("加载模板失败")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载模板失败")
     } finally {
       setLoading(false)
     }
@@ -45,7 +50,7 @@ export default function AdminEmailTemplatesPage() {
   const handleSave = async (tmpl: EmailTemplate) => {
     setSaving(true)
     try {
-      const res = await fetch("/api/admin/email-templates", {
+      const res = await apiFetch("/api/admin/email-templates", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -55,10 +60,11 @@ export default function AdminEmailTemplatesPage() {
           is_active: tmpl.is_active,
         }),
       })
-      if (!res.ok) throw new Error()
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, "保存失败"))
       toast.success("已保存")
-    } catch {
-      toast.error("保存失败")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存失败")
     } finally {
       setSaving(false)
     }

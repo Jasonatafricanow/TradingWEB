@@ -2,6 +2,7 @@
 import { eq, lt } from 'drizzle-orm';
 import { orders } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
+import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 
 export function generateAffiliateCode(name: string): string {
   const clean = name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
@@ -28,7 +29,7 @@ export async function adminCreateAffiliate(input: {
     );
   } catch (error) {
     const err = error as { message?: string };
-    if (err?.message?.includes('duplicate')) throw new Error('推广码或邮箱已存在');
+    if (err?.message?.includes('duplicate')) throw new ConflictError('推广码或邮箱已存在');
     throw error;
   }
   const [rows] = await db.$client.execute('SELECT * FROM affiliates WHERE id = ?', [id]);
@@ -85,7 +86,7 @@ export async function getAffiliateDashboard(affiliateId: string): Promise<Record
 }
 
 export async function requestPayout(affiliateId: string, amount: number): Promise<Record<string, any> | void> {
-  if (!Number.isFinite(amount) || amount <= 0) throw new Error('提现金额无效');
+  if (!Number.isFinite(amount) || amount <= 0) throw new ValidationError('提现金额无效');
   const payoutAmount = Math.round(amount * 100) / 100;
   const connection = await db.$client.getConnection();
   const id = randomUUID();
@@ -98,11 +99,11 @@ export async function requestPayout(affiliateId: string, amount: number): Promis
       [affiliateId]
     );
     const affiliate = (affRows as Record<string, any>[])[0];
-    if (!affiliate) throw new Error('推广者不存在');
-    if (affiliate.status !== 'active') throw new Error('推广账号未激活');
+    if (!affiliate) throw new NotFoundError('推广者不存在');
+    if (affiliate.status !== 'active') throw new ValidationError('推广账号未激活');
 
     const balance = parseFloat(String(affiliate.balance || '0'));
-    if (balance < payoutAmount) throw new Error('余额不足');
+    if (balance < payoutAmount) throw new ValidationError('余额不足');
 
     await connection.execute(
       'UPDATE affiliates SET balance = ? WHERE id = ?',
@@ -160,7 +161,7 @@ export async function approvePayout(id: string) {
     ['paid', new Date().toISOString(), id, 'pending', 'PAYOUT\\_%', '\\']
   );
   if ((result as { affectedRows?: number }).affectedRows !== 1) {
-    throw new Error('提现申请不存在或已处理');
+    throw new ConflictError('提现申请不存在或已处理');
   }
   const [rows] = await db.$client.execute('SELECT * FROM referrals WHERE id = ?', [id]);
   return (rows as Record<string, any>[])[0];
@@ -175,7 +176,7 @@ export async function rejectPayout(id: string) {
       [id, 'pending', 'PAYOUT\\_%', '\\']
     );
     const ref = (refRows as { affiliate_id: string; commission: string }[])[0];
-    if (!ref) throw new Error('提现申请不存在或已处理');
+    if (!ref) throw new ConflictError('提现申请不存在或已处理');
 
     const [affRows] = await connection.execute('SELECT balance FROM affiliates WHERE id = ? FOR UPDATE', [ref.affiliate_id]);
     const affiliate = (affRows as { balance: string }[])[0];
