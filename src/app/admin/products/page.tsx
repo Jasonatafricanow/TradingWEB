@@ -80,7 +80,9 @@ interface Product {
   margin_min?: number | null;
   margin_max?: number | null;
   matched_variants?: MatchedVariantPreview[];
-  category_id: string; type: string; status: string; duration: string | null;
+  category_id: string; type: string; status: string;
+  publish_status?: string | null; scheduled_publish_at?: string | null;
+  duration: string | null;
   delivery_method: string | null; meta_title?: string; meta_description?: string; meta_title_pt?: string; meta_description_pt?: string;
   barcode?: string | null; vendor?: string | null; collection?: string | null; tags?: string | null;
   image_key?: string; categories: Category | null;
@@ -113,6 +115,39 @@ const EMPTY_PRODUCT_IMAGE: ProductImageItem = {
 };
 
 const KEEP_CATEGORY_VALUE = "__keep__";
+
+const PUBLISH_STATUS_LABEL_KEYS: Record<string, string> = {
+  draft: "products.lifecycle_draft",
+  in_review: "products.lifecycle_in_review",
+  scheduled: "products.lifecycle_scheduled",
+  published: "products.lifecycle_published",
+  archived: "products.lifecycle_archived",
+};
+
+function renderProductStatusCell(
+  row: Product,
+  statusColors: Record<string, string>,
+  t: (key: string) => string,
+) {
+  const psLabelKey =
+    row.publish_status && row.publish_status !== "published"
+      ? PUBLISH_STATUS_LABEL_KEYS[row.publish_status]
+      : undefined;
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      <Badge className={`text-xs font-medium ${statusColors[row.status] || "bg-gray-100"}`}>{row.status}</Badge>
+      {psLabelKey && (
+        <Badge
+          variant="outline"
+          className="text-[11px] font-normal text-muted-foreground"
+          title={row.scheduled_publish_at ? new Date(row.scheduled_publish_at).toLocaleString() : undefined}
+        >
+          {t(psLabelKey)}
+        </Badge>
+      )}
+    </div>
+  );
+}
 
 type BulkTagMode = "add" | "remove" | "replace";
 type ProductViewKey =
@@ -367,9 +402,7 @@ function buildProductColumns(
       },
       {
         header: "Status",
-        accessor: (r) => (
-          <Badge className={`text-xs font-medium ${statusColors[r.status] || "bg-gray-100"}`}>{r.status}</Badge>
-        ),
+        accessor: (r) => renderProductStatusCell(r, statusColors, t),
       },
     ];
   }
@@ -486,9 +519,7 @@ function buildProductColumns(
     ),
   },
   {
-    header: "Status", accessor: (r) => (
-      <Badge className={`text-xs font-medium ${statusColors[r.status] || "bg-gray-100"}`}>{r.status}</Badge>
-    ),
+    header: "Status", accessor: (r) => renderProductStatusCell(r, statusColors, t),
   },
   ];
 }
@@ -592,6 +623,7 @@ export default function AdminProductsPage() {
   // Edit state
   const [editOpen, setEditOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<Product | null>(null);
+  const [archiveRedirectTo, setArchiveRedirectTo] = useState("");
   const [form, setForm] = useState<ProductFormData>(DEFAULT_FORM);
   const [initialForm, setInitialForm] = useState<ProductFormData | null>(null);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
@@ -1423,6 +1455,37 @@ export default function AdminProductsPage() {
     openEditRef.current?.({ id: pendingEditId } as Product);
   }, [pendingEditId]);
 
+  const closeEditDialog = () => {
+    setEditOpen(false);
+    setSaving(false);
+    setConflictState(null);
+    setArchiveRedirectTo("");
+    setPendingEditId(null);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("edit")) {
+        url.searchParams.delete("edit");
+        window.history.replaceState(null, "", url.toString());
+      }
+    }
+  };
+
+  const applyArchiveRedirectIfNeeded = async (targetId: string) => {
+    const redirectTarget = archiveRedirectTo.trim();
+    if (form.publish_status !== "archived" || !redirectTarget || !targetId) return;
+    const res = await apiFetch(`/api/admin/products/${targetId}/lifecycle`, {
+      method: "POST",
+      body: JSON.stringify({
+        target_status: "archived",
+        archive_redirect_to: redirectTarget,
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.error) {
+      throw new Error(extractApiErrorMessage(json, "Failed to apply archive redirect"));
+    }
+  };
+
   const applyServerConflictValues = (details: ProductConflictDetails) => {
     if (details.latestProduct) {
       const latestForm = productToFormData(details.latestProduct);
@@ -1564,9 +1627,11 @@ export default function AdminProductsPage() {
           forceOverwrite: options?.forceOverwrite,
         });
 
-        if (!plan.hasProductOrVariantSave && !plan.imagesSaveNeeded) {
+        const hasArchiveRedirect =
+          form.publish_status === "archived" && archiveRedirectTo.trim() !== "";
+        if (!plan.hasProductOrVariantSave && !plan.imagesSaveNeeded && !hasArchiveRedirect) {
           toast.info(t("products.no_changes"));
-          setEditOpen(false);
+          closeEditDialog();
           return;
         }
 
@@ -1629,6 +1694,7 @@ export default function AdminProductsPage() {
           setProductImages(syncedImages);
           setInitialImages(syncedImages);
         }
+        await applyArchiveRedirectIfNeeded(editTarget.id);
       } else {
         const normalizedImages = productImages
           .filter((image) => image.src.trim())
@@ -1730,10 +1796,11 @@ export default function AdminProductsPage() {
         } else {
           setInitialImages([]);
         }
+        await applyArchiveRedirectIfNeeded(productId);
       }
 
       toast.success(editTarget ? "Product updated" : "Product created");
-      setEditOpen(false);
+      closeEditDialog();
       fetchProducts();
     } catch (err) {
       console.error("[saveProduct] 保存失败:", err);
@@ -2264,7 +2331,7 @@ export default function AdminProductsPage() {
       </Dialog>
 
       {/* Create/Edit Dialog */}
-      <Dialog open={editOpen} onOpenChange={(o) => { if (!saving) { setEditOpen(o); if (!o) { setSaving(false); setConflictState(null); } } }}>
+      <Dialog open={editOpen} onOpenChange={(o) => { if (!saving) { if (o) { setEditOpen(true); } else { closeEditDialog(); } } }}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editTarget ? "Edit Product" : "New Product"}</DialogTitle>
@@ -2441,6 +2508,16 @@ export default function AdminProductsPage() {
                   type="datetime-local"
                   value={form.scheduled_publish_at}
                   onChange={(e) => setForm({ ...form, scheduled_publish_at: e.target.value })}
+                />
+              </div>
+            )}
+            {form.publish_status === "archived" && (
+              <div className="col-span-2 space-y-2">
+                <Label>{t("products.archive_redirect_label")}</Label>
+                <Input
+                  value={archiveRedirectTo}
+                  onChange={(e) => setArchiveRedirectTo(e.target.value)}
+                  placeholder={t("products.archive_redirect_placeholder")}
                 />
               </div>
             )}
@@ -3055,7 +3132,7 @@ export default function AdminProductsPage() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={closeEditDialog} disabled={saving}>Cancel</Button>
             <Button onClick={() => saveProduct()} disabled={saving}>
               {saving ? "Saving..." : (editTarget ? "Update" : "Create")}
             </Button>

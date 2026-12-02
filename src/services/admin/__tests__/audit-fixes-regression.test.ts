@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -146,5 +146,78 @@ describe("Audit fixes regression coverage", () => {
     expect(firstQuery).toContain("p.status = ?");
     expect(firstQuery).toContain("publish_status");
     expect(firstQuery).toContain("'published'");
+
+    const recSrc = readFileSync(
+      resolve(process.cwd(), "src/services/recommendation-service.ts"),
+      "utf8",
+    );
+    expect(recSrc).toContain("products.publish_status, 'published'");
+  });
+
+  it("ensures every /api/admin call in admin UI uses Bearer auth and admin routes use structured error responses", () => {
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(full));
+        else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full);
+      }
+      return out;
+    };
+
+    for (const file of walk(resolve(process.cwd(), "src/app/admin"))) {
+      const src = readFileSync(file, "utf8");
+      const rawAdminFetches = src.match(/\bfetch\s*\(\s*[`'"]\/api\/admin/g) || [];
+      if (rawAdminFetches.length > 0) {
+        // Only direct FormData uploads with explicit Authorization Bearer header may bypass apiFetch.
+        expect(src).toContain("Authorization");
+      }
+    }
+
+    const exportPage = readFileSync(
+      resolve(process.cwd(), "src/app/admin/products/export/page.tsx"),
+      "utf8",
+    );
+    expect(exportPage).toContain("downloadAuthenticatedFile");
+
+    for (const file of walk(resolve(process.cwd(), "src/app/api/admin"))) {
+      if (!file.endsWith("route.ts")) continue;
+      const src = readFileSync(file, "utf8");
+      expect(src).not.toMatch(/catch\s*\([^)]*\)\s*\{[\s\S]{0,120}status:\s*500/);
+    }
+  });
+
+  it("keeps task deep links, staff controls, refund dialog, and archive redirect wired", () => {
+    const taskSrc = readFileSync(
+      resolve(process.cwd(), "src/services/admin/task-service.ts"),
+      "utf8",
+    );
+    expect(taskSrc).toContain("/admin/products?edit=${encodeURIComponent(id)}");
+
+    const staffPage = readFileSync(
+      resolve(process.cwd(), "src/app/admin/staff/page.tsx"),
+      "utf8",
+    );
+    expect(staffPage).toContain('method: "DELETE"');
+    expect(staffPage).toContain("value={editEmail} disabled");
+
+    const refundsPage = readFileSync(
+      resolve(process.cwd(), "src/app/admin/refunds/page.tsx"),
+      "utf8",
+    );
+    expect(refundsPage).toContain("open={createOpen}");
+
+    const posHealth = readFileSync(
+      resolve(process.cwd(), "src/app/admin/pos/health/page.tsx"),
+      "utf8",
+    );
+    expect(posHealth).toContain('localStorage.setItem("pos_store_id"');
+
+    const productsPage = readFileSync(
+      resolve(process.cwd(), "src/app/admin/products/page.tsx"),
+      "utf8",
+    );
+    expect(productsPage).toContain("archiveRedirectTo");
+    expect(productsPage).toContain("products.lifecycle_");
   });
 });

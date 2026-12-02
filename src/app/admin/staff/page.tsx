@@ -20,7 +20,10 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import { toast } from "sonner"
-import { ArrowsClockwise, Info, PencilSimple, Shield, ShieldSlash, UserPlus, Users } from "@phosphor-icons/react";
+import { useI18n } from "@/contexts/i18n-context"
+import { translate } from "@/i18n"
+import { getErrorMessage } from "@/lib/error-message"
+import { ArrowsClockwise, Info, PencilSimple, Shield, ShieldSlash, Trash, UserPlus, Users } from "@phosphor-icons/react";
 import { buildStaffPosUpdate } from "./staff-pos-form"
 
 interface Staff {
@@ -80,6 +83,7 @@ const rolePermissions: Record<string, { scope: string; desc: string }[]> = {
 }
 
 export default function AdminStaffPage() {
+  const { t, locale } = useI18n()
   const [staff, setStaff] = useState<Staff[]>([])
   const [stores, setStores] = useState<Store[]>([])
   const [loading, setLoading] = useState(true)
@@ -184,7 +188,7 @@ export default function AdminStaffPage() {
       if (securityChanged && !window.confirm("修改 POS 安全配置会立即注销该员工现有的收银会话。是否继续？")) return
       const res = await apiFetch(`/api/admin/staff/${editingStaff.id}`, {
         method: "PUT",
-        body: JSON.stringify({ name: editName, email: editEmail, role: editRole, phone: editPhone, ...posUpdate }),
+        body: JSON.stringify({ name: editName, role: editRole, phone: editPhone, ...posUpdate }),
       })
       if (!res.ok) {
         const err = await res.json()
@@ -242,6 +246,19 @@ export default function AdminStaffPage() {
       loadStaff()
     } catch {
       toast.error("更新失败")
+    }
+  }
+
+  const handleDelete = async (target: Staff) => {
+    if (!window.confirm(translate(locale, "staff.delete_confirm", { name: target.name || target.email }))) return
+    try {
+      const res = await apiFetch(`/api/admin/staff/${target.id}`, { method: "DELETE" })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, t("staff.delete_failed")))
+      toast.success(t("staff.deleted"))
+      loadStaff()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("staff.delete_failed"))
     }
   }
 
@@ -487,6 +504,13 @@ export default function AdminStaffPage() {
                               <Shield className="h-4 w-4 text-green-500" />
                             )}
                           </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleDelete(s)}
+                          >
+                            <Trash className="h-4 w-4 text-red-500" />
+                          </Button>
                         </div>
                       </TableCell>
                     </TableRow>
@@ -510,7 +534,8 @@ export default function AdminStaffPage() {
               </div>
               <div>
                 <Label>邮箱</Label>
-                <Input value={editEmail} onChange={(e) => setEditEmail(e.target.value)} type="email" />
+                <Input value={editEmail} disabled className="bg-muted" type="email" />
+                <p className="mt-1 text-xs text-muted-foreground">{t("staff.email_locked_hint")}</p>
               </div>
               <div>
                 <div className="flex items-center gap-2">

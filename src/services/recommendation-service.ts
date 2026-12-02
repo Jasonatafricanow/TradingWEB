@@ -16,7 +16,7 @@ export async function getRecommendations(productId: string, limit = 6) {
   const added = new Set<string>();
 
   const [sourceProduct] = await db.select({ id: products.id }).from(products)
-    .where(and(eq(products.id, productId), eq(products.status, 'active')))
+    .where(and(eq(products.id, productId), eq(products.status, 'active'), eq(products.publish_status, 'published')))
     .limit(1);
   if (!sourceProduct) return results;
 
@@ -29,7 +29,7 @@ export async function getRecommendations(productId: string, limit = 6) {
   const manualProductIds = manualRecs.map(r => r.recommended_product_id).filter(Boolean);
   if (manualProductIds.length > 0) {
     const manualProducts = await db.select().from(products)
-      .where(and(inArray(products.id, manualProductIds), eq(products.status, 'active')));
+      .where(and(inArray(products.id, manualProductIds), eq(products.status, 'active'), eq(products.publish_status, 'published')));
     for (const p of manualProducts) {
       if (!added.has(p.id)) {
         results.push(p);
@@ -62,7 +62,7 @@ export async function getRecommendations(productId: string, limit = 6) {
     for (const [pid] of sorted) {
       if (results.length >= safeLimit) break;
       const [prod] = await db.select().from(products)
-        .where(and(eq(products.id, pid), eq(products.status, 'active'))).limit(1);
+        .where(and(eq(products.id, pid), eq(products.status, 'active'), eq(products.publish_status, 'published'))).limit(1);
       if (prod && !added.has(prod.id)) {
         results.push(prod);
         added.add(prod.id);
@@ -90,7 +90,7 @@ export async function getRecommendations(productId: string, limit = 6) {
   for (const [pid] of hotSorted) {
     if (results.length >= safeLimit) break;
     const [prod] = await db.select().from(products)
-      .where(and(eq(products.id, pid), eq(products.status, 'active'))).limit(1);
+      .where(and(eq(products.id, pid), eq(products.status, 'active'), eq(products.publish_status, 'published'))).limit(1);
     if (prod && !added.has(prod.id)) {
       results.push(prod);
       added.add(prod.id);
