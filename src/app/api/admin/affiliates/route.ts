@@ -1,17 +1,16 @@
 // GET /api/admin/affiliates — 推广者列表
 // POST /api/admin/affiliates — 手动创建推广者
 import { NextRequest, NextResponse } from "next/server"
-import { requireUser, requireStaffRole } from "@/services/auth/auth-middleware"
+import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
 import { listAffiliates, adminCreateAffiliate } from "@/services/affiliate/affiliate-service"
 
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
-    await requireUser(request)
     const result = await listAffiliates()
     return NextResponse.json(result)
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return errorResponse(err)
   }
 }
 
@@ -33,6 +32,6 @@ export async function POST(request: NextRequest) {
     })
     return NextResponse.json({ data })
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return errorResponse(err)
   }
 }

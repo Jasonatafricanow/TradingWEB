@@ -16,6 +16,8 @@ import {
   AreaChart, Area, Legend, PieChart, Pie, Cell,
 } from "@/components/charts"
 import { toast } from "sonner"
+import { apiFetch } from "@/lib/client-api"
+import { getErrorMessage } from "@/lib/error-message"
 import { PageHeader } from "../_components";
 import { ArrowSquareOut, ArrowsClockwise, Eye, Globe, Users, WhatsappLogo } from "@phosphor-icons/react";
 
@@ -45,11 +47,14 @@ export default function AdminTrafficPage() {
   const loadData = async () => {
     setLoading(true)
     try {
-      const res = await fetch(`/api/admin/traffic?days=${days}`)
-      const json = await res.json()
+      const res = await apiFetch(`/api/admin/traffic?days=${days}`)
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) {
+        throw new Error(getErrorMessage(json.error, "加载流量数据失败"))
+      }
       setData(json.data || null)
-    } catch {
-      toast.error("加载流量数据失败")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载流量数据失败")
     } finally {
       setLoading(false)
     }

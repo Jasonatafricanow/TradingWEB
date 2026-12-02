@@ -57,30 +57,11 @@ export default function AdminProductsExportPage() {
       const queryString = params.toString();
       const url = "/api/admin/products/export" + (queryString ? "?" + queryString : "");
 
-      const { getStoredToken } = await import("@/contexts/auth-context");
-      const token = getStoredToken() || "";
-      const headers: Record<string, string> = {};
-      if (token) headers.Authorization = "Bearer " + token;
-      const res = await fetch(url, {
-        credentials: "include",
-        headers,
-      });
-
-      if (!res.ok) {
-        alert("Export failed");
-        return;
-      }
-
-      const blob = await res.blob();
-      const downloadUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = downloadUrl;
+      const { downloadAuthenticatedFile } = await import("@/lib/client-api");
       const timestamp = new Date().toISOString().slice(0, 10);
-      a.download = "products-export-" + timestamp + ".csv";
-      a.click();
-      URL.revokeObjectURL(downloadUrl);
-    } catch {
-      alert("Export failed due to network error");
+      await downloadAuthenticatedFile(url, "products-export-" + timestamp + ".csv");
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Export failed due to network error");
     } finally {
       setExporting(false);
     }

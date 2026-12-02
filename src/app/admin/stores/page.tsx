@@ -17,6 +17,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import { toast } from "sonner"
+import { apiFetch } from "@/lib/client-api"
+import { getErrorMessage } from "@/lib/error-message"
 import { PageHeader } from "../_components";
 import { ArrowsClockwise, PencilSimple, Plus, Storefront } from "@phosphor-icons/react";
 
@@ -52,10 +54,11 @@ export default function AdminStoresPage() {
 
   const load = async () => {
     try {
-      const res = await fetch("/api/admin/stores")
-      const json = await res.json()
+      const res = await apiFetch("/api/admin/stores")
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) throw new Error(getErrorMessage(json.error, "加载失败"))
       setStores(json.data || [])
-    } catch { toast.error("加载失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "加载失败") }
     finally { setLoading(false) }
   }
 
@@ -93,35 +96,40 @@ export default function AdminStoresPage() {
         country: country || undefined,
         open_time: openTime || undefined, close_time: closeTime || undefined,
       }
-      const res = await fetch("/api/admin/stores", {
+      const res = await apiFetch("/api/admin/stores", {
         method: isEdit ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       })
-      if (!res.ok) throw new Error()
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, isEdit ? "更新失败" : "添加失败"))
       toast.success(isEdit ? "店铺已更新" : "店铺已添加")
       setAddOpen(false); setEditOpen(false); resetForm(); load()
-    } catch { toast.error(isEdit ? "更新失败" : "添加失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : (isEdit ? "更新失败" : "添加失败")) }
   }
 
   const handleToggleStatus = async (store: Store) => {
     try {
       const newStatus = store.status === "active" ? "closed" : "active"
-      await fetch(`/api/admin/stores/${store.id}`, {
+      const res = await apiFetch(`/api/admin/stores/${store.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: newStatus }),
       })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, "操作失败"))
       load()
-    } catch { toast.error("操作失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "操作失败") }
   }
 
   const handleDelete = async (id: string) => {
     if (!confirm("确定要删除该店铺？")) return
     try {
-      await fetch(`/api/admin/stores/${id}`, { method: "DELETE" })
+      const res = await apiFetch(`/api/admin/stores/${id}`, { method: "DELETE" })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, "删除失败"))
       toast.success("店铺已删除"); load()
-    } catch { toast.error("删除失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "删除失败") }
   }
 
   const typeBadge = (type: string) => {

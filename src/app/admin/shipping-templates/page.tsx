@@ -14,6 +14,8 @@ import {
 } from "@/components/ui/table"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
 import { toast } from "sonner"
+import { apiFetch } from "@/lib/client-api"
+import { getErrorMessage } from "@/lib/error-message"
 import { PageHeader } from "../_components";
 import { ArrowsClockwise, PencilSimple, Plus, ToggleLeft, ToggleRight, Trash, Truck } from "@phosphor-icons/react";
 
@@ -81,10 +83,11 @@ export default function AdminShippingTemplatesPage() {
 
   const load = async () => {
     try {
-      const res = await fetch("/api/admin/shipping-templates")
-      const json = await res.json()
+      const res = await apiFetch("/api/admin/shipping-templates")
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) throw new Error(getErrorMessage(json.error, "加载失败"))
       setTemplates(json.data || [])
-    } catch { toast.error("加载失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "加载失败") }
     finally { setLoading(false) }
   }
 
@@ -121,45 +124,50 @@ export default function AdminShippingTemplatesPage() {
       const url = editingId
         ? `/api/admin/shipping-templates/${editingId}`
         : "/api/admin/shipping-templates"
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: editingId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       })
-      if (!res.ok) throw new Error("保存失败")
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, "保存失败"))
       toast.success(editingId ? "已更新" : "已创建")
       setDialogOpen(false)
       load()
-    } catch { toast.error("保存失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "保存失败") }
   }
 
   const remove = async (id: string, name: string) => {
     if (!confirm(`确定删除模板「${name}」？`)) return
     try {
-      const res = await fetch(`/api/admin/shipping-templates/${id}`, { method: "DELETE" })
-      if (!res.ok) throw new Error("删除失败")
+      const res = await apiFetch(`/api/admin/shipping-templates/${id}`, { method: "DELETE" })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, "删除失败"))
       toast.success("已删除")
       load()
-    } catch { toast.error("删除失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "删除失败") }
   }
 
   const toggleActive = async (tmpl: ShippingTemplate) => {
     try {
-      await fetch(`/api/admin/shipping-templates/${tmpl.id}`, {
+      const res = await apiFetch(`/api/admin/shipping-templates/${tmpl.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ is_active: !tmpl.is_active }),
       })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, "操作失败"))
       load()
-    } catch { toast.error("操作失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "操作失败") }
   }
 
   async function loadZones() {
     try {
-      const res = await fetch("/api/admin/delivery-zones")
-      const json = await res.json()
+      const res = await apiFetch("/api/admin/delivery-zones")
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) throw new Error(getErrorMessage(json.error, "加载配送区域失败"))
       setZones(json.data || [])
-    } catch { toast.error("加载配送区域失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "加载配送区域失败") }
     finally { setZonesLoading(false) }
   }
 
@@ -201,37 +209,41 @@ export default function AdminShippingTemplatesPage() {
       const url = zoneEditingId
         ? `/api/admin/delivery-zones/${zoneEditingId}`
         : "/api/admin/delivery-zones"
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: zoneEditingId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       })
-      if (!res.ok) throw new Error("保存失败")
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, "保存失败"))
       toast.success(zoneEditingId ? "已更新" : "已创建")
       setZoneDialogOpen(false)
       loadZones()
-    } catch { toast.error("保存失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "保存失败") }
   }
 
   const removeZone = async (id: string, name: string) => {
     if (!confirm(`确定删除配送区域「${name}」？`)) return
     try {
-      const res = await fetch(`/api/admin/delivery-zones/${id}`, { method: "DELETE" })
-      if (!res.ok) throw new Error("删除失败")
+      const res = await apiFetch(`/api/admin/delivery-zones/${id}`, { method: "DELETE" })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, "删除失败"))
       toast.success("已删除")
       loadZones()
-    } catch { toast.error("删除失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "删除失败") }
   }
 
   const toggleZoneActive = async (z: DeliveryZone) => {
     try {
-      await fetch(`/api/admin/delivery-zones/${z.id}`, {
+      const res = await apiFetch(`/api/admin/delivery-zones/${z.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ is_active: !z.is_active }),
       })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, "操作失败"))
       loadZones()
-    } catch { toast.error("操作失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "操作失败") }
   }
 
   return (
