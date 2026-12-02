@@ -250,6 +250,7 @@ export async function bulkSaveVariantsWithTx(
   }
 
   const explicitDefaultIndex = variants.findIndex((v) => v.is_default === true);
+  const savedIds: string[] = [];
 
   // 3. upsert 每条 variant（严格逐条校验：空串/NaN/负数一律拒绝）
   for (let i = 0; i < variants.length; i++) {
@@ -278,14 +279,17 @@ export async function bulkSaveVariantsWithTx(
       if (affectedRows === 0) {
         throw new ValidationError(`Variant ${v.id} does not belong to product ${productId} — update rejected (409)`);
       }
+      savedIds.push(v.id);
     } else {
       // 新 variant：INSERT
-      await tx.insert(productVariants).values({ id: randomUUID(), ...values } as VariantInsert);
+      const newId = randomUUID();
+      await tx.insert(productVariants).values({ id: newId, ...values } as VariantInsert);
+      savedIds.push(newId);
     }
   }
 
   // 如果没有传入任何 variant → 由调用方（PUT 路由）在路由层处理删除逻辑
   // 此处不做隐式清空，避免与"未传 variants key"语义混淆
 
-  return { count: variants.length };
+  return { count: variants.length, ids: savedIds };
 }

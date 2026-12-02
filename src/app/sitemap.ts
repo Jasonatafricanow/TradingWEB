@@ -1,7 +1,7 @@
 import { MetadataRoute } from "next"
 import { db } from "@/lib/db"
 import { products, categories } from "@/storage/database/shared/schema"
-import { eq } from "drizzle-orm"
+import { and, eq, isNull, or } from "drizzle-orm"
 import { IS_DEMO_MODE } from "@/config/constants"
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
@@ -28,7 +28,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     const activeProducts = await db
       .select({ id: products.id, updated_at: products.updated_at })
       .from(products)
-      .where(eq(products.status, "active"))
+      .where(and(eq(products.status, "active"), or(eq(products.publish_status, "published"), isNull(products.publish_status))))
       .limit(1000)
 
     for (const product of activeProducts) {

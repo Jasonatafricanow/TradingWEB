@@ -21,10 +21,13 @@ import {
 } from "@/services/admin/product-lifecycle-service";
 import { db } from "@/lib/db";
 import { randomUUID } from "node:crypto";
-import { categories, products } from "@/storage/database/shared/schema";
+import { categories, productImages, products } from "@/storage/database/shared/schema";
 import { eq } from "drizzle-orm";
 import { AppError, ValidationError } from "@/lib/errors";
 import { normalizeProductPayload } from "@/services/admin/product-payload";
+import { isAllowedImageUrl } from "@/lib/image-url";
+import { API_MESSAGES } from "@/lib/api-messages";
+import { mutateLocationInventoryWithTx } from "@/services/admin/location-inventory-service";
 
 const PRODUCT_STATUSES = new Set(["active", "inactive", "sold"]);
 const TAG_MODES = new Set(["add", "remove", "replace"]);
@@ -122,9 +125,31 @@ export async function POST(request: Request) {
 
     const sellerId = body.seller_id || user.staffId || user.id;
     const variants = hasVariants ? body.variants : null;
+    const rawImages = Array.isArray(body.images) ? (body.images as Array<Record<string, unknown>>) : [];
+    const validImages = rawImages
+      .map((img, index) => ({
+        src: typeof img.src === "string" ? img.src.trim() : "",
+        original_url: typeof img.original_url === "string" ? img.original_url.trim() : "",
+        alt: typeof img.alt === "string" ? img.alt.trim() : "",
+        variant_id: typeof img.variant_id === "string" ? img.variant_id.trim() : "",
+        position: Number.isFinite(Number(img.position)) ? Number(img.position) : index + 1,
+        mirror_status:
+          typeof img.mirror_status === "string" && ["pending", "mirrored", "failed", "skipped"].includes(img.mirror_status.trim())
+            ? img.mirror_status.trim()
+            : "skipped",
+      }))
+      .filter((img) => Boolean(img.src));
 
-    // 事务化：商品 + 变体原子写入，失败整单回滚
-    const data = await db.transaction(async (tx) => {
+    if (validImages.some((img) => !isAllowedImageUrl(img.src, true) || (img.original_url && !isAllowedImageUrl(img.original_url, true)))) {
+      return NextResponse.json({ error: API_MESSAGES.invalidImageUrl }, { status: 400 });
+    }
+
+    const rawStockAdjustments = Array.isArray(body.initial_stock_adjustments)
+      ? (body.initial_stock_adjustments as Array<Record<string, unknown>>)
+      : [];
+
+    // 事务化：商品 + 变体 + 初始库存 + 图库原子写入，失败整单回滚
+    const result = await db.transaction(async (tx) => {
       const productId = randomUUID();
 
       // 兜底价：有变体时取最低变体价，否则用原始 price
@@ -163,7 +188,7 @@ export async function POST(request: Request) {
         const readiness = evaluateProductPublishReadiness({
           product: { ...body, price: effectivePrice },
           variants: (variants ?? []) as Array<{ cost?: unknown; price?: unknown }>,
-          galleryCount: 0,
+          galleryCount: validImages.length,
         });
         if (!readiness.ready) {
           throw new AppError(
@@ -175,7 +200,7 @@ export async function POST(request: Request) {
         }
       }
 
-      // 构建商品 payload（去掉 variants）
+      // 构建商品 payload（去掉非列字段）
       const productPayload: Record<string, unknown> = {
         ...body,
         id: productId,
@@ -188,13 +213,67 @@ export async function POST(request: Request) {
         seller_id: sellerId,
       };
       delete productPayload.variants;
+      delete productPayload.images;
+      delete productPayload.initial_stock_adjustments;
 
       await tx.insert(products).values(normalizeProductPayload(productPayload) as typeof products.$inferInsert);
 
       // 写入变体（如果有）
+      let createdVariantIds: string[] = [];
       if (variants && variants.length > 0) {
         const { bulkSaveVariantsWithTx } = await import("@/services/products/variant-service");
-        await bulkSaveVariantsWithTx(productId, variants, tx);
+        const savedVariants = await bulkSaveVariantsWithTx(productId, variants, tx);
+        createdVariantIds = savedVariants.ids;
+      }
+
+      // 写入初始图库（如果有）
+      const createdImages: Array<typeof productImages.$inferInsert> = [];
+      for (const img of validImages) {
+        const row: typeof productImages.$inferInsert = {
+          id: randomUUID(),
+          product_id: productId,
+          variant_id: img.variant_id || null,
+          src: img.src,
+          original_url: img.original_url || img.src,
+          mirror_status: img.mirror_status,
+          alt: img.alt || null,
+          position: img.position,
+        };
+        await tx.insert(productImages).values(row);
+        createdImages.push(row);
+      }
+
+      // 写入初始分地点库存（如果创建时指定了仓库/门店和初始库存）
+      for (const adj of rawStockAdjustments) {
+        const targetStock = Number(adj.target_stock);
+        if (!Number.isInteger(targetStock) || targetStock < 0) {
+          throw new ValidationError("Initial stock must be a non-negative integer");
+        }
+        const varIdx = adj.variant_index !== undefined && adj.variant_index !== null
+          ? Number(adj.variant_index)
+          : null;
+        const resolvedVariantId =
+          typeof adj.variant_id === "string" && adj.variant_id.trim()
+            ? adj.variant_id.trim()
+            : varIdx !== null && Number.isInteger(varIdx) && varIdx >= 0
+              ? (createdVariantIds[varIdx] ?? null)
+              : null;
+
+        await mutateLocationInventoryWithTx(tx, {
+          productId,
+          variantId: resolvedVariantId,
+          warehouseId: typeof adj.warehouse_id === "string" && adj.warehouse_id.trim() ? adj.warehouse_id.trim() : null,
+          storeId: typeof adj.store_id === "string" && adj.store_id.trim() ? adj.store_id.trim() : null,
+          mode: "adjust",
+          quantity: targetStock,
+          note: typeof adj.note === "string" && adj.note.trim() ? adj.note.trim() : "Initial stock on product creation",
+          operatorId: user.staffId || user.id,
+          referenceType: "product_create",
+          referenceId: productId,
+          idempotencyKey: typeof adj.idempotency_key === "string" && adj.idempotency_key.trim() ? adj.idempotency_key.trim() : null,
+          requireExplicitLocation: true,
+          requireVariantIfMulti: true,
+        });
       }
 
       await logAction(
@@ -214,10 +293,10 @@ export async function POST(request: Request) {
       );
 
       const [created] = await tx.select().from(products).where(eq(products.id, productId)).limit(1);
-      return created;
+      return { data: created, images: createdImages };
     });
 
-    return NextResponse.json({ data });
+    return NextResponse.json(result);
   } catch (err) {
     console.error("[POST /api/admin/products] 创建商品失败:", err);
     return errorResponse(err);
