@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { useI18n } from "@/contexts/i18n-context";
 import { translate } from "@/i18n";
-import { apiFetch } from "@/lib/client-api";
+import { apiFetch, downloadAuthenticatedFile } from "@/lib/client-api";
 import { CatalogSkuPicker, EntityTimelineCard, PageHeader, type CatalogSkuOption } from "../../_components";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -646,11 +646,23 @@ export default function AdminSupplierDetailPage() {
         <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
           <CardTitle className="text-base">{t("recon.title")}</CardTitle>
           <div className="flex flex-wrap gap-2">
-            <a href={`/api/admin/supplier-invoices/export?supplier_id=${encodeURIComponent(supplier.id)}`}>
-              <Button type="button" variant="outline" size="sm">
-                <Download className="h-3.5 w-3.5 mr-1" /> {t("recon.export_csv")}
-              </Button>
-            </a>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                try {
+                  await downloadAuthenticatedFile(
+                    `/api/admin/supplier-invoices/export?supplier_id=${encodeURIComponent(supplier.id)}`,
+                    `supplier-reconciliation-${supplier.code || supplier.id}.csv`,
+                  );
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t("common.unexpected_error"));
+                }
+              }}
+            >
+              <Download className="h-3.5 w-3.5 mr-1" /> {t("recon.export_csv")}
+            </Button>
             <Button
               type="button"
               size="sm"

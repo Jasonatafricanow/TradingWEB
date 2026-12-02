@@ -90,10 +90,12 @@ export async function POST(
 
 export async function PATCH(
   request: Request,
+  { params }: { params: Promise<{ id: string }> },
 ) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request).catch(() => null);
+    const { id } = await params;
     const body = (await request.json()) as Record<string, unknown>;
     const quoteId = String(body.quote_id || body.id || "").trim();
     if (!quoteId) throw new ValidationError("quote_id is required");
@@ -105,6 +107,7 @@ export async function PATCH(
         ...(body.is_active !== undefined ? { is_active: Boolean(body.is_active) } : {}),
       },
       { id: user?.id ?? null, staffId: user?.staffId ?? null },
+      id,
     );
     return NextResponse.json({ data });
   } catch (err) {
@@ -114,18 +117,24 @@ export async function PATCH(
 
 export async function DELETE(
   request: Request,
+  { params }: { params: Promise<{ id: string }> },
 ) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request).catch(() => null);
+    const { id } = await params;
     const { searchParams } = new URL(request.url);
     const quoteId = searchParams.get("quote_id") || "";
     if (!quoteId) throw new ValidationError("quote_id is required");
 
-    const data = await deleteSupplierSkuQuote(quoteId, {
-      id: user?.id ?? null,
-      staffId: user?.staffId ?? null,
-    });
+    const data = await deleteSupplierSkuQuote(
+      quoteId,
+      {
+        id: user?.id ?? null,
+        staffId: user?.staffId ?? null,
+      },
+      id,
+    );
     return NextResponse.json({ data });
   } catch (err) {
     return errorResponse(err);

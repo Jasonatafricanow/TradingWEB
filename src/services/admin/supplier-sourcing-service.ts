@@ -352,7 +352,7 @@ export async function upsertSupplierSkuQuote(
         .from(supplierProducts)
         .where(eq(supplierProducts.id, existingId))
         .limit(1);
-      if (!before) {
+      if (!before || before.supplier_id !== supplier.id) {
         throw new NotFoundError(API_MESSAGES.supplierSkuNotFound);
       }
       await tx
@@ -406,6 +406,7 @@ export async function updateSupplierSkuStatusOrPreferred(
   quoteId: string,
   updates: { is_preferred?: boolean; is_active?: boolean },
   actor: SupplierSourcingActor = {},
+  expectedSupplierId?: string,
 ) {
   return db.transaction(async (tx) => {
     const [before] = await tx
@@ -413,7 +414,7 @@ export async function updateSupplierSkuStatusOrPreferred(
       .from(supplierProducts)
       .where(eq(supplierProducts.id, quoteId))
       .limit(1);
-    if (!before) {
+    if (!before || (expectedSupplierId && before.supplier_id !== expectedSupplierId)) {
       throw new NotFoundError(API_MESSAGES.supplierSkuNotFound);
     }
 
@@ -466,6 +467,7 @@ export async function updateSupplierSkuStatusOrPreferred(
 export async function deleteSupplierSkuQuote(
   quoteId: string,
   actor: SupplierSourcingActor = {},
+  expectedSupplierId?: string,
 ) {
   return db.transaction(async (tx) => {
     const [before] = await tx
@@ -473,7 +475,7 @@ export async function deleteSupplierSkuQuote(
       .from(supplierProducts)
       .where(eq(supplierProducts.id, quoteId))
       .limit(1);
-    if (!before) {
+    if (!before || (expectedSupplierId && before.supplier_id !== expectedSupplierId)) {
       throw new NotFoundError(API_MESSAGES.supplierSkuNotFound);
     }
     await tx.delete(supplierProducts).where(eq(supplierProducts.id, quoteId));

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useI18n } from "@/contexts/i18n-context";
-import { apiFetch } from "@/lib/client-api";
+import { apiFetch, downloadAuthenticatedFile } from "@/lib/client-api";
 import { EntityTimelineCard, PageHeader } from "../../_components";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -269,11 +269,23 @@ export default function AdminPurchaseOrderDetailPage() {
                 <ArrowLeft className="h-4 w-4 mr-1" /> {t("po.back_to_list")}
               </Button>
             </Link>
-            <a href={`/api/admin/purchase-orders/export?id=${encodeURIComponent(order.id)}`}>
-              <Button variant="outline" size="sm">
-                <Download className="h-4 w-4 mr-1" /> {t("po.export_csv")}
-              </Button>
-            </a>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={async () => {
+                try {
+                  await downloadAuthenticatedFile(
+                    `/api/admin/purchase-orders/export?id=${encodeURIComponent(order.id)}`,
+                    `po-${order.number || order.id}.csv`,
+                  );
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t("common.unexpected_error"));
+                }
+              }}
+            >
+              <Download className="h-4 w-4 mr-1" /> {t("po.export_csv")}
+            </Button>
             <Button variant="outline" size="sm" onClick={() => window.print()}>
               <Printer className="h-4 w-4 mr-1" /> {t("po.print")}
             </Button>

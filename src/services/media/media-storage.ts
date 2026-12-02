@@ -81,13 +81,13 @@ function getS3PublicUrl(key: string): string {
 }
 
 function getLocalUploadRoot(): string {
-  return path.resolve(process.env.MEDIA_UPLOAD_DIR || path.join(process.cwd(), "public", "uploads"));
+  return path.resolve(/*turbopackIgnore: true*/ process.env.MEDIA_UPLOAD_DIR || path.join(/*turbopackIgnore: true*/ process.cwd(), "public", "uploads"));
 }
 
 function getLocalPathForKey(key: string): string {
   const root = getLocalUploadRoot();
   const cleanKey = key.replace(/\\/g, "/").replace(/^\/+/, "");
-  const target = path.resolve(root, ...cleanKey.split("/"));
+  const target = path.resolve(/*turbopackIgnore: true*/ root, ...cleanKey.split("/"));
   if (target !== root && !target.startsWith(`${root}${path.sep}`)) {
     throw new ValidationError("Invalid upload path");
   }

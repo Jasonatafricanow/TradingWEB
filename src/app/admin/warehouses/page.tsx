@@ -198,8 +198,8 @@ export default function AdminWarehousesPage() {
 
     setTransferring(true)
     try {
-      const res = await fetch("/api/admin/inventory/transfers", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+      const res = await apiFetch("/api/admin/inventory/transfers", {
+        method: "POST",
         body: JSON.stringify({
           fromWarehouseId: txFromWh,
           toWarehouseId: txToWh,
@@ -253,8 +253,8 @@ export default function AdminWarehousesPage() {
 
   const handleCompleteTransfer = async (transferId: string) => {
     try {
-      const res = await fetch(`/api/admin/inventory/transfers/${transferId}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
+      const res = await apiFetch(`/api/admin/inventory/transfers/${transferId}`, {
+        method: "PATCH",
         body: JSON.stringify({ action: "complete" }),
       })
       if (!res.ok) { const err = await res.json(); throw new Error(err.error || "操作失败") }
@@ -266,8 +266,8 @@ export default function AdminWarehousesPage() {
 
   const handleCancelTransfer = async (transferId: string) => {
     try {
-      const res = await fetch(`/api/admin/inventory/transfers/${transferId}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
+      const res = await apiFetch(`/api/admin/inventory/transfers/${transferId}`, {
+        method: "PATCH",
         body: JSON.stringify({ action: "cancel" }),
       })
       if (!res.ok) { const err = await res.json(); throw new Error(err.error || "操作失败") }
@@ -281,7 +281,7 @@ export default function AdminWarehousesPage() {
     setDetailOpen(true)
     setDetailLoading(true)
     try {
-      const res = await fetch(`/api/admin/inventory/transfers/${transfer.id}`)
+      const res = await apiFetch(`/api/admin/inventory/transfers/${transfer.id}`)
       const json = await res.json()
       setDetailData(json.data || null)
     } catch {
