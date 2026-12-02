@@ -23,9 +23,39 @@ CREATE TABLE IF NOT EXISTS `suppliers` (
 SET @db = DATABASE();
 --> statement-breakpoint
 
+SET @wh_id_coll = IFNULL(
+  (SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'warehouses' AND COLUMN_NAME = 'id'),
+  @@collation_database
+);
+--> statement-breakpoint
+SET @src_wh_coll = (SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'suppliers' AND COLUMN_NAME = 'source_warehouse_id');
+--> statement-breakpoint
+SET @sql = IF(
+  IFNULL(@src_wh_coll, '') <> @wh_id_coll,
+  CONCAT('ALTER TABLE `suppliers` MODIFY COLUMN `source_warehouse_id` varchar(36) CHARACTER SET utf8mb4 COLLATE ', @wh_id_coll, ' NULL'),
+  'SELECT "skip" AS s'
+);
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+
+SET @sup_id_coll = IFNULL(
+  (SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'suppliers' AND COLUMN_NAME = 'id'),
+  @@collation_database
+);
+--> statement-breakpoint
+
 SET @exists = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'pos_purchase_orders' AND COLUMN_NAME = 'supplier_id');
 --> statement-breakpoint
-SET @sql = IF(@exists = 0, 'ALTER TABLE pos_purchase_orders ADD COLUMN supplier_id VARCHAR(36) NULL AFTER supplier', 'SELECT "skip" AS s');
+SET @sql = IF(
+  @exists = 0,
+  CONCAT('ALTER TABLE pos_purchase_orders ADD COLUMN supplier_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE ', @sup_id_coll, ' NULL AFTER supplier'),
+  'SELECT "skip" AS s'
+);
 --> statement-breakpoint
 PREPARE stmt FROM @sql;
 --> statement-breakpoint
@@ -45,9 +75,24 @@ EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 --> statement-breakpoint
 
-SET @exists = (SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = @db AND TABLE_NAME = 'pos_purchase_orders' AND CONSTRAINT_NAME = 'pos_purchase_orders_supplier_fk' AND CONSTRAINT_TYPE = 'FOREIGN KEY');
+SET @fk_exists = (SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = @db AND TABLE_NAME = 'pos_purchase_orders' AND CONSTRAINT_NAME = 'pos_purchase_orders_supplier_fk' AND CONSTRAINT_TYPE = 'FOREIGN KEY');
 --> statement-breakpoint
-SET @sql = IF(@exists = 0, 'ALTER TABLE pos_purchase_orders ADD CONSTRAINT pos_purchase_orders_supplier_fk FOREIGN KEY (supplier_id) REFERENCES suppliers(id)', 'SELECT "skip" AS s');
+SET @po_sup_coll = (SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'pos_purchase_orders' AND COLUMN_NAME = 'supplier_id');
+--> statement-breakpoint
+SET @sql = IF(
+  @fk_exists = 0 AND IFNULL(@po_sup_coll, '') <> @sup_id_coll,
+  CONCAT('ALTER TABLE pos_purchase_orders MODIFY COLUMN supplier_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE ', @sup_id_coll, ' NULL'),
+  'SELECT "skip" AS s'
+);
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+
+SET @sql = IF(@fk_exists = 0, 'ALTER TABLE pos_purchase_orders ADD CONSTRAINT pos_purchase_orders_supplier_fk FOREIGN KEY (supplier_id) REFERENCES suppliers(id)', 'SELECT "skip" AS s');
 --> statement-breakpoint
 PREPARE stmt FROM @sql;
 --> statement-breakpoint
