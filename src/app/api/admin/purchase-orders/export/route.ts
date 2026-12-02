@@ -14,6 +14,7 @@ export async function GET(request: Request) {
       locationId: searchParams.get("location_id") || undefined,
       etaFrom: searchParams.get("eta_from") || undefined,
       etaTo: searchParams.get("eta_to") || undefined,
+      overdueOnly: searchParams.get("view") === "overdue" || searchParams.get("overdue") === "1",
     });
     return new Response(csv, {
       status: 200,

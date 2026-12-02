@@ -864,11 +864,48 @@ export async function exportPurchaseOrdersCsv(options: { poId?: string } & Param
     "Line Total",
   ];
 
-  const rows: string[][] = [];
-  if (options.poId) {
-    const detail = await getAdminPurchaseOrderDetail(options.poId);
-    const po = detail.order;
-    for (const item of detail.items) {
+  const appendOrderRows = (
+    po: {
+      number: string;
+      status: string;
+      supplier_name?: string | null;
+      supplier: string;
+      warehouse_name?: string | null;
+      store_name?: string | null;
+      expected_arrival_at?: Date | string | null;
+      payment_terms?: string | null;
+      currency?: string | null;
+    },
+    items: Array<{
+      product_title: string;
+      variant_title?: string | null;
+      variant_sku?: string | null;
+      supplier_sku?: string | null;
+      purchase_unit: string;
+      pack_size: number;
+      purchase_qty: number;
+      ordered_qty: number;
+      received_qty: number;
+      rejected_qty?: number | null;
+      remaining_qty?: number;
+      unit_cost: string;
+      currency?: string | null;
+      line_total?: string | null;
+      computed_line_total?: string;
+    }>,
+  ) => {
+    const activeTransit = ACTIVE_IN_TRANSIT_STATUSES.has(po.status);
+    for (const item of items) {
+      const remainingQty = item.remaining_qty ?? (
+        activeTransit
+          ? Math.max(0, Number(item.ordered_qty || 0) - Number(item.received_qty || 0) - Number(item.rejected_qty || 0))
+          : 0
+      );
+      const lineTotal = item.computed_line_total ?? (
+        item.line_total !== null && item.line_total !== undefined
+          ? String(item.line_total)
+          : (Number(item.ordered_qty || 0) * Number(item.unit_cost || 0)).toFixed(2)
+      );
       rows.push([
         po.number,
         po.status,
@@ -886,39 +923,60 @@ export async function exportPurchaseOrdersCsv(options: { poId?: string } & Param
         String(item.purchase_qty),
         String(item.ordered_qty),
         String(item.received_qty),
-        String(item.remaining_qty),
+        String(remainingQty),
         String(item.unit_cost),
-        String(item.computed_line_total),
+        lineTotal,
       ]);
     }
+  };
+
+  const rows: string[][] = [];
+  if (options.poId) {
+    const detail = await getAdminPurchaseOrderDetail(options.poId);
+    appendOrderRows(detail.order, detail.items);
   } else {
-    const list = await listAdminPurchaseOrders({ ...options, page: 1, pageSize: 100 });
-    for (const po of list.data) {
-      const detail = await getAdminPurchaseOrderDetail(po.id);
-      for (const item of detail.items) {
-        rows.push([
-          po.number,
-          po.status,
-          po.supplier_name || po.supplier,
-          po.warehouse_name || po.store_name || "",
-          po.expected_arrival_at ? new Date(po.expected_arrival_at).toISOString().slice(0, 10) : "",
-          po.payment_terms || "",
-          item.currency || po.currency || "MZN",
-          item.product_title,
-          item.variant_title || "",
-          item.variant_sku || "",
-          item.supplier_sku || "",
-          item.purchase_unit,
-          String(item.pack_size),
-          String(item.purchase_qty),
-          String(item.ordered_qty),
-          String(item.received_qty),
-          String(item.remaining_qty),
-          String(item.unit_cost),
-          String(item.computed_line_total),
-        ]);
+    let page = 1;
+    const pageSize = 100;
+    let total = 0;
+    do {
+      const list = await listAdminPurchaseOrders({ ...options, page, pageSize });
+      total = list.total;
+      if (list.data.length === 0) break;
+
+      const poIds = list.data.map((po) => po.id);
+      const itemRows = await db
+        .select({
+          item: posPurchaseOrderItems,
+          product_title: products.title,
+          variant_title: productVariants.title,
+          variant_sku: productVariants.sku,
+        })
+        .from(posPurchaseOrderItems)
+        .innerJoin(products, eq(posPurchaseOrderItems.product_id, products.id))
+        .leftJoin(productVariants, eq(posPurchaseOrderItems.variant_id, productVariants.id))
+        .where(inArray(posPurchaseOrderItems.purchase_order_id, poIds));
+
+      const itemsByPo = new Map<string, Array<typeof itemRows[number]["item"] & {
+        product_title: string;
+        variant_title: string | null;
+        variant_sku: string | null;
+      }>>();
+      for (const r of itemRows) {
+        const bucket = itemsByPo.get(r.item.purchase_order_id) ?? [];
+        bucket.push({
+          ...r.item,
+          product_title: r.product_title,
+          variant_title: r.variant_title,
+          variant_sku: r.variant_sku,
+        });
+        itemsByPo.set(r.item.purchase_order_id, bucket);
       }
-    }
+
+      for (const po of list.data) {
+        appendOrderRows(po, itemsByPo.get(po.id) ?? []);
+      }
+      page += 1;
+    } while ((page - 1) * pageSize < total);
   }
 
   return "\uFEFF" + [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");

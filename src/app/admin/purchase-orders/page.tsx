@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useI18n } from "@/contexts/i18n-context";
-import { apiFetch } from "@/lib/client-api";
+import { apiFetch, downloadAuthenticatedFile } from "@/lib/client-api";
 import {
   CatalogSkuPicker,
   DataTable,
@@ -417,8 +417,21 @@ export default function AdminPurchaseOrdersPage() {
   if (search.trim()) exportParams.set("search", search.trim());
   if (statusFilter !== "all") exportParams.set("status", statusFilter);
   if (supplierFilter !== "all") exportParams.set("supplier_id", supplierFilter);
+  if (overdueOnly) exportParams.set("view", "overdue");
   if (etaFrom) exportParams.set("eta_from", etaFrom);
   if (etaTo) exportParams.set("eta_to", etaTo);
+
+  const handleExportCsv = async () => {
+    try {
+      const qs = exportParams.toString();
+      await downloadAuthenticatedFile(
+        `/api/admin/purchase-orders/export${qs ? `?${qs}` : ""}`,
+        "purchase-orders.csv",
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.unexpected_error"));
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -427,11 +440,9 @@ export default function AdminPurchaseOrdersPage() {
         description={t("po.subtitle")}
         actions={
           <div className="flex items-center gap-2">
-            <a href={`/api/admin/purchase-orders/export?${exportParams.toString()}`}>
-              <Button variant="outline" size="sm">
-                <Download className="h-4 w-4 mr-1" /> {t("po.export_csv")}
-              </Button>
-            </a>
+            <Button variant="outline" size="sm" onClick={handleExportCsv}>
+              <Download className="h-4 w-4 mr-1" /> {t("po.export_csv")}
+            </Button>
             <Button size="sm" onClick={openCreateModal}>
               <Plus className="h-4 w-4 mr-1" /> {t("po.create")}
             </Button>
