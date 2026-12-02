@@ -13,13 +13,23 @@ export default function PosHealthPage() {
   const [storeId, setStoreId] = useState("");
   const [health, setHealth] = useState<Health | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => { setStoreId(localStorage.getItem("pos_store_id") ?? ""); }, []);
-  async function load() {
+  async function loadForStore(targetStoreId: string) {
+    const normalized = targetStoreId.trim();
+    if (!normalized) return;
     setError("");
-    const response = await apiFetch(`/api/admin/pos/telemetry/health?store_id=${encodeURIComponent(storeId)}`);
+    const response = await apiFetch(`/api/admin/pos/telemetry/health?store_id=${encodeURIComponent(normalized)}`);
     const json = await response.json().catch(() => ({}));
     if (!response.ok) { setError(json?.error?.message ?? "加载失败"); return; }
+    localStorage.setItem("pos_store_id", normalized);
     setHealth(json.data);
+  }
+  useEffect(() => {
+    const saved = localStorage.getItem("pos_store_id") ?? "";
+    setStoreId(saved);
+    if (saved) { void loadForStore(saved); }
+  }, []);
+  async function load() {
+    await loadForStore(storeId);
   }
   return <div className="space-y-6">
     <PageHeader title="POS 运行健康" description="最近 24 小时结构化故障；不采集 PIN、令牌、客户地址或支付凭证。" />

@@ -139,7 +139,7 @@ export async function syncOpenAdminTasks() {
         product_id: id,
         product_title: String(row.title || ""),
         missing_fields: missing,
-        link: `/admin/products?search=${encodeURIComponent(String(row.title || ""))}`,
+        link: `/admin/products?edit=${encodeURIComponent(id)}`,
       },
     });
     activeDedupeKeysByAutoType.missing_info.add(key);

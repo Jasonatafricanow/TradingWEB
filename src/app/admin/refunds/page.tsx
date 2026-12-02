@@ -263,6 +263,29 @@ export default function AdminRefundsPage() {
             <Button variant="outline" size="sm" onClick={() => { setBulkOpen(true); setBulkAction("approved"); setBulkIds(""); setBulkNote(""); }}>
               批量操作
             </Button>
+            <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+              <DialogTrigger asChild>
+                <Button size="sm">{t("refund.create_btn")}</Button>
+              </DialogTrigger>
+              <DialogContent className="max-w-md">
+                <DialogHeader><DialogTitle>{t("refund.create_title")}</DialogTitle></DialogHeader>
+                <div className="space-y-3">
+                  <div>
+                    <Label>{t("refund.order_id_label")}</Label>
+                    <Input value={orderId} onChange={(e) => setOrderId(e.target.value)} />
+                  </div>
+                  <div>
+                    <Label>{t("refund.amount_label")}</Label>
+                    <Input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} />
+                  </div>
+                  <div>
+                    <Label>{t("refund.reason_label")}</Label>
+                    <Textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} />
+                  </div>
+                  <Button onClick={handleCreate} className="w-full">{t("refund.create_submit")}</Button>
+                </div>
+              </DialogContent>
+            </Dialog>
           </div>
         </div>
 
