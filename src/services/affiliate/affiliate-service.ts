@@ -1,8 +1,12 @@
 ﻿import { db } from '@/lib/db';
-import { eq, lt } from 'drizzle-orm';
-import { orders } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
+
+function isDuplicateError(error: unknown): boolean {
+  const err = error as { code?: string; errno?: number; message?: string } | null;
+  if (!err) return false;
+  return err.code === 'ER_DUP_ENTRY' || err.errno === 1062 || /duplicate/i.test(err.message || '');
+}
 
 export function generateAffiliateCode(name: string): string {
   const clean = name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
@@ -17,10 +21,14 @@ export async function adminCreateAffiliate(input: {
   rate?: number
   status?: 'active' | 'pending'
 }) {
+  const rateNum = input.rate ?? 5;
+  if (!Number.isFinite(rateNum) || rateNum < 0 || rateNum > 100) {
+    throw new ValidationError('佣金比例必须在 0 到 100 之间');
+  }
   const code = generateAffiliateCode(input.nickname);
   const id = randomUUID();
   const userId = `manual-${randomUUID().slice(0, 8)}`;
-  const rate = (input.rate || 5).toFixed(2);
+  const rate = rateNum.toFixed(2);
   const status = input.status || 'active';
   try {
     await db.$client.execute(
@@ -28,8 +36,7 @@ export async function adminCreateAffiliate(input: {
       [id, userId, input.email, code, input.nickname, rate, status]
     );
   } catch (error) {
-    const err = error as { message?: string };
-    if (err?.message?.includes('duplicate')) throw new ConflictError('推广码或邮箱已存在');
+    if (isDuplicateError(error)) throw new ConflictError('推广码或邮箱已存在');
     throw error;
   }
   const [rows] = await db.$client.execute('SELECT * FROM affiliates WHERE id = ?', [id]);
@@ -51,8 +58,7 @@ export async function applyAffiliate(userId: string, nickname: string) {
     const [rows] = await db.$client.execute('SELECT * FROM affiliates WHERE id = ?', [id]);
     return (rows as Record<string, any>[])[0];
   } catch (error) {
-    const err = error as { message?: string };
-    if (err?.message?.includes('duplicate')) throw new Error('推广码生成冲突，请重试');
+    if (isDuplicateError(error)) throw new ConflictError('推广码生成冲突，请重试');
     throw error;
   }
 }
@@ -86,8 +92,9 @@ export async function getAffiliateDashboard(affiliateId: string): Promise<Record
 }
 
 export async function requestPayout(affiliateId: string, amount: number): Promise<Record<string, any> | void> {
-  if (!Number.isFinite(amount) || amount <= 0) throw new ValidationError('提现金额无效');
-  const payoutAmount = Math.round(amount * 100) / 100;
+  const payoutAmount = Math.round(Number(amount) * 100) / 100;
+  if (!Number.isFinite(amount) || payoutAmount <= 0) throw new ValidationError('提现金额无效');
+  const payoutCents = Math.round(payoutAmount * 100);
   const connection = await db.$client.getConnection();
   const id = randomUUID();
   const payoutOrderId = 'PAYOUT_' + Date.now();
@@ -95,20 +102,27 @@ export async function requestPayout(affiliateId: string, amount: number): Promis
   try {
     await connection.beginTransaction();
     const [affRows] = await connection.execute(
-      'SELECT id, balance, status FROM affiliates WHERE id = ? FOR UPDATE',
+      'SELECT id, balance, min_payout, status FROM affiliates WHERE id = ? FOR UPDATE',
       [affiliateId]
     );
     const affiliate = (affRows as Record<string, any>[])[0];
     if (!affiliate) throw new NotFoundError('推广者不存在');
     if (affiliate.status !== 'active') throw new ValidationError('推广账号未激活');
 
-    const balance = parseFloat(String(affiliate.balance || '0'));
-    if (balance < payoutAmount) throw new ValidationError('余额不足');
+    const balanceCents = Math.round(parseFloat(String(affiliate.balance || '0')) * 100);
+    const minPayoutCents = Math.round(parseFloat(String(affiliate.min_payout ?? '10')) * 100);
+    if (payoutCents < minPayoutCents) {
+      throw new ValidationError(`最低提现金额为 $${(minPayoutCents / 100).toFixed(2)}`);
+    }
+    if (balanceCents < payoutCents) throw new ValidationError('余额不足');
 
-    await connection.execute(
-      'UPDATE affiliates SET balance = ? WHERE id = ?',
-      [(balance - payoutAmount).toFixed(2), affiliateId]
+    const [updateRes] = await connection.execute(
+      'UPDATE affiliates SET balance = ? WHERE id = ? AND status = ?',
+      [((balanceCents - payoutCents) / 100).toFixed(2), affiliateId, 'active']
     );
+    if ((updateRes as { affectedRows?: number }).affectedRows !== 1) {
+      throw new ConflictError('推广账号状态已变更');
+    }
     await connection.execute(
       "INSERT INTO referrals (id, affiliate_id, order_id, commission, rate, status, kind) VALUES (?, ?, ?, ?, ?, ?, 'payout')",
       [id, affiliateId, payoutOrderId, payoutAmount.toFixed(2), 0, 'pending']
@@ -127,7 +141,9 @@ export async function requestPayout(affiliateId: string, amount: number): Promis
 
 export async function listAffiliates() {
   try {
-    const [rows] = await db.$client.execute('SELECT a.*, u.email FROM affiliates a LEFT JOIN users u ON a.user_id = u.id ORDER BY a.created_at DESC');
+    const [rows] = await db.$client.execute(
+      'SELECT a.*, COALESCE(u.email, a.email) AS email FROM affiliates a LEFT JOIN users u ON a.user_id = u.id ORDER BY a.created_at DESC'
+    );
     return { data: rows || [], error: null };
   } catch (error) {
     return { data: [], error };
@@ -135,10 +151,22 @@ export async function listAffiliates() {
 }
 
 export async function reviewAffiliate(id: string, status: 'active' | 'suspended', adminId: string) {
-  await db.$client.execute(
-    'UPDATE affiliates SET status = ?, approved_by = ?, approved_at = ? WHERE id = ?',
-    [status, adminId, status === 'active' ? new Date().toISOString() : null, id]
+  const [existingRows] = await db.$client.execute('SELECT id, status FROM affiliates WHERE id = ? LIMIT 1', [id]);
+  const existing = (existingRows as Array<{ id: string; status: string }>)[0];
+  if (!existing) {
+    throw new NotFoundError('推广者不存在');
+  }
+  if (existing.status === 'deactivated') {
+    throw new ConflictError('已注销的推广账号不可重新激活或修改状态');
+  }
+
+  const [result] = await db.$client.execute(
+    'UPDATE affiliates SET status = ?, approved_by = ?, approved_at = ? WHERE id = ? AND status != ?',
+    [status, adminId, status === 'active' ? new Date() : null, id, 'deactivated']
   );
+  if ((result as { affectedRows?: number }).affectedRows !== 1) {
+    throw new ConflictError('推广账号状态已变更，无法更新');
+  }
   const [rows] = await db.$client.execute('SELECT * FROM affiliates WHERE id = ?', [id]);
   return (rows as Record<string, any>[])[0];
 }
@@ -146,7 +174,7 @@ export async function reviewAffiliate(id: string, status: 'active' | 'suspended'
 export async function listPayouts() {
   try {
     const [rows] = await db.$client.execute(
-      'SELECT r.*, a.nickname, a.code FROM referrals r LEFT JOIN affiliates a ON r.affiliate_id = a.id WHERE r.status = ? AND r.order_id LIKE ? ESCAPE ? ORDER BY r.created_at DESC',
+      'SELECT r.*, a.nickname, a.nickname AS affiliate_nickname, a.code FROM referrals r LEFT JOIN affiliates a ON r.affiliate_id = a.id WHERE r.status = ? AND r.order_id LIKE ? ESCAPE ? ORDER BY r.created_at DESC',
       ['pending', 'PAYOUT\\_%', '\\']
     );
     return { data: rows || [], error: null };
@@ -156,13 +184,49 @@ export async function listPayouts() {
 }
 
 export async function approvePayout(id: string) {
-  const [result] = await db.$client.execute(
-    'UPDATE referrals SET status = ?, paid_at = ? WHERE id = ? AND status = ? AND order_id LIKE ? ESCAPE ?',
-    ['paid', new Date().toISOString(), id, 'pending', 'PAYOUT\\_%', '\\']
-  );
-  if ((result as { affectedRows?: number }).affectedRows !== 1) {
-    throw new ConflictError('提现申请不存在或已处理');
+  const connection = await db.$client.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [refRows] = await connection.execute(
+      'SELECT id, affiliate_id, commission FROM referrals WHERE id = ? AND status = ? AND order_id LIKE ? ESCAPE ? FOR UPDATE',
+      [id, 'pending', 'PAYOUT\\_%', '\\']
+    );
+    const ref = (refRows as Array<{ id: string; affiliate_id: string; commission: string }>)[0];
+    if (!ref) {
+      throw new ConflictError('提现申请不存在或已处理');
+    }
+
+    const paidAt = new Date();
+    const [updateRef] = await connection.execute(
+      'UPDATE referrals SET status = ?, paid_at = ? WHERE id = ? AND status = ? AND order_id LIKE ? ESCAPE ?',
+      ['paid', paidAt, id, 'pending', 'PAYOUT\\_%', '\\']
+    );
+    if ((updateRef as { affectedRows?: number }).affectedRows !== 1) {
+      throw new ConflictError('提现申请不存在或已处理');
+    }
+
+    const [affRows] = await connection.execute(
+      'SELECT id, total_paid FROM affiliates WHERE id = ? FOR UPDATE',
+      [ref.affiliate_id]
+    );
+    const affiliate = (affRows as Array<{ id: string; total_paid: string | null }>)[0];
+    if (affiliate) {
+      const currentPaidCents = Math.round(parseFloat(String(affiliate.total_paid || '0')) * 100);
+      const payoutCents = Math.round(parseFloat(String(ref.commission || '0')) * 100);
+      await connection.execute(
+        'UPDATE affiliates SET total_paid = ? WHERE id = ?',
+        [((currentPaidCents + payoutCents) / 100).toFixed(2), ref.affiliate_id]
+      );
+    }
+
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
   }
+
   const [rows] = await db.$client.execute('SELECT * FROM referrals WHERE id = ?', [id]);
   return (rows as Record<string, any>[])[0];
 }
@@ -181,9 +245,11 @@ export async function rejectPayout(id: string) {
     const [affRows] = await connection.execute('SELECT balance FROM affiliates WHERE id = ? FOR UPDATE', [ref.affiliate_id]);
     const affiliate = (affRows as { balance: string }[])[0];
     if (affiliate) {
+      const balanceCents = Math.round(parseFloat(affiliate.balance || '0') * 100);
+      const refundCents = Math.round(parseFloat(ref.commission || '0') * 100);
       await connection.execute(
         'UPDATE affiliates SET balance = ? WHERE id = ?',
-        [(parseFloat(affiliate.balance || '0') + parseFloat(ref.commission || '0')).toFixed(2), ref.affiliate_id]
+        [((balanceCents + refundCents) / 100).toFixed(2), ref.affiliate_id]
       );
     }
     await connection.execute('UPDATE referrals SET status = ? WHERE id = ?', ['cancelled', id]);

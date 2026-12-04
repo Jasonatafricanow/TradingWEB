@@ -40,14 +40,24 @@ export async function GET(request: Request) {
       assigned_until: pricing.assignedUntil,
     }
     // user_memberships totals are never updated after an order (TW-16), so
-    // report spend and order count from the orders themselves (read-only).
+    // report spend from memberSpentCents (matching live discount calculation)
+    // and live paid non-cancelled non-refunded order count.
     const [rows] = await db.$client.execute(
-      "SELECT COUNT(*) AS orders, COALESCE(SUM(total_amount - COALESCE(refunded_total, 0)), 0) AS spent FROM orders WHERE user_id = ? AND payment_status IN ('paid', 'refunded')",
+      `SELECT COUNT(*) AS orders
+       FROM orders
+       WHERE user_id = ?
+         AND payment_status = 'paid'
+         AND COALESCE(financial_status, '') != 'refunded'
+         AND COALESCE(status, '') != 'cancelled'`,
       [user.id],
     )
-    const live = (rows as Array<{ orders: number | string; spent: number | string }>)[0]
+    const live = (rows as Array<{ orders: number | string }>)[0]
     const liveMembership = membership
-      ? { ...membership, total_orders: Number(live?.orders ?? 0), total_spent: Number(live?.spent ?? 0).toFixed(2) }
+      ? {
+          ...membership,
+          total_orders: Number(live?.orders ?? 0),
+          total_spent: (pricing.spentCents / 100).toFixed(2),
+        }
       : membership
     return NextResponse.json({ data: { membership: liveMembership, wallet, coupons, discount, affiliate: { enabled: programs.affiliate.enabled, attribution_days: programs.affiliate.attributionDays } } })
   } catch (err) {

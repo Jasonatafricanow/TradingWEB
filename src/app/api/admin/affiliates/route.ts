@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
 import { listAffiliates, adminCreateAffiliate } from "@/services/affiliate/affiliate-service"
+import { ValidationError } from "@/lib/errors"
 
 export async function GET(request: NextRequest) {
   try {
@@ -23,11 +24,17 @@ export async function POST(request: NextRequest) {
     if (!email || !nickname) {
       return NextResponse.json({ error: "email 和 nickname 是必填项" }, { status: 400 })
     }
-    const rate = body.rate !== undefined ? Number(body.rate) : 5
+    let rate = 5
+    if (body.rate !== undefined && body.rate !== null && body.rate !== "") {
+      rate = Number(body.rate)
+      if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+        throw new ValidationError("Commission rate must be between 0 and 100")
+      }
+    }
     const data = await adminCreateAffiliate({
       email,
       nickname,
-      rate: Number.isFinite(rate) ? rate : 5,
+      rate,
       status: body.status === "pending" ? "pending" : "active",
     })
     return NextResponse.json({ data })

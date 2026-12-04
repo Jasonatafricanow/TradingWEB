@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { db } from '@/lib/db';
 import { ValidationError } from '@/lib/errors';
-import { abandonedCarts, users } from '@/storage/database/shared/schema';
+import { abandonedCarts, emailTemplates, users } from '@/storage/database/shared/schema';
 import { enqueueEmail } from './email-service';
 import { EMAIL_TEMPLATES } from './email-messages';
 
@@ -53,7 +53,7 @@ export async function markRecovered(userId: string, executor: Executor = db) {
   await executor.update(abandonedCarts).set({ recovered_at: new Date() }).where(and(
     eq(abandonedCarts.user_id, userId),
     isNull(abandonedCarts.recovered_at),
-    sql`EXISTS (SELECT 1 FROM orders o JOIN order_timeline t ON t.order_id = o.id
+    sql`EXISTS (SELECT 1 FROM orders o JOIN order_timeline t ON t.order_id COLLATE utf8mb4_unicode_ci = o.id COLLATE utf8mb4_unicode_ci
       WHERE o.user_id = ${userId} AND o.payment_status = 'paid' AND (o.source IS NULL OR o.source <> 'pos')
       AND t.action = 'paid' AND t.created_at >= ${abandonedCarts.abandoned_at})`,
   ));
@@ -89,16 +89,44 @@ export async function triggerAbandonedCartCheck() {
       gte(abandonedCarts.abandoned_at, new Date(now - 72 * 3600000)),
       sql`${abandonedCarts.email} IS NOT NULL AND ${abandonedCarts.email} <> ''`,
       // Suppress reminders even if a prior best-effort recovery marker failed.
-      sql`NOT EXISTS (SELECT 1 FROM orders o JOIN order_timeline t ON t.order_id = o.id
-        WHERE o.user_id = ${abandonedCarts.user_id} AND o.payment_status = 'paid'
+      sql`NOT EXISTS (SELECT 1 FROM orders o JOIN order_timeline t ON t.order_id COLLATE utf8mb4_unicode_ci = o.id COLLATE utf8mb4_unicode_ci
+        WHERE o.user_id COLLATE utf8mb4_unicode_ci = ${abandonedCarts.user_id} COLLATE utf8mb4_unicode_ci AND o.payment_status = 'paid'
         AND (o.source IS NULL OR o.source <> 'pos')
         AND t.action = 'paid' AND t.created_at >= ${abandonedCarts.abandoned_at})`,
     )).orderBy(abandonedCarts.abandoned_at).limit(50).for('update');
-    const template = EMAIL_TEMPLATES.abandonedCart;
+    const fallbackTemplate = EMAIL_TEMPLATES.abandonedCart;
+    let subject: string = fallbackTemplate.subject;
+    let body: string = fallbackTemplate.body;
+    let contentType: 'text' | 'html' | undefined;
+
+    if (carts.length > 0) {
+      try {
+        const [dbTemplate] = await tx
+          .select({
+            subject: emailTemplates.subject,
+            body_html: emailTemplates.body_html,
+          })
+          .from(emailTemplates)
+          .where(and(eq(emailTemplates.key, fallbackTemplate.key), eq(emailTemplates.is_active, true)))
+          .limit(1);
+        if (dbTemplate?.subject && dbTemplate?.body_html) {
+          subject = dbTemplate.subject;
+          body = dbTemplate.body_html;
+          contentType = 'html';
+        }
+      } catch {
+        // Fall back to static EMAIL_TEMPLATES.abandonedCart when email_templates is unavailable
+      }
+    }
+
     for (const cart of carts) {
       await enqueueEmail({
-        to: cart.email!, subject: template.subject, body: template.body,
-        templateKey: template.key, dedupeKey: `abandoned-cart:${cart.id}`,
+        to: cart.email!,
+        subject,
+        body,
+        ...(contentType ? { contentType } : {}),
+        templateKey: fallbackTemplate.key,
+        dedupeKey: `abandoned-cart:${cart.id}`,
       }, tx);
       await tx.update(abandonedCarts).set({ notified_at: new Date(now) }).where(eq(abandonedCarts.id, cart.id));
     }

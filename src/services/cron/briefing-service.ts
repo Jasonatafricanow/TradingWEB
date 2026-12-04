@@ -1,4 +1,9 @@
-import { db } from '@/lib/db';
+import {
+  aggregateCurrencyAmounts,
+  netOrderRevenueExpr,
+  paidOrderCondition,
+} from '@/services/orders/paid-criteria';
+import { getEffectiveExchangeRates } from '@/services/exchange-rate-service';
 
 async function queryWithRetry<T>(query: string, params: unknown[], maxRetries = 3): Promise<T> {
   let lastError: Error | null = null;
@@ -35,21 +40,39 @@ export async function generateDailyBriefing(now = new Date()) {
     return Number(rows[0]?.value || 0);
   };
 
-  const [newOrders, paidOrders, revenue, pendingOrders, lowStock, recoveredCarts] = await Promise.all([
+  const [newOrders, paidOrders, revenueRows, pendingOrders, lowStock, recoveredCarts, ratesSnap] = await Promise.all([
     one('SELECT COUNT(*) AS value FROM orders WHERE created_at >= ? AND created_at < ?', range),
-    // Paid = payment confirmed, whatever the later fulfilment status is.
-    one("SELECT COUNT(*) AS value FROM orders WHERE created_at >= ? AND created_at < ? AND payment_status IN ('paid', 'refunded')", range),
-    one("SELECT COALESCE(SUM(total_amount), 0) AS value FROM orders WHERE created_at >= ? AND created_at < ? AND payment_status IN ('paid', 'refunded')", range),
+    // Paid non-cancelled orders (excluding fully refunded orders)
+    one(
+      `SELECT COUNT(*) AS value FROM orders WHERE created_at >= ? AND created_at < ? AND ${paidOrderCondition()}`,
+      range,
+    ),
+    // Net revenue per currency (excluding cancelled orders and subtracting refunds)
+    queryWithRetry<Array<{ currency?: string; value?: string | number }>>(
+      `SELECT COALESCE(NULLIF(UPPER(currency), ''), 'USD') AS currency,
+              GREATEST(0, COALESCE(SUM(total_amount), 0) - COALESCE(SUM(refunded_total), 0)) AS value
+       FROM orders
+       WHERE created_at >= ? AND created_at < ?
+         AND payment_status IN ('paid', 'refunded')
+         AND COALESCE(status, '') != 'cancelled'
+       GROUP BY COALESCE(NULLIF(UPPER(currency), ''), 'USD')`,
+      range,
+    ),
     one("SELECT COUNT(*) AS value FROM orders WHERE status = 'pending'", []),
     one('SELECT COUNT(*) AS value FROM inventory WHERE stock <= low_stock_threshold', []),
     one('SELECT COUNT(*) AS value FROM abandoned_carts WHERE recovered_at >= ? AND recovered_at < ?', range),
+    getEffectiveExchangeRates(),
   ]);
+
+  const revAgg = aggregateCurrencyAmounts(revenueRows || [], ratesSnap.rates);
 
   return {
     date: localDate(start),
     newOrders,
     paidOrders,
-    revenue,
+    revenue: revAgg.usdTotal,
+    revenueByCurrency: revAgg.byCurrency,
+    baseCurrency: 'USD' as const,
     pendingOrders,
     lowStock,
     recoveredCarts,
@@ -70,31 +93,42 @@ export async function generateWeeklyBriefing() {
     const endOfWeek = new Date(startOfWeek);
     endOfWeek.setDate(endOfWeek.getDate() + 7);
 
-    const countRows = await queryWithRetry<Record<string, unknown>[]>(
-      'SELECT COUNT(*) as count FROM orders WHERE created_at >= ? AND created_at < ?',
-      [startOfWeek, endOfWeek]
-    );
-    const ordersCount = Number((countRows as Record<string, unknown>[])[0]?.count || 0);
+    const [countRows, revRows, ratesSnap] = await Promise.all([
+      queryWithRetry<Record<string, unknown>[]>(
+        'SELECT COUNT(*) AS count FROM orders WHERE created_at >= ? AND created_at < ?',
+        [startOfWeek, endOfWeek]
+      ),
+      queryWithRetry<Array<{ currency?: string; total?: string | number }>>(
+        `SELECT COALESCE(NULLIF(UPPER(currency), ''), 'USD') AS currency,
+                COALESCE(SUM(${netOrderRevenueExpr()}), 0) AS total
+         FROM orders
+         WHERE created_at >= ? AND created_at < ? AND ${paidOrderCondition()}
+         GROUP BY COALESCE(NULLIF(UPPER(currency), ''), 'USD')`,
+        [startOfWeek, endOfWeek]
+      ),
+      getEffectiveExchangeRates(),
+    ]);
 
-    const revRows = await queryWithRetry<Record<string, unknown>[]>(
-      'SELECT COALESCE(SUM(total_amount), 0) as total FROM orders WHERE created_at >= ? AND created_at < ? AND payment_status = ?',
-      [startOfWeek, endOfWeek, 'paid']
-    );
-    const revenue = Number((revRows as Record<string, unknown>[])[0]?.total || 0);
+    const ordersCount = Number(countRows[0]?.count || 0);
+    const revAgg = aggregateCurrencyAmounts(revRows || [], ratesSnap.rates);
 
     return {
-      weekStart: startOfWeek.toISOString().split('T')[0],
-      weekEnd: endOfWeek.toISOString().split('T')[0],
+      weekStart: localDate(startOfWeek),
+      weekEnd: localDate(endOfWeek),
       orders: ordersCount,
-      revenue,
+      revenue: revAgg.usdTotal,
+      revenueByCurrency: revAgg.byCurrency,
+      baseCurrency: 'USD' as const,
     };
   } catch (error) {
     throw error;
   }
 }
+
 export async function generateBriefing() {
   return generateDailyBriefing();
 }
+
 /**
  * Render briefing data as a formatted HTML email template
  */
@@ -106,6 +140,7 @@ export function renderBriefingHtml(data: {
   paidOrders?: number;
   pendingOrders?: number;
   revenue?: number;
+  revenueByCurrency?: Record<string, number>;
   orders?: number;
   lowStock?: number;
   recoveredCarts?: number;
@@ -118,7 +153,11 @@ export function renderBriefingHtml(data: {
     rows += "<tr><td style=\"padding:8px 0;color:#64748b;\">New Orders</td><td style=\"text-align:right;font-weight:bold;color:#2563eb;\">" + data.newOrders + "</td></tr>";
   }
   if (data.revenue !== undefined) {
-    rows += "<tr><td style=\"padding:8px 0;color:#64748b;\">Revenue</td><td style=\"text-align:right;font-weight:bold;color:#16a34a;\">$" + data.revenue.toFixed(2) + "</td></tr>";
+    const breakdownEntries = Object.entries(data.revenueByCurrency || {}).filter(([, v]) => Number(v) > 0);
+    const breakdownText = breakdownEntries.some(([c]) => c !== "USD")
+      ? ` <span style="font-size:12px;color:#64748b;">(${breakdownEntries.map(([c, v]) => `${c} ${Number(v).toFixed(2)}`).join(", ")})</span>`
+      : "";
+    rows += "<tr><td style=\"padding:8px 0;color:#64748b;\">Revenue (USD)</td><td style=\"text-align:right;font-weight:bold;color:#16a34a;\">$" + data.revenue.toFixed(2) + breakdownText + "</td></tr>";
   }
   if (data.pendingOrders !== undefined) {
     rows += "<tr><td style=\"padding:8px 0;color:#64748b;\">Pending Orders</td><td style=\"text-align:right;font-weight:bold;color:#d97706;\">" + data.pendingOrders + "</td></tr>";
@@ -144,4 +183,3 @@ export function renderBriefingHtml(data: {
     + '<p style=\"color:#94a3b8;font-size:12px;\">Generated automatically by GlobalTrade Hub</p>'
     + "</body></html>";
 }
-

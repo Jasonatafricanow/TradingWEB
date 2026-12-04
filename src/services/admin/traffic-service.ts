@@ -1,6 +1,7 @@
 import { db } from '@/lib/db';
-import { eq, asc, gte, isNotNull, and, sql } from 'drizzle-orm';
+import { gte, and, sql } from 'drizzle-orm';
 import { pageViews, whatsappClicks, orders } from '@/storage/database/shared/schema';
+import { paidOrderWhere } from '@/services/orders/paid-criteria';
 import { randomUUID } from 'node:crypto';
 
 export interface PageViewRecord {
@@ -45,54 +46,50 @@ export interface WhatsAppClickRecord {
   utm_content?: string
 }
 
+export function clampTrafficDays(days: number): number {
+  if (!Number.isFinite(days)) return 30;
+  return Math.min(365, Math.max(1, Math.trunc(days)));
+}
+
 export async function recordPageView(data: PageViewRecord) {
-  try {
-    const id = randomUUID();
-    await db.insert(pageViews).values({
-      id,
-      path: data.path,
-      title: data.title || null,
-      referrer: data.referrer || null,
-      visitor_id: data.visitor_id || null,
-      user_agent: data.user_agent || null,
-      ip_anonymized: data.ip_anonymized || null,
-      country: data.country || null,
-      utm_source: data.utm_source || null,
-      utm_medium: data.utm_medium || null,
-      utm_campaign: data.utm_campaign || null,
-      utm_content: data.utm_content || null,
-    });
-  } catch (error) {
-    throw error;
-  }
+  await db.insert(pageViews).values({
+    id: randomUUID(),
+    path: data.path,
+    title: data.title || null,
+    referrer: data.referrer || null,
+    visitor_id: data.visitor_id || null,
+    user_agent: data.user_agent || null,
+    ip_anonymized: data.ip_anonymized || null,
+    country: data.country || null,
+    utm_source: data.utm_source || null,
+    utm_medium: data.utm_medium || null,
+    utm_campaign: data.utm_campaign || null,
+    utm_content: data.utm_content || null,
+  });
 }
 
 export async function recordWhatsAppClick(data: WhatsAppClickRecord) {
-  try {
-    const id = randomUUID();
-    await db.insert(whatsappClicks).values({
-      id,
-      visitor_id: data.visitor_id || null,
-      product_id: data.product_id || null,
-      variant_id: data.variant_id || null,
-      path: data.path,
-      locale: data.locale || null,
-      referrer: data.referrer || null,
-      utm_source: data.utm_source || null,
-      utm_medium: data.utm_medium || null,
-      utm_campaign: data.utm_campaign || null,
-      utm_content: data.utm_content || null,
-    });
-  } catch (error) {
-    throw error;
-  }
+  await db.insert(whatsappClicks).values({
+    id: randomUUID(),
+    visitor_id: data.visitor_id || null,
+    product_id: data.product_id || null,
+    variant_id: data.variant_id || null,
+    path: data.path,
+    locale: data.locale || null,
+    referrer: data.referrer || null,
+    utm_source: data.utm_source || null,
+    utm_medium: data.utm_medium || null,
+    utm_campaign: data.utm_campaign || null,
+    utm_content: data.utm_content || null,
+  });
 }
 
 export async function getTrafficSummary(days: number = 30): Promise<TrafficSummary> {
+  const safeDays = clampTrafficDays(days);
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) {
     const m = await import('@/lib/demo/commerce');
-    const trend = m.demoTrafficSeries(days);
+    const trend = m.demoTrafficSeries(safeDays);
     const totalPv = trend.reduce((s, d) => s + d.pv, 0);
     const totalUv = trend.reduce((s, d) => s + d.uv, 0);
     const pages = m.demoPageRanking();
@@ -105,106 +102,120 @@ export async function getTrafficSummary(days: number = 30): Promise<TrafficSumma
       dailyTrend: trend.map((d) => ({ date: d.date, pv: d.pv, uv: d.uv })),
       referrers: m.demoTrafficSources().map((s) => ({ source: s.name, count: s.value })),
       whatsappClicks: 1842, uniqueWaVisitors: 1130,
-      conversionRate: Number(((paidOrderCount / Math.max(1,totalUv)) * 100).toFixed(2)),
+      conversionRate: Number(((paidOrderCount / Math.max(1, totalUv)) * 100).toFixed(2)),
       checkoutCount, paidOrderCount,
       funnelSteps: m.demoFunnelSteps(totalUv, checkoutCount, paidOrderCount),
     };
   }
-  const since = new Date(Date.now() - days * 86400000);
+  const since = new Date(Date.now() - safeDays * 86400000);
 
-  const [totalRow] = await db.select({ count: sql<number>`count(*)` }).from(pageViews)
-    .where(gte(pageViews.created_at, since));
+  const [
+    [pvUvRows],
+    [topPageRows],
+    [dailyRows],
+    [referrerRows],
+    [prodRows],
+    [waRows],
+    [checkoutRow],
+    [paidRow],
+  ] = await Promise.all([
+    db.$client.execute(
+      `SELECT COUNT(*) AS pv, COUNT(DISTINCT visitor_id) AS uv
+       FROM page_views
+       WHERE created_at >= ?`,
+      [since],
+    ),
+    db.$client.execute(
+      `SELECT path, MAX(title) AS title, COUNT(*) AS count
+       FROM page_views
+       WHERE created_at >= ?
+       GROUP BY path
+       ORDER BY count DESC
+       LIMIT 20`,
+      [since],
+    ),
+    db.$client.execute(
+      `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS date,
+              COUNT(*) AS pv,
+              COUNT(DISTINCT visitor_id) AS uv
+       FROM page_views
+       WHERE created_at >= ?
+       GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
+       ORDER BY date ASC`,
+      [since],
+    ),
+    db.$client.execute(
+      `SELECT COALESCE(NULLIF(referrer, ''), '') AS referrer, COUNT(*) AS count
+       FROM page_views
+       WHERE created_at >= ?
+       GROUP BY COALESCE(NULLIF(referrer, ''), '')`,
+      [since],
+    ),
+    db.$client.execute(
+      `SELECT COUNT(*) AS pv, COUNT(DISTINCT visitor_id) AS uv
+       FROM page_views
+       WHERE created_at >= ? AND path LIKE '/products/%'`,
+      [since],
+    ),
+    db.$client.execute(
+      `SELECT COUNT(*) AS clicks, COUNT(DISTINCT visitor_id) AS uv
+       FROM whatsapp_clicks
+       WHERE created_at >= ?`,
+      [since],
+    ),
+    db.select({ count: sql<number>`count(*)` }).from(orders)
+      .where(gte(orders.created_at, since)),
+    db.select({ count: sql<number>`count(*)` }).from(orders)
+      .where(and(gte(orders.created_at, since), paidOrderWhere())),
+  ]);
 
-  const uvRows = await db.select({ visitor_id: pageViews.visitor_id }).from(pageViews)
-    .where(and(gte(pageViews.created_at, since), isNotNull(pageViews.visitor_id)));
+  const pvUv = ((pvUvRows as Array<{ pv?: number | string; uv?: number | string }>) || [])[0];
+  const totalPv = Number(pvUv?.pv || 0);
+  const uniqueVisitors = Number(pvUv?.uv || 0);
 
-  const uniqueVisitors = new Set(uvRows.map(v => v.visitor_id).filter(Boolean)).size;
+  const topPages = ((topPageRows as Array<{ path: string; title?: string | null; count: number | string }>) || [])
+    .map((r) => ({
+      path: String(r.path ?? ''),
+      count: Number(r.count || 0),
+      title: r.title ? String(r.title) : undefined,
+    }));
 
-  const pageData = await db.select({
-    path: pageViews.path,
-    title: pageViews.title,
-    referrer: pageViews.referrer,
-  }).from(pageViews).where(gte(pageViews.created_at, since));
-
-  const pageCount = new Map<string, { count: number; title?: string }>();
-  for (const v of pageData) {
-    const existing = pageCount.get(v.path) || { count: 0, title: v.title || undefined };
-    existing.count++;
-    pageCount.set(v.path, existing);
-  }
-
-  const topPages = Array.from(pageCount.entries())
-    .map(([path, val]) => ({ path, count: val.count, title: val.title }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 20);
-
-  const dailyRows = await db.select({
-    created_at: pageViews.created_at,
-    visitor_id: pageViews.visitor_id,
-  }).from(pageViews).where(gte(pageViews.created_at, since)).orderBy(asc(pageViews.created_at));
-
-  const dailyMap = new Map<string, { pv: number; visitors: Set<string> }>();
-  for (const v of dailyRows) {
-    const date = new Date(v.created_at).toISOString().split('T')[0];
-    const entry = dailyMap.get(date) || { pv: 0, visitors: new Set<string>() };
-    entry.pv++;
-    if (v.visitor_id) entry.visitors.add(v.visitor_id);
-    dailyMap.set(date, entry);
-  }
-
-  const dailyTrend = Array.from(dailyMap.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, val]) => ({ date, pv: val.pv, uv: val.visitors.size }));
+  const dailyTrend = ((dailyRows as Array<{ date: string; pv: number | string; uv: number | string }>) || [])
+    .map((r) => ({
+      date: String(r.date ?? ''),
+      pv: Number(r.pv || 0),
+      uv: Number(r.uv || 0),
+    }));
 
   const referrerCount = new Map<string, number>();
-  for (const v of pageData) {
+  for (const row of ((referrerRows as Array<{ referrer?: string; count?: number | string }>) || [])) {
+    const count = Number(row.count || 0);
     let source = '直接访问';
-    if (v.referrer) {
+    if (row.referrer) {
       try {
-        const url = new URL(v.referrer);
-        source = url.hostname;
+        source = new URL(row.referrer).hostname;
       } catch {
         source = '其他';
       }
     }
-    referrerCount.set(source, (referrerCount.get(source) || 0) + 1);
+    referrerCount.set(source, (referrerCount.get(source) || 0) + count);
   }
-
   const referrers = Array.from(referrerCount.entries())
     .map(([source, count]) => ({ source, count }))
     .sort((a, b) => b.count - a.count);
 
-  // WhatsApp 点击统计
-  const [waRow] = await db.select({ count: sql<number>`count(*)` }).from(whatsappClicks)
-    .where(gte(whatsappClicks.created_at, since));
-  const waClicks = Number(waRow?.count || 0);
+  const prod = ((prodRows as Array<{ pv?: number | string; uv?: number | string }>) || [])[0];
+  const productPageViews = Number(prod?.pv || 0);
+  const uniqueProductViewers = Number(prod?.uv || 0);
 
-  // 商品页 PV（路径以 /products/ 开头）
-  const [prodRow] = await db.select({ count: sql<number>`count(*)` }).from(pageViews)
-    .where(and(gte(pageViews.created_at, since), sql`${pageViews.path} LIKE '/products/%'`));
-  const productPageViews = Number(prodRow?.count || 0);
+  const wa = ((waRows as Array<{ clicks?: number | string; uv?: number | string }>) || [])[0];
+  const waClicks = Number(wa?.clicks || 0);
+  const uniqueWaVisitors = Number(wa?.uv || 0);
 
-  // 唯一 WA 点击访客
-  const waVisitorRows = await db.select({ visitor_id: whatsappClicks.visitor_id }).from(whatsappClicks)
-    .where(and(gte(whatsappClicks.created_at, since), isNotNull(whatsappClicks.visitor_id)));
-  const uniqueWaVisitors = new Set(waVisitorRows.map(v => v.visitor_id).filter(Boolean)).size;
-
-  // 转化率 = 唯一 WA 访客 / 商品页 UV（至少有商品页浏览的访客才算有机会转化）
-  const productUvRows = await db.select({ visitor_id: pageViews.visitor_id }).from(pageViews)
-    .where(and(gte(pageViews.created_at, since), isNotNull(pageViews.visitor_id), sql`${pageViews.path} LIKE '/products/%'`));
-  const uniqueProductViewers = new Set(productUvRows.map(v => v.visitor_id).filter(Boolean)).size;
   const conversionRate = uniqueProductViewers > 0 ? (uniqueWaVisitors / uniqueProductViewers) * 100 : 0;
-
-  // 漏斗: Checkout → Paid Order
-  const [checkoutRow] = await db.select({ count: sql<number>`count(*)` }).from(orders)
-    .where(gte(orders.created_at, since));
   const checkoutCount = Number(checkoutRow?.count || 0);
-
-  const [paidRow] = await db.select({ count: sql<number>`count(*)` }).from(orders)
-    .where(and(gte(orders.created_at, since), sql`status IN ('paid', 'completed')`));
   const paidOrderCount = Number(paidRow?.count || 0);
 
-  const totalPv = Number(totalRow?.count || 0);
   const funnelSteps = [
     { label: 'PV', count: totalPv, rate: 100 },
     { label: '商品页浏览', count: productPageViews, rate: totalPv > 0 ? Math.round((productPageViews / totalPv) * 10000) / 100 : 0 },

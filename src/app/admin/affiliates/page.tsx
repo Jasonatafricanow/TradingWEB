@@ -35,7 +35,8 @@ interface AffiliateData {
 interface PayoutData {
   id: string; affiliate_id: string; amount: string;
   commission?: string; status: string; method?: string;
-  note?: string; affiliates?: { nickname?: string; };
+  note?: string; nickname?: string; affiliate_nickname?: string; code?: string;
+  affiliates?: { nickname?: string; };
   created_at: string;
 }
 
@@ -76,10 +77,11 @@ export default function AdminAffiliatesPage() {
     if (!newEmail || !newNickname) return toast.error("请填写邮箱和昵称")
     setCreating(true)
     try {
+      const parsedRate = newRate.trim() === "" ? 5 : Number(newRate)
       const res = await apiFetch("/api/admin/affiliates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: newEmail, nickname: newNickname, rate: parseFloat(newRate) || 5 }),
+        body: JSON.stringify({ email: newEmail, nickname: newNickname, rate: parsedRate }),
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(getErrorMessage(json.error, "添加失败"))
@@ -116,6 +118,7 @@ export default function AdminAffiliatesPage() {
   const pendingReviews = affiliates.filter(a => a.status === "pending");
   const totalEarned = affiliates.reduce((s, a) => s + parseFloat(a.total_earned || "0"), 0);
   const suspicious = affiliates.filter(a => a.status === "suspended");
+  const deactivated = affiliates.filter(a => a.status === "deactivated");
 
   if (loading) {
     return (
@@ -172,7 +175,7 @@ export default function AdminAffiliatesPage() {
             <TabsTrigger value="review">Review ({pendingReviews.length})</TabsTrigger>
             <TabsTrigger value="affiliates">All ({affiliates.length})</TabsTrigger>
             <TabsTrigger value="payouts">Payouts ({payouts.length})</TabsTrigger>
-            <TabsTrigger value="fraud">Deactivated ({suspicious.length})</TabsTrigger>
+            <TabsTrigger value="fraud">Deactivated ({deactivated.length})</TabsTrigger>
           </TabsList>
 
           <TabsContent value="review">
@@ -185,7 +188,7 @@ export default function AdminAffiliatesPage() {
                 </TableRow></TableHeader>
                 <TableBody>{pendingReviews.map(a => (
                   <TableRow key={a.id}>
-                    <TableCell>{a.users?.email || a.user_id?.slice(0, 8)}</TableCell>
+                    <TableCell>{a.email || a.users?.email || a.user_id?.slice(0, 8)}</TableCell>
                     <TableCell>{a.nickname}</TableCell>
                     <TableCell><code className="text-xs">{a.code}</code></TableCell>
                     <TableCell>{new Date(a.created_at).toLocaleDateString()}</TableCell>
@@ -221,9 +224,11 @@ export default function AdminAffiliatesPage() {
                     <TableCell><Badge variant={a.status === "active" ? "default" : "destructive"}>{a.status}</Badge></TableCell>
                     <TableCell className="flex gap-1">
                       <AffiliateCommissionDialog affiliate={a} onSaved={load} />
-                      <Button variant="ghost" size="sm" onClick={() => handleReview(a.id, a.status === "active" ? "suspended" : "active")}>
-                        {a.status === "active" ? "Suspend" : "Activate"}
-                      </Button>
+                      {a.status !== "deactivated" && (
+                        <Button variant="ghost" size="sm" onClick={() => handleReview(a.id, a.status === "active" ? "suspended" : "active")}>
+                          {a.status === "active" ? "Suspend" : "Activate"}
+                        </Button>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}</TableBody></Table>
@@ -241,7 +246,7 @@ export default function AdminAffiliatesPage() {
                 </TableRow></TableHeader>
                 <TableBody>{payouts.map(p => (
                   <TableRow key={p.id}>
-                    <TableCell>{p.affiliates?.nickname || p.affiliate_id?.slice(0, 8)}</TableCell>
+                    <TableCell>{p.nickname || p.affiliate_nickname || p.affiliates?.nickname || p.affiliate_id?.slice(0, 8)}</TableCell>
                     <TableCell>${formatMoney(p.commission || p.amount)}</TableCell>
                     <TableCell><Badge variant={p.status === "pending" ? "outline" : "default"}>{p.status}</Badge></TableCell>
                     <TableCell>{new Date(p.created_at).toLocaleDateString()}</TableCell>

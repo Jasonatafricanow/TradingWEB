@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
-import { listCustomers, getCustomerDetail } from "@/services/admin/customer-service"
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
+import { listCustomers } from "@/services/admin/customer-service"
 import { db } from "@/lib/db"
 import { users } from "@/storage/database/shared/schema"
 import { eq } from "drizzle-orm"
@@ -10,6 +11,8 @@ import { randomUUID } from "node:crypto"
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator", "support"]);
+    const user = await requireUser(request);
+    const storeId = await resolveStaffStoreScope(user);
     const params = request.nextUrl.searchParams;
     const page = Math.max(1, Math.trunc(Number(params.get("page")) || 1));
     const pageSize = Math.min(200, Math.max(1, Math.trunc(Number(params.get("pageSize")) || 50)));
@@ -18,6 +21,7 @@ export async function GET(request: NextRequest) {
       limit: pageSize,
       offset: (page - 1) * pageSize,
       search: search || undefined,
+      storeId,
     })
     return NextResponse.json({ ...result, page, pageSize })
   } catch (err) { return errorResponse(err) }
@@ -52,7 +56,16 @@ export async function POST(request: NextRequest) {
     })
 
     const [data] = await db
-      .select()
+      .select({
+        id: users.id,
+        email: users.email,
+        name: users.name,
+        phone: users.phone,
+        avatar_url: users.avatar_url,
+        is_active: users.is_active,
+        created_at: users.created_at,
+        updated_at: users.updated_at,
+      })
       .from(users)
       .where(eq(users.id, id))
       .limit(1)

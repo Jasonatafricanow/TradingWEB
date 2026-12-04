@@ -22,10 +22,13 @@ import { useI18n } from "@/contexts/i18n-context";
 interface DashboardStats {
   todayOrders: number;
   todayRevenue: number;
+  todayRevenueByCurrency?: Record<string, number>;
   monthOrders: number;
   monthRevenue: number;
+  monthRevenueByCurrency?: Record<string, number>;
   monthPending: number;
   yearRevenue: number;
+  yearRevenueByCurrency?: Record<string, number>;
   totalCustomers: number;
   pendingFulfillment: number;
   pendingRefunds: number;
@@ -33,6 +36,8 @@ interface DashboardStats {
   failedImportJobs: number;
   runningImportSessions: number;
   todayPosRevenue: number;
+  todayPosRevenueByCurrency?: Record<string, number>;
+  baseCurrency?: string;
   offlinePendingOrders: number;
   todayDelivery: number;
   deliveryFailed: number;
@@ -49,6 +54,7 @@ interface DashboardStats {
     order_no: string;
     status: string;
     total_amount: string;
+    currency?: string;
     buyer_email: string | null;
     created_at: string;
   }[];
@@ -75,7 +81,17 @@ const statusColor: Record<string, string> = {
 const orderColumns: ColumnDef<DashboardStats["recentOrders"][0]>[] = [
   { header: "Order", accessor: (r) => <span className="font-mono text-xs">{r.order_no}</span> },
   { header: "Buyer", accessor: (r) => <span className="text-xs">{r.buyer_email || "—"}</span> },
-  { header: "Amount", accessor: (r) => <span className="font-medium">${r.total_amount}</span> },
+  {
+    header: "Amount",
+    accessor: (r) => {
+      const code = String(r.currency || "USD").toUpperCase();
+      return (
+        <span className="font-medium">
+          {code === "USD" ? `$${formatMoney(r.total_amount)}` : formatMoney(r.total_amount, { currency: code })}
+        </span>
+      );
+    },
+  },
   {
     header: "Status",
     accessor: (r) => (

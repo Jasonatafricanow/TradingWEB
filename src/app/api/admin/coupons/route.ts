@@ -27,18 +27,54 @@ export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const body = await request.json()
-    const { code, type, value, min_order_amount, max_discount, usage_limit, expires_at, description } = body
+    const {
+      code,
+      type,
+      value,
+      min_order_amount,
+      max_discount,
+      usage_limit,
+      starts_at,
+      expires_at,
+      campaign_source,
+      campaign_name,
+      customer_segment,
+      description,
+      is_active,
+    } = body
 
-    if (!code || !type || !value) {
+    if (!code || !type || value === undefined || value === null || value === "") {
       return NextResponse.json({ error: "code, type, and value are required" }, { status: 400 })
     }
 
-    const data = await createCoupon({ code, type, value, min_order_amount, max_discount, usage_limit, expires_at, description })
+    const data = await createCoupon({
+      code,
+      type,
+      value,
+      min_order_amount,
+      max_discount,
+      usage_limit,
+      starts_at,
+      expires_at,
+      campaign_source,
+      campaign_name,
+      customer_segment,
+      description,
+      is_active,
+    })
     const actor = await requireUser(request)
     await logActionSafely({
       userId: actor.id, action: "coupon.create", entityType: "coupon",
       entityId: (data as { id?: string } | null)?.id,
-      details: { code, type, value, usage_limit: usage_limit ?? null, expires_at: expires_at ?? null },
+      details: {
+        code, type, value,
+        usage_limit: usage_limit ?? null,
+        starts_at: starts_at ?? null,
+        expires_at: expires_at ?? null,
+        campaign_source: campaign_source ?? null,
+        campaign_name: campaign_name ?? null,
+        customer_segment: customer_segment ?? null,
+      },
     })
     return NextResponse.json({ data })
   } catch (err) {
