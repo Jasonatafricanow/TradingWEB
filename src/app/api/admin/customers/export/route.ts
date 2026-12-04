@@ -1,22 +1,42 @@
 import { csvStream } from "@/lib/csv";
 import { NextRequest, NextResponse } from "next/server";
-import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
+import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import { db } from "@/lib/db";
+import {
+  buildUsdConversionSql,
+  netOrderRevenueExpr,
+  paidOrderCondition,
+} from "@/services/orders/paid-criteria";
+import { getEffectiveExchangeRates } from "@/services/exchange-rate-service";
 
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request);
+    const storeId = await resolveStaffStoreScope(user);
     const tier = request.nextUrl.searchParams.get("tier") || "";
 
+    const { rates } = await getEffectiveExchangeRates();
+    const paid = paidOrderCondition();
+    const net = netOrderRevenueExpr();
+    const usdSpentSql = buildUsdConversionSql(net, "currency", rates);
+
     const contact = "(c.phone != '' OR c.whatsapp != '' OR c.email != '')";
+    const nonVip = "c.total_orders > 0 AND c.total_orders < 5 AND c.total_spent < 500";
     const tierWhere: Record<string, string> = {
       vip: `(c.total_orders >= 5 OR c.total_spent >= 500) AND ${contact}`,
-      active: `c.last_order_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) AND c.total_orders > 0 AND c.total_orders < 5 AND c.total_spent < 500 AND ${contact}`,
+      active: `c.last_order_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) AND ${nonVip} AND ${contact}`,
       new: `c.total_orders = 0 AND ${contact}`,
-      at_risk: `c.last_order_at < DATE_SUB(NOW(), INTERVAL 30 DAY) AND c.last_order_at >= DATE_SUB(NOW(), INTERVAL 90 DAY) AND ${contact}`,
-      lost: `c.last_order_at < DATE_SUB(NOW(), INTERVAL 90 DAY) AND ${contact}`,
+      at_risk: `c.last_order_at < DATE_SUB(NOW(), INTERVAL 30 DAY) AND c.last_order_at >= DATE_SUB(NOW(), INTERVAL 90 DAY) AND ${nonVip} AND ${contact}`,
+      lost: `c.last_order_at < DATE_SUB(NOW(), INTERVAL 90 DAY) AND ${nonVip} AND ${contact}`,
     };
     const where = tierWhere[tier] ? `WHERE ${tierWhere[tier]}` : "";
+    const storeOrderClause = storeId ? " AND store_id = ?" : "";
+    const storeUserClause = storeId
+      ? " WHERE EXISTS (SELECT 1 FROM orders so WHERE so.user_id = u.id AND so.store_id = ?)"
+      : "";
+    const storeParams = storeId ? [storeId, storeId] : [];
 
     // One aggregate per page instead of three correlated subqueries per user;
     // ascending (created_at, id) keeps offsets stable while new users sign up.
@@ -29,17 +49,23 @@ export async function GET(request: NextRequest) {
           FROM users u
           LEFT JOIN profiles p ON u.email = p.email
           LEFT JOIN (
-            SELECT user_id, COUNT(*) AS total_orders, CAST(SUM(total_amount) AS DECIMAL(12,2)) AS total_spent, MAX(created_at) AS last_order_at
-            FROM orders GROUP BY user_id
-          ) o ON o.user_id = u.id
+            SELECT user_id,
+              COUNT(*) AS total_orders,
+              CAST(COALESCE(SUM(${usdSpentSql}), 0) AS DECIMAL(12,2)) AS total_spent,
+              MAX(created_at) AS last_order_at
+            FROM orders
+            WHERE ${paid}${storeOrderClause}
+            GROUP BY user_id
+          ) o ON o.user_id = u.id${storeUserClause}
         ) c ${where}
         ORDER BY c.created_at ASC, c.id ASC
-        LIMIT ${Math.trunc(limit)} OFFSET ${Math.trunc(offset)}`
+        LIMIT ${Math.trunc(limit)} OFFSET ${Math.trunc(offset)}`,
+        storeParams,
       );
       return ((rows as Record<string, unknown>[]) || []).map(customerRow);
     };
 
-    const headers = ["Email", "Name", "Phone", "WhatsApp", "Total Orders", "Total Spent", "Last Order At", "Tags", "Tier"];
+    const headers = ["Email", "Name", "Phone", "WhatsApp", "Total Orders", "Total Spent (USD)", "Last Order At", "Tags", "Tier"];
     const filename = tierWhere[tier] ? `customers-${tier}.csv` : "customers-all.csv";
 
     return new NextResponse(csvStream(headers, fetchPage), {

@@ -63,7 +63,9 @@ export async function updateTier(id: string, input: Partial<TierInfo>) {
     if (input.discount_starts_at !== undefined) updateData.discount_starts_at = input.discount_starts_at;
     if (input.discount_ends_at !== undefined) updateData.discount_ends_at = input.discount_ends_at;
 
-    await db.update(membershipTiers).set(updateData).where(eq(membershipTiers.id, id));
+    if (Object.keys(updateData).length > 0) {
+      await db.update(membershipTiers).set(updateData).where(eq(membershipTiers.id, id));
+    }
     const [data] = await db.select().from(membershipTiers).where(eq(membershipTiers.id, id)).limit(1);
     return data;
   } catch (error) {

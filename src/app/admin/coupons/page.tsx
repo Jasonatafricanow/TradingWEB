@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { useI18n } from "@/contexts/i18n-context"
+import { translate } from "@/i18n"
 import { apiFetch } from "@/lib/client-api"
 import { formatMoney } from "@/lib/format"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -58,6 +59,7 @@ export default function AdminCouponsPage() {
   const [minAmount, setMinAmount] = useState("0")
   const [maxDiscount, setMaxDiscount] = useState("")
   const [usageLimit, setUsageLimit] = useState("0")
+  const [startsAt, setStartsAt] = useState("")
   const [expiresAt, setExpiresAt] = useState("")
   const [description, setDescription] = useState("")
   const [campaignSource, setCampaignSource] = useState("")
@@ -66,6 +68,17 @@ export default function AdminCouponsPage() {
   const [batchDialogOpen, setBatchDialogOpen] = useState(false)
   const [batchPrefix, setBatchPrefix] = useState("")
   const [batchCount, setBatchCount] = useState("10")
+  const [batchType, setBatchType] = useState<"percentage" | "fixed">("percentage")
+  const [batchValue, setBatchValue] = useState("")
+  const [batchMinAmount, setBatchMinAmount] = useState("0")
+  const [batchMaxDiscount, setBatchMaxDiscount] = useState("")
+  const [batchUsageLimit, setBatchUsageLimit] = useState("1")
+  const [batchStartsAt, setBatchStartsAt] = useState("")
+  const [batchExpiresAt, setBatchExpiresAt] = useState("")
+  const [batchCampaignSource, setBatchCampaignSource] = useState("")
+  const [batchCampaignName, setBatchCampaignName] = useState("")
+  const [batchCustomerSegment, setBatchCustomerSegment] = useState("")
+  const [batchDescription, setBatchDescription] = useState("")
   const [batchResult, setBatchResult] = useState<{ created: number; codes?: string[] } | null>(null)
   const [bulkOpen, setBulkOpen] = useState(false)
   const [bulkActive, setBulkActive] = useState(true)
@@ -108,6 +121,7 @@ export default function AdminCouponsPage() {
           code, type, value, min_order_amount: minAmount,
           max_discount: maxDiscount || undefined,
           usage_limit: parseInt(usageLimit) || 0,
+          starts_at: startsAt || undefined,
           expires_at: expiresAt || undefined, description,
           campaign_source: campaignSource || undefined,
           campaign_name: campaignName || undefined,
@@ -196,9 +210,112 @@ export default function AdminCouponsPage() {
     toast.success("已复制: " + code)
   }
 
+  const renderCouponFields = (f: {
+    type: "percentage" | "fixed"
+    setType: (v: "percentage" | "fixed") => void
+    value: string
+    setValue: (v: string) => void
+    minAmount: string
+    setMinAmount: (v: string) => void
+    maxDiscount: string
+    setMaxDiscount: (v: string) => void
+    usageLimit: string
+    setUsageLimit: (v: string) => void
+    startsAt: string
+    setStartsAt: (v: string) => void
+    expiresAt: string
+    setExpiresAt: (v: string) => void
+    description: string
+    setDescription: (v: string) => void
+    campaignSource: string
+    setCampaignSource: (v: string) => void
+    campaignName: string
+    setCampaignName: (v: string) => void
+    customerSegment: string
+    setCustomerSegment: (v: string) => void
+  }) => (
+    <>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <Label>类型</Label>
+          <Select value={f.type} onValueChange={(v: string) => f.setType(v as "percentage" | "fixed")}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="percentage">百分比 (%)</SelectItem>
+              <SelectItem value="fixed">固定金额 ($)</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label>折扣值</Label>
+          <Input type="number" value={f.value} onChange={(e) => f.setValue(e.target.value)} placeholder={f.type === "percentage" ? "如: 10" : "如: 5.00"} />
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <Label>最低订单金额</Label>
+          <Input type="number" value={f.minAmount} onChange={(e) => f.setMinAmount(e.target.value)} />
+        </div>
+        <div>
+          <Label>最大折扣（百分比时）</Label>
+          <Input type="number" value={f.maxDiscount} onChange={(e) => f.setMaxDiscount(e.target.value)} placeholder="不限制" />
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <Label>使用上限（0=不限）</Label>
+          <Input type="number" value={f.usageLimit} onChange={(e) => f.setUsageLimit(e.target.value)} />
+        </div>
+        <div>
+          <Label>{translate("zh", "validity.starts")}</Label>
+          <Input type="date" value={f.startsAt} onChange={(e) => f.setStartsAt(e.target.value)} />
+        </div>
+      </div>
+      <div>
+        <Label>过期时间</Label>
+        <Input type="date" value={f.expiresAt} onChange={(e) => f.setExpiresAt(e.target.value)} />
+      </div>
+      <div>
+        <Label>描述</Label>
+        <Input value={f.description} onChange={(e) => f.setDescription(e.target.value)} placeholder="可选" />
+      </div>
+      <div>
+        <Label>活动来源</Label>
+        <Select value={f.campaignSource} onValueChange={(v) => f.setCampaignSource(v === "__none__" ? "" : v)}>
+          <SelectTrigger><SelectValue placeholder="不指定" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__none__">不指定</SelectItem>
+            <SelectItem value="instagram">Instagram</SelectItem>
+            <SelectItem value="whatsapp">WhatsApp</SelectItem>
+            <SelectItem value="facebook">Facebook</SelectItem>
+            <SelectItem value="email">Email</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div>
+        <Label>活动名称</Label>
+        <Input value={f.campaignName} onChange={(e) => f.setCampaignName(e.target.value)} placeholder="例如：July VIP Sale" />
+      </div>
+      <div>
+        <Label>客户分层</Label>
+        <Select value={f.customerSegment} onValueChange={(v) => f.setCustomerSegment(v === "__none__" ? "" : v)}>
+          <SelectTrigger><SelectValue placeholder="不限制" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__none__">不限制</SelectItem>
+            <SelectItem value="vip">VIP</SelectItem>
+            <SelectItem value="active">Active</SelectItem>
+            <SelectItem value="new">New</SelectItem>
+            <SelectItem value="at_risk">At Risk</SelectItem>
+            <SelectItem value="lost">Lost</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+    </>
+  )
+
   if (loading) {
     return (
-      <div className="flex"><div className="flex-1 p-8 space-y-4">
+      <div className="flex min-w-0"><div className="flex-1 min-w-0 p-6 lg:p-8 space-y-4">
           <div className="flex items-center justify-between mb-6">
             <Skeleton className="h-8 w-48" />
             <div className="flex gap-2">
@@ -214,15 +331,15 @@ export default function AdminCouponsPage() {
 
   
   return (
-    <div className="flex"><div className="flex-1 p-8">
-        <div className="flex items-center justify-between mb-8">
-          <div>
-            <h1 className="text-2xl font-bold flex items-center gap-2">
-              <Tag className="h-6 w-6" /> 优惠券管理
+    <div className="flex min-w-0"><div className="flex-1 min-w-0 p-6 lg:p-8">
+        <div className="flex flex-wrap items-start justify-between gap-4 mb-8">
+          <div className="min-w-0 shrink-0">
+            <h1 className="text-2xl font-bold flex items-center gap-2 whitespace-nowrap">
+              <Tag className="h-6 w-6 shrink-0" /> 优惠券管理
             </h1>
             <p className="text-muted-foreground mt-1">创建和管理折扣码、优惠券</p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" onClick={loadCoupons}>
               <ArrowsClockwise className="h-4 w-4 mr-1" /> 刷新
             </Button>
@@ -238,84 +355,20 @@ export default function AdminCouponsPage() {
               <DialogTrigger asChild>
                 <Button size="sm"><Plus className="h-4 w-4 mr-1" /> 创建优惠券</Button>
               </DialogTrigger>
-              <DialogContent className="max-w-md">
+              <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
                 <DialogHeader><DialogTitle>创建优惠券</DialogTitle></DialogHeader>
                 <div className="space-y-3">
                   <div>
                     <Label>优惠码</Label>
                     <Input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="如: WELCOME10" />
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <Label>类型</Label>
-                      <Select value={type} onValueChange={(v: string) => setType(v as "percentage" | "fixed")}>
-                        <SelectTrigger><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="percentage">百分比 (%)</SelectItem>
-                          <SelectItem value="fixed">固定金额 ($)</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div>
-                      <Label>折扣值</Label>
-                      <Input type="number" value={value} onChange={(e) => setValue(e.target.value)} placeholder={type === "percentage" ? "如: 10" : "如: 5.00"} />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <Label>最低订单金额</Label>
-                      <Input type="number" value={minAmount} onChange={(e) => setMinAmount(e.target.value)} />
-                    </div>
-                    <div>
-                      <Label>最大折扣（百分比时）</Label>
-                      <Input type="number" value={maxDiscount} onChange={(e) => setMaxDiscount(e.target.value)} placeholder="不限制" />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <Label>使用上限（0=不限）</Label>
-                      <Input type="number" value={usageLimit} onChange={(e) => setUsageLimit(e.target.value)} />
-                    </div>
-                    <div>
-                      <Label>过期时间</Label>
-                      <Input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
-                    </div>
-                  </div>
-                  <div>
-                    <Label>描述</Label>
-                    <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="可选" />
-                  </div>
-                  <div>
-                    <Label>活动来源</Label>
-                    <Select value={campaignSource} onValueChange={(v) => setCampaignSource(v === "__none__" ? "" : v)}>
-                      <SelectTrigger><SelectValue placeholder="不指定" /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__none__">不指定</SelectItem>
-                        <SelectItem value="instagram">Instagram</SelectItem>
-                        <SelectItem value="whatsapp">WhatsApp</SelectItem>
-                        <SelectItem value="facebook">Facebook</SelectItem>
-                        <SelectItem value="email">Email</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div>
-                    <Label>活动名称</Label>
-                    <Input value={campaignName} onChange={(e) => setCampaignName(e.target.value)} placeholder="例如：July VIP Sale" />
-                  </div>
-                  <div>
-                    <Label>客户分层</Label>
-                    <Select value={customerSegment} onValueChange={(v) => setCustomerSegment(v === "__none__" ? "" : v)}>
-                      <SelectTrigger><SelectValue placeholder="不限制" /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__none__">不限制</SelectItem>
-                        <SelectItem value="vip">VIP</SelectItem>
-                        <SelectItem value="active">Active</SelectItem>
-                        <SelectItem value="new">New</SelectItem>
-                        <SelectItem value="at_risk">At Risk</SelectItem>
-                        <SelectItem value="lost">Lost</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
+                  {renderCouponFields({
+                    type, setType, value, setValue, minAmount, setMinAmount,
+                    maxDiscount, setMaxDiscount, usageLimit, setUsageLimit,
+                    startsAt, setStartsAt, expiresAt, setExpiresAt,
+                    description, setDescription, campaignSource, setCampaignSource,
+                    campaignName, setCampaignName, customerSegment, setCustomerSegment,
+                  })}
                   <Button onClick={handleAdd} className="w-full">创建优惠券</Button>
                 </div>
               </DialogContent>
@@ -323,7 +376,7 @@ export default function AdminCouponsPage() {
 
             {/* Batch Generation Dialog */}
             <Dialog open={batchDialogOpen} onOpenChange={(open) => { setBatchDialogOpen(open); if (!open) setBatchResult(null); }}>
-              <DialogContent className="max-w-md">
+              <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
                 <DialogHeader><DialogTitle>批量生成优惠券</DialogTitle></DialogHeader>
                 {batchResult ? (
                   <div className="space-y-3">
@@ -351,31 +404,52 @@ export default function AdminCouponsPage() {
                       </div>
                       <div>
                         <Label>数量</Label>
-                        <Input type="number" value={batchCount} onChange={(e) => setBatchCount(e.target.value)} min="1" max="100" />
+                        <Input type="number" value={batchCount} onChange={(e) => setBatchCount(e.target.value)} min="1" max="500" />
                       </div>
                     </div>
+                    {renderCouponFields({
+                      type: batchType, setType: setBatchType,
+                      value: batchValue, setValue: setBatchValue,
+                      minAmount: batchMinAmount, setMinAmount: setBatchMinAmount,
+                      maxDiscount: batchMaxDiscount, setMaxDiscount: setBatchMaxDiscount,
+                      usageLimit: batchUsageLimit, setUsageLimit: setBatchUsageLimit,
+                      startsAt: batchStartsAt, setStartsAt: setBatchStartsAt,
+                      expiresAt: batchExpiresAt, setExpiresAt: setBatchExpiresAt,
+                      description: batchDescription, setDescription: setBatchDescription,
+                      campaignSource: batchCampaignSource, setCampaignSource: setBatchCampaignSource,
+                      campaignName: batchCampaignName, setCampaignName: setBatchCampaignName,
+                      customerSegment: batchCustomerSegment, setCustomerSegment: setBatchCustomerSegment,
+                    })}
                     <Button onClick={async () => {
                       if (!batchPrefix.trim()) { toast.error("请输入前缀"); return; }
-                      const count = parseInt(batchCount) || 10;
-                      if (count < 1 || count > 100) { toast.error("数量在 1-100 之间"); return; }
+                      const count = parseInt(batchCount, 10);
+                      if (!Number.isInteger(count) || count < 1 || count > 500) { toast.error(t("checkout.coupon_invalid")); return; }
+                      const numericVal = Number(batchValue);
+                      if (!batchValue.trim() || !Number.isFinite(numericVal) || numericVal <= 0 || (batchType === "percentage" && numericVal > 100)) {
+                        toast.error(t("checkout.coupon_invalid"));
+                        return;
+                      }
                       try {
                         const res = await apiFetch("/api/admin/coupons/batch", {
                           method: "POST",
                           body: JSON.stringify({
                             prefix: batchPrefix.trim(),
                             count,
-                            type, value, min_order_amount: minAmount,
-                            max_discount: maxDiscount || undefined,
-                            usage_limit: parseInt(usageLimit) || 0,
-                            expires_at: expiresAt || undefined,
-                            campaign_source: campaignSource || undefined,
-                            campaign_name: campaignName || undefined,
-                            customer_segment: customerSegment || undefined,
-                            description,
+                            type: batchType,
+                            value: batchValue,
+                            min_order_amount: batchMinAmount || "0",
+                            max_discount: batchMaxDiscount || undefined,
+                            usage_limit: parseInt(batchUsageLimit, 10) || 0,
+                            starts_at: batchStartsAt || undefined,
+                            expires_at: batchExpiresAt || undefined,
+                            campaign_source: batchCampaignSource || undefined,
+                            campaign_name: batchCampaignName || undefined,
+                            customer_segment: batchCustomerSegment || undefined,
+                            description: batchDescription || undefined,
                           }),
                         });
                         const json = await res.json();
-                        if (!res.ok) throw new Error(json.error || "批量生成失败");
+                        if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? "批量生成失败");
                         setBatchResult(json);
                         loadCoupons();
                       } catch (err) {
@@ -389,7 +463,7 @@ export default function AdminCouponsPage() {
 
             {/* Bulk Enable/Disable Dialog */}
             <Dialog open={bulkOpen} onOpenChange={setBulkOpen}>
-              <DialogContent className="max-w-md">
+              <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
                 <DialogHeader><DialogTitle>批量启用/禁用优惠券</DialogTitle></DialogHeader>
                 <div className="space-y-3">
                   <div>
@@ -433,7 +507,7 @@ export default function AdminCouponsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 mb-4">
-          <div className="relative w-80">
+          <div className="relative w-full sm:w-80">
             <MagnifyingGlass className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
               placeholder="搜索优惠码 / 描述 / 活动"
@@ -527,8 +601,9 @@ export default function AdminCouponsPage() {
             },
             {
               header: "操作",
+              className: "whitespace-nowrap",
               accessor: (c) => (
-                <div className="flex gap-1">
+                <div className="flex items-center gap-1 whitespace-nowrap">
                   <Button variant="ghost" size="sm" onClick={() => handleCopy(c.code || "")} title="复制">
                     <Copy className="h-4 w-4" />
                   </Button>
@@ -546,17 +621,19 @@ export default function AdminCouponsPage() {
           return loading && coupons.length === 0 ? (
             <Skeleton className="h-64 w-full rounded-lg" />
           ) : (
-            <DataTable
-              data={coupons}
-              columns={columns}
-              keyExtractor={(c) => c.id}
-              pagination={{
-                page,
-                pageSize: COUPON_PAGE_SIZE,
-                total,
-                onPageChange: setPage,
-              }}
-            />
+            <div className="w-full min-w-0 overflow-x-auto">
+              <DataTable
+                data={coupons}
+                columns={columns}
+                keyExtractor={(c) => c.id}
+                pagination={{
+                  page,
+                  pageSize: COUPON_PAGE_SIZE,
+                  total,
+                  onPageChange: setPage,
+                }}
+              />
+            </div>
           );
         })()}
       </div>

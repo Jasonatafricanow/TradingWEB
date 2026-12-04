@@ -31,7 +31,7 @@ export default function CustomerDetailPage() {
         const j = await r.json().catch(() => ({}))
         if (!r.ok || j.error) throw new Error(j.error || "加载失败")
         setData(j.data)
-        setTagInput(j.data?.tags || "")
+        setTagInput(j.data?.info?.tags ?? j.data?.tags ?? "")
       })
       .catch((err) => { toast.error(err instanceof Error ? err.message : "加载失败") })
       .finally(() => setLoading(false))
@@ -57,7 +57,12 @@ export default function CustomerDetailPage() {
     <div className="flex"><div className="flex-1 p-8"><div className="flex flex-col items-center justify-center min-h-[40vh]"><UserMinus className="h-16 w-16 text-muted-foreground/30 mb-4" /><p className="text-muted-foreground">客户未找到</p></div></div></div>
   )
 
-  const { info, orders, membership, addresses } = data
+  const info = data.info ?? data
+  const orders = Array.isArray(data.orders) ? data.orders : []
+  const membership = data.membership ?? null
+  const addresses = Array.isArray(data.addresses) ? data.addresses : []
+  const spentByCurrency = (info.spent_by_currency ?? data.spent_by_currency ?? {}) as Record<string, number>
+  const spentCurrencyEntries = Object.entries(spentByCurrency).filter(([, amt]) => Number(amt) > 0)
 
   const statusLabels: Record<string, string> = {
     pending: "待支付", paid: "已支付", processing: "处理中",
@@ -123,8 +128,18 @@ export default function CustomerDetailPage() {
             </CardContent>
           </Card>
 
-          <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground flex items-center gap-1"><ShoppingBag className="h-3 w-3" /> 总订单</CardTitle></CardHeader><CardContent><div className="text-2xl font-bold">{info.total_orders}</div></CardContent></Card>
-          <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground flex items-center gap-1"><CurrencyDollar className="h-3 w-3" /> 总消费</CardTitle></CardHeader><CardContent><div className="text-2xl font-bold text-green-600">${formatMoney(info.total_spent)}</div></CardContent></Card>
+          <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground flex items-center gap-1"><ShoppingBag className="h-3 w-3" /> 总订单</CardTitle></CardHeader><CardContent><div className="text-2xl font-bold">{info.total_orders ?? 0}</div></CardContent></Card>
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground flex items-center gap-1"><CurrencyDollar className="h-3 w-3" /> 总消费</CardTitle></CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold text-green-600">${formatMoney(info.total_spent)}</div>
+              {spentCurrencyEntries.some(([c]) => c !== "USD") && (
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {spentCurrencyEntries.map(([c, amt]) => `${c} ${formatMoney(amt)}`).join(" · ")}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </div>
 
         {/* 地址 */}
@@ -157,7 +172,7 @@ export default function CustomerDetailPage() {
             <div className="divide-y">
               {orders.length === 0 ? (
                 <div className="p-6 text-center text-muted-foreground text-sm">暂无订单</div>
-              ) : orders.map((order: { id: string; order_no?: string; total_amount?: string; status: string; payment_method?: string; created_at: string; order_items?: { product_title: string }[] }) => (
+              ) : orders.map((order: { id: string; order_no?: string; total_amount?: string; currency?: string; status: string; payment_method?: string; created_at: string; order_items?: { product_title: string }[] }) => (
                 <div key={order.id} className="p-4 flex items-center justify-between hover:bg-gray-50">
                   <div>
                     <div className="flex items-center gap-2">
@@ -176,8 +191,12 @@ export default function CustomerDetailPage() {
                     )}
                   </div>
                   <div className="text-right">
-                    <div className="font-bold">${formatMoney(order.total_amount)}</div>
-                    <Link href={`/orders/${order.id}`} className="text-xs text-blue-600 hover:underline">查看</Link>
+                    <div className="font-bold">
+                      {order.currency && order.currency.toUpperCase() !== "USD"
+                        ? formatMoney(order.total_amount, { currency: order.currency.toUpperCase() })
+                        : `$${formatMoney(order.total_amount)}`}
+                    </div>
+                    <Link href={`/admin/orders/${order.id}`} className="text-xs text-blue-600 hover:underline">查看</Link>
                   </div>
                 </div>
               ))}

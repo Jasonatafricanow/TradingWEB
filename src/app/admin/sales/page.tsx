@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
+import { useI18n } from "@/contexts/i18n-context"
 import { apiFetch } from "@/lib/client-api"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -26,6 +27,8 @@ interface SalesSummary {
   totalRefunds: number
   refundRate: number
   avgOrderValue: number
+  baseCurrency?: string
+  byCurrency?: Array<{ currency: string; revenue: number; orders: number; refunds: number }>
 }
 
 interface ProductRank {
@@ -53,6 +56,7 @@ interface ChannelBreakdown {
 }
 
 export default function AdminSalesPage() {
+  const { t } = useI18n()
   const [days, setDays] = useState("30")
   const [summary, setSummary] = useState<SalesSummary | null>(null)
   const [ranks, setRanks] = useState<ProductRank[]>([])
@@ -165,6 +169,11 @@ export default function AdminSalesPage() {
               <div className="text-2xl font-bold text-green-600">
                 ${formatMoney(summary?.totalRevenue) || "0.00"}
               </div>
+              {summary?.byCurrency && summary.byCurrency.some((c) => c.currency !== "USD") && (
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {summary.byCurrency.map((c) => `${c.currency} ${formatMoney(c.revenue)}`).join(" · ")}
+                </div>
+              )}
             </CardContent>
           </Card>
           <Card>
@@ -317,7 +326,11 @@ export default function AdminSalesPage() {
                       <TableCell className="font-medium">{item.product_title}</TableCell>
                       <TableCell>
                         <Badge variant="outline">
-                          {item.product_type === "service" ? "咨询服务" : "虚拟商品"}
+                          {item.product_type === "physical"
+                            ? t("filter.physical")
+                            : item.product_type === "service"
+                              ? "咨询服务"
+                              : "虚拟商品"}
                         </Badge>
                       </TableCell>
                       <TableCell>{item.total_quantity}</TableCell>

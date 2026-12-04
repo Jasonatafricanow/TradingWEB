@@ -4,6 +4,7 @@ import { products, productReviews } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 import { IS_DEMO_MODE } from '@/config/constants';
 import { demoReviews, demoProduct } from '@/lib/demo/catalog';
+import { NotFoundError } from '@/lib/errors';
 
 /** 演示模式下新提交的评价（进程内保存，便于演示提交后立即看到） */
 const demoSubmitted: Array<Record<string, unknown>> = [];
@@ -145,10 +146,11 @@ export async function listAllReviews(options: {
 }
 
 export async function approveReview(id: string, approved: boolean) {
-  try {
-    await db.update(productReviews).set({ is_approved: approved } ).where(eq(productReviews.id, id));
-  } catch (error) {
-    throw error;
+  const result = await db.update(productReviews).set({ is_approved: approved }).where(eq(productReviews.id, id));
+  const header = Array.isArray(result) ? result[0] : result;
+  const affected = Number((header as { affectedRows?: number } | undefined)?.affectedRows ?? 0);
+  if (affected === 0) {
+    throw new NotFoundError('Review not found');
   }
 }
 

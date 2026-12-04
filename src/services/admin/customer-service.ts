@@ -1,21 +1,34 @@
 ﻿import { db } from '@/lib/db';
-import { eq, desc } from 'drizzle-orm';
-import { orders, profiles } from '@/storage/database/shared/schema';
+import { and, desc, eq, inArray } from 'drizzle-orm';
+import {
+  customerAddresses,
+  membershipTiers,
+  orderItems,
+  orders,
+  userMemberships,
+} from '@/storage/database/shared/schema';
+import {
+  aggregateCurrencyAmounts,
+  buildUsdConversionSql,
+  netOrderRevenueExpr,
+  paidOrderCondition,
+} from '@/services/orders/paid-criteria';
+import { getEffectiveExchangeRates } from '@/services/exchange-rate-service';
 
-/** 根据订单数据计算客户分层 */
+/** 根据订单数据计算客户分层（消费额以 USD 为基准） */
 export function computeCustomerTier(params: {
   totalOrders: number;
   totalSpent: number;
   lastOrderAt: Date | string | null;
   createdAt: Date | string | null;
 }): string {
-  const { totalOrders, totalSpent, lastOrderAt, createdAt } = params;
+  const { totalOrders, totalSpent, lastOrderAt } = params;
   const spent = Number(totalSpent) || 0;
   const ordersCount = Number(totalOrders) || 0;
 
   if (ordersCount === 0) return 'new';
 
-  // VIP: 消费 ≥$500 或 ≥5 单
+  // VIP: 消费 ≥$500 USD 或 ≥5 单有效成交订单
   if (spent >= 500 || ordersCount >= 5) return 'vip';
 
   // Active: 30 天内有订单
@@ -39,6 +52,7 @@ export async function listCustomers(options?: {
   limit?: number;
   offset?: number;
   search?: string;
+  storeId?: string | null;
 }) {
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) {
@@ -50,43 +64,85 @@ export async function listCustomers(options?: {
     }
     const lim = Math.min(200, Math.max(1, options?.limit ?? 50));
     const off = Math.max(0, options?.offset ?? 0);
-    return { data: rows.slice(off, off+lim), total: rows.length, error: null } as never;
+    return { data: rows.slice(off, off + lim), total: rows.length, error: null } as never;
   }
   const limit = Math.min(200, Math.max(1, options?.limit ?? 50));
   const offset = Math.max(0, options?.offset ?? 0);
   const search = options?.search?.trim();
-  const searchClause = search ? ` AND (u.email LIKE ? OR u.name LIKE ? OR u.id LIKE ?)` : "";
+  const storeId = options?.storeId ?? null;
+  const searchClause = search ? ` AND (u.email LIKE ? OR u.name LIKE ? OR u.id LIKE ?)` : '';
   const searchParams = search ? [`%${search}%`, `%${search}%`, `%${search}%`] : [];
+  const storeExistsClause = storeId
+    ? ` AND EXISTS (SELECT 1 FROM orders so WHERE so.user_id = u.id AND so.store_id = ?)`
+    : '';
+  const storeOrderClause = storeId ? ` AND o.store_id = ?` : '';
+  const storeParams = storeId ? [storeId] : [];
+  const paidO = paidOrderCondition('o');
+  const netO = netOrderRevenueExpr('o');
+  const { rates } = await getEffectiveExchangeRates();
+  const usdO = buildUsdConversionSql(netO, 'o.currency', rates);
+
   try {
     try {
       const [countRows] = await db.$client.execute(
-        `SELECT COUNT(*) AS total FROM users u WHERE 1=1${searchClause}`,
-        searchParams,
+        `SELECT COUNT(*) AS total FROM users u WHERE 1=1${searchClause}${storeExistsClause}`,
+        [...searchParams, ...storeParams],
       );
       const total = Number((countRows as Array<{ total: number | string }>)[0]?.total ?? 0);
-      // Totals across every matching customer, not just the visible page.
+
+      // Totals across every matching customer, grouped by currency & converted to USD.
       const [summaryRows] = await db.$client.execute(
-        `SELECT COUNT(o.id) AS orders, COALESCE(SUM(o.total_amount), 0) AS revenue
-         FROM orders o JOIN users u ON u.id = o.user_id WHERE 1=1${searchClause}`,
-        searchParams,
+        `SELECT COALESCE(NULLIF(UPPER(o.currency), ''), 'USD') AS currency,
+                COUNT(o.id) AS orders,
+                COALESCE(SUM(${netO}), 0) AS revenue
+         FROM orders o
+         JOIN users u ON u.id = o.user_id
+         WHERE ${paidO}${storeOrderClause}${searchClause}
+         GROUP BY COALESCE(NULLIF(UPPER(o.currency), ''), 'USD')`,
+        [...storeParams, ...searchParams],
       );
-      const summaryRow = (summaryRows as Array<{ orders: number | string; revenue: number | string }>)[0];
-      const summary = { orders: Number(summaryRow?.orders ?? 0), revenue: Number(summaryRow?.revenue ?? 0) };
+      const parsedSummaryRows = (summaryRows as Array<{
+        currency?: string;
+        orders: number | string;
+        revenue: number | string;
+      }>) || [];
+      const totalSummaryOrders = parsedSummaryRows.reduce((s, r) => s + Number(r.orders || 0), 0);
+      const agg = aggregateCurrencyAmounts(
+        parsedSummaryRows.map((r) => ({ currency: r.currency, amount: r.revenue })),
+        rates,
+      );
+      const summary = {
+        orders: totalSummaryOrders,
+        revenue: agg.usdTotal,
+        revenue_by_currency: agg.byCurrency,
+        base_currency: 'USD' as const,
+      };
 
       const [rows] = await db.$client.execute(
-        `SELECT u.id as user_id, u.email, u.name, u.created_at,
-          COALESCE(p.tags, '') as tags,
-          (SELECT COUNT(*) FROM orders WHERE orders.user_id = u.id) as total_orders,
-          CAST((SELECT COALESCE(SUM(total_amount), 0) FROM orders WHERE orders.user_id = u.id) AS DECIMAL(10,2)) as total_spent,
-          (SELECT MAX(created_at) FROM orders WHERE orders.user_id = u.id) as last_order_at
+        `SELECT u.id AS user_id, u.email, u.name, u.created_at,
+          COALESCE(p.tags, '') AS tags,
+          COALESCE(agg.total_orders, 0) AS total_orders,
+          CAST(COALESCE(agg.total_spent, 0) AS DECIMAL(12,2)) AS total_spent,
+          agg.last_order_at AS last_order_at
         FROM users u
         LEFT JOIN profiles p ON u.email = p.email
-        WHERE 1=1${searchClause}
+        LEFT JOIN (
+          SELECT o.user_id,
+            COUNT(*) AS total_orders,
+            COALESCE(SUM(${usdO}), 0) AS total_spent,
+            MAX(o.created_at) AS last_order_at
+          FROM orders o
+          WHERE ${paidO}${storeOrderClause}
+          GROUP BY o.user_id
+        ) agg ON agg.user_id = u.id
+        WHERE 1=1${searchClause}${storeExistsClause}
         ORDER BY u.created_at DESC LIMIT ? OFFSET ?`,
-        [...searchParams, String(limit), String(offset)]
+        [...storeParams, ...searchParams, ...storeParams, String(limit), String(offset)]
       );
-      const data = (rows as Record<string, unknown>[] || []).map((row) => ({
+      const data = ((rows as Record<string, unknown>[]) || []).map((row) => ({
         ...row,
+        total_orders: Number(row.total_orders || 0),
+        total_spent: Number(row.total_spent || 0),
         tier: computeCustomerTier({
           totalOrders: Number(row.total_orders || 0),
           totalSpent: Number(row.total_spent || 0),
@@ -96,26 +152,37 @@ export async function listCustomers(options?: {
       }));
       return { data, total, summary, error: null };
     } catch {
-      const orderSearchClause = search
-        ? ` AND (MAX(buyer_email) LIKE ? OR MAX(buyer_name) LIKE ? OR user_id LIKE ?)`
-        : "";
+      const paid = paidOrderCondition();
+      const net = netOrderRevenueExpr();
+      const usd = buildUsdConversionSql(net, 'currency', rates);
+      const storeWhere = storeId ? ` AND store_id = ?` : '';
+      const havingClause = search
+        ? ` HAVING (MAX(buyer_email) LIKE ? OR MAX(buyer_name) LIKE ? OR user_id LIKE ?)`
+        : '';
       const [countRows] = await db.$client.execute(
-        `SELECT COUNT(DISTINCT user_id) AS total FROM orders WHERE 1=1${search ? " AND (buyer_email LIKE ? OR buyer_name LIKE ? OR user_id LIKE ?)" : ""}`,
-        search ? searchParams : [],
+        `SELECT COUNT(*) AS total FROM (
+          SELECT user_id FROM orders WHERE ${paid}${storeWhere}
+          GROUP BY user_id${havingClause}
+        ) t`,
+        [...storeParams, ...searchParams],
       );
       const total = Number((countRows as Array<{ total: number | string }>)[0]?.total ?? 0);
 
       const [rows] = await db.$client.execute(
-        `SELECT user_id as user_id, MAX(buyer_email) as email, MAX(buyer_name) as name,
-          COUNT(*) as total_orders,
-          CAST(COALESCE(SUM(total_amount), 0) AS DECIMAL(10,2)) as total_spent,
-          MIN(created_at) as first_order_at, MAX(created_at) as last_order_at
-        FROM orders WHERE 1=1${orderSearchClause}
-        GROUP BY user_id ORDER BY last_order_at DESC LIMIT ? OFFSET ?`,
-        [...searchParams, String(limit), String(offset)]
+        `SELECT user_id AS user_id, MAX(buyer_email) AS email, MAX(buyer_name) AS name,
+          COUNT(*) AS total_orders,
+          CAST(COALESCE(SUM(${usd}), 0) AS DECIMAL(12,2)) AS total_spent,
+          MIN(created_at) AS first_order_at, MAX(created_at) AS last_order_at
+        FROM orders
+        WHERE ${paid}${storeWhere}
+        GROUP BY user_id${havingClause}
+        ORDER BY last_order_at DESC LIMIT ? OFFSET ?`,
+        [...storeParams, ...searchParams, String(limit), String(offset)]
       );
-      const data = (rows as Record<string, unknown>[] || []).map((row) => ({
+      const data = ((rows as Record<string, unknown>[]) || []).map((row) => ({
         ...row,
+        total_orders: Number(row.total_orders || 0),
+        total_spent: Number(row.total_spent || 0),
         tags: '',
         tier: computeCustomerTier({
           totalOrders: Number(row.total_orders || 0),
@@ -126,52 +193,197 @@ export async function listCustomers(options?: {
       }));
       return { data, total, error: null };
     }
-  } catch (error) {
+  } catch {
     return { data: [], total: 0, error: null };
   }
 }
 
-export async function getCustomerDetail(userId: string) {
+export async function getCustomerDetail(
+  userId: string,
+  options?: { storeId?: string | null },
+) {
+  const storeId = options?.storeId ?? null;
+  const paidO = paidOrderCondition('o');
+  const netO = netOrderRevenueExpr('o');
+  const storeFilterO = storeId ? ` AND o.store_id = ?` : '';
+  const storeParams = storeId ? [storeId] : [];
+  const { rates } = await getEffectiveExchangeRates();
+
+  let user: Record<string, unknown> | null = null;
   try {
-    let user: Record<string, any> | null = null;
-    try {
-      const [rows] = await db.$client.execute(
-        `SELECT u.*,
-          p.phone, p.whatsapp, p.display_name as profile_name, p.locale, p.currency, p.tags,
-          (SELECT COUNT(*) FROM orders WHERE orders.user_id = u.id) as total_orders,
-          (SELECT COALESCE(SUM(total_amount), 0) FROM orders WHERE orders.user_id = u.id) as total_spent,
-          (SELECT MAX(created_at) FROM orders WHERE orders.user_id = u.id) as last_order_at
-        FROM users u LEFT JOIN profiles p ON u.email = p.email WHERE u.id = ? LIMIT 1`,
-        [userId]
-      );
-      user = (rows as Record<string, any>[])[0];
-    } catch {
-      const [rows] = await db.$client.execute(
-        `SELECT user_id, COUNT(*) as total_orders,
-          CAST(COALESCE(SUM(total_amount), 0) AS DECIMAL(10,2)) as total_spent,
-          MIN(created_at) as first_order_at, MAX(created_at) as last_order_at
-        FROM orders WHERE user_id = ? GROUP BY user_id LIMIT 1`,
-        [userId]
-      );
-      user = (rows as Record<string, any>[])[0];
-    }
-    if (!user) return null;
-
-    user.tier = computeCustomerTier({
-      totalOrders: Number(user.total_orders || 0),
-      totalSpent: Number(user.total_spent || 0),
-      lastOrderAt: user.last_order_at || null,
-      createdAt: user.created_at || user.first_order_at || null,
-    });
-
-    const userOrders = await db.select().from(orders)
-      .where(eq(orders.user_id, userId))
-      .orderBy(desc(orders.created_at));
-
-    return { ...user, orders: userOrders };
-  } catch (error) {
-    throw error;
+    const [rows] = await db.$client.execute(
+      `SELECT u.id, u.id AS user_id, u.email, u.name, u.avatar_url, u.is_active, u.created_at, u.updated_at,
+        COALESCE(NULLIF(p.phone, ''), u.phone) AS phone,
+        p.whatsapp, p.display_name AS profile_name, p.locale, p.currency, COALESCE(p.tags, '') AS tags
+      FROM users u
+      LEFT JOIN profiles p ON u.email = p.email
+      WHERE u.id = ? LIMIT 1`,
+      [userId]
+    );
+    user = ((rows as Record<string, unknown>[])[0]) ?? null;
+  } catch {
+    const [rows] = await db.$client.execute(
+      `SELECT user_id AS id, user_id, MAX(buyer_email) AS email, MAX(buyer_name) AS name,
+        MAX(buyer_phone) AS phone, MIN(created_at) AS first_order_at, MAX(created_at) AS last_order_at
+      FROM orders WHERE user_id = ?${storeId ? ' AND store_id = ?' : ''}
+      GROUP BY user_id LIMIT 1`,
+      [userId, ...storeParams]
+    );
+    user = ((rows as Record<string, unknown>[])[0]) ?? null;
   }
+  if (!user) return null;
+
+  // Strip password_hash defensively even if a mock returns extra fields
+  if ('password_hash' in user) {
+    delete user.password_hash;
+  }
+
+  // Fetch customer's orders (scoped by storeId when staff is store-bound)
+  const orderWhere = storeId
+    ? and(eq(orders.user_id, userId), eq(orders.store_id, storeId))
+    : eq(orders.user_id, userId);
+
+  const userOrders = await db.select().from(orders)
+    .where(orderWhere)
+    .orderBy(desc(orders.created_at));
+
+  // Store-bound staff may only inspect customers who have orders in their store
+  if (storeId && userOrders.length === 0) {
+    return null;
+  }
+
+  // Aggregate paid non-cancelled non-refunded order stats grouped by currency
+  const [statRows] = await db.$client.execute(
+    `SELECT COALESCE(NULLIF(UPPER(o.currency), ''), 'USD') AS currency,
+            COUNT(*) AS order_count,
+            COALESCE(SUM(${netO}), 0) AS net_spent,
+            MAX(o.created_at) AS last_order_at
+     FROM orders o
+     WHERE o.user_id = ? AND ${paidO}${storeFilterO}
+     GROUP BY COALESCE(NULLIF(UPPER(o.currency), ''), 'USD')`,
+    [userId, ...storeParams],
+  );
+  const parsedStats = (statRows as Array<{
+    currency?: string;
+    order_count: number | string;
+    net_spent: number | string;
+    last_order_at?: Date | string | null;
+  }>) || [];
+  const totalOrders = parsedStats.reduce((s, r) => s + Number(r.order_count || 0), 0);
+  const spendAgg = aggregateCurrencyAmounts(
+    parsedStats.map((r) => ({ currency: r.currency, amount: r.net_spent })),
+    rates,
+  );
+  const lastOrderAt = parsedStats.reduce<Date | string | null>((latest, r) => {
+    if (!r.last_order_at) return latest;
+    if (!latest) return r.last_order_at;
+    return new Date(r.last_order_at).getTime() > new Date(latest).getTime() ? r.last_order_at : latest;
+  }, null);
+
+  const tier = computeCustomerTier({
+    totalOrders,
+    totalSpent: spendAgg.usdTotal,
+    lastOrderAt,
+    createdAt: (user.created_at ?? user.first_order_at ?? null) as Date | string | null,
+  });
+
+  // Attach order_items to each order
+  const orderIds = userOrders.map((o) => o.id).filter(Boolean);
+  const itemsByOrder = new Map<string, Array<typeof orderItems.$inferSelect>>();
+  if (orderIds.length > 0) {
+    try {
+      const items = await db.select().from(orderItems)
+        .where(inArray(orderItems.order_id, orderIds));
+      for (const item of items) {
+        const list = itemsByOrder.get(item.order_id) ?? [];
+        list.push(item);
+        itemsByOrder.set(item.order_id, list);
+      }
+    } catch {
+      // order_items lookup failure degrades gracefully to empty items
+    }
+  }
+  const ordersWithItems = userOrders.map((o) => ({
+    ...o,
+    order_items: itemsByOrder.get(o.id) ?? [],
+  }));
+
+  // Fetch customer addresses
+  let addresses: Array<typeof customerAddresses.$inferSelect> = [];
+  try {
+    addresses = await db.select().from(customerAddresses)
+      .where(eq(customerAddresses.user_id, userId))
+      .orderBy(desc(customerAddresses.is_default), desc(customerAddresses.created_at));
+  } catch {
+    addresses = [];
+  }
+
+  // Fetch membership + tier info
+  let membership: Record<string, unknown> | null = null;
+  try {
+    const [m] = await db.select().from(userMemberships)
+      .where(eq(userMemberships.user_id, userId))
+      .limit(1);
+    if (m) {
+      const now = new Date();
+      const activeAssignedId =
+        m.assigned_tier_id && (!m.assigned_until || new Date(m.assigned_until) > now)
+          ? m.assigned_tier_id
+          : null;
+      const effectiveTierId = activeAssignedId ?? m.tier_id ?? null;
+      let tierRow: typeof membershipTiers.$inferSelect | null = null;
+      if (effectiveTierId) {
+        const [t] = await db.select().from(membershipTiers)
+          .where(eq(membershipTiers.id, effectiveTierId))
+          .limit(1);
+        tierRow = t ?? null;
+      }
+      membership = {
+        ...m,
+        total_orders: totalOrders,
+        total_spent: spendAgg.usdTotal.toFixed(2),
+        tier: tierRow
+          ? {
+              id: tierRow.id,
+              name: tierRow.name,
+              level: tierRow.level,
+              discount_percent: tierRow.discount_percent,
+              badge_color: tierRow.badge_color,
+            }
+          : null,
+      };
+    }
+  } catch {
+    membership = null;
+  }
+
+  const info = {
+    id: String(user.id ?? user.user_id ?? userId),
+    user_id: String(user.user_id ?? user.id ?? userId),
+    email: (user.email as string | null) ?? null,
+    name: ((user.name ?? user.profile_name) as string | null) ?? null,
+    phone: (user.phone as string | null) ?? null,
+    whatsapp: (user.whatsapp as string | null) ?? null,
+    avatar_url: (user.avatar_url as string | null) ?? null,
+    locale: (user.locale as string | null) ?? null,
+    currency: (user.currency as string | null) ?? null,
+    tags: String(user.tags ?? ''),
+    tier,
+    total_orders: totalOrders,
+    total_spent: spendAgg.usdTotal,
+    spent_by_currency: spendAgg.byCurrency,
+    base_currency: 'USD' as const,
+    last_order_at: lastOrderAt,
+    created_at: (user.created_at ?? user.first_order_at ?? null) as Date | string | null,
+  };
+
+  return {
+    ...info,
+    info,
+    orders: ordersWithItems,
+    membership,
+    addresses,
+  };
 }
 
 export async function updateCustomerTags(userId: string, tags: string) {
@@ -197,28 +409,57 @@ export async function updateCustomerTags(userId: string, tags: string) {
   }
 }
 
-export async function getCustomerStats() {
+export async function getCustomerStats(options?: { storeId?: string | null }) {
+  const storeId = options?.storeId ?? null;
+  const storeClause = storeId ? ' AND store_id = ?' : '';
+  const storeParams = storeId ? [storeId] : [];
+  const paid = paidOrderCondition();
+  const net = netOrderRevenueExpr();
+  const { rates } = await getEffectiveExchangeRates();
+
   let total = 0;
   try {
     try {
-      const [totalRow] = await db.$client.execute("SELECT COUNT(*) as count FROM users");
-      total = Number((totalRow as Record<string, unknown>[])[0]?.count || 0);
+      if (storeId) {
+        const [totalRow] = await db.$client.execute(
+          'SELECT COUNT(DISTINCT user_id) AS count FROM orders WHERE store_id = ?',
+          [storeId],
+        );
+        total = Number((totalRow as Record<string, unknown>[])[0]?.count || 0);
+      } else {
+        const [totalRow] = await db.$client.execute('SELECT COUNT(*) AS count FROM users');
+        total = Number((totalRow as Record<string, unknown>[])[0]?.count || 0);
+      }
     } catch {
       // users table may not exist
     }
 
     const [ordersRow] = await db.$client.execute(
-      'SELECT COUNT(DISTINCT user_id) as count FROM orders WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'
+      `SELECT COUNT(DISTINCT user_id) AS count FROM orders WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) AND ${paid}${storeClause}`,
+      storeParams,
     );
     const active = Number((ordersRow as Record<string, unknown>[])[0]?.count || 0);
 
-    const [revenueRow] = await db.$client.execute(
-      'SELECT COALESCE(SUM(total_amount), 0) as total FROM orders WHERE status = ?',
-      ['paid']
+    const [revenueRows] = await db.$client.execute(
+      `SELECT COALESCE(NULLIF(UPPER(currency), ''), 'USD') AS currency,
+              COALESCE(SUM(${net}), 0) AS total
+       FROM orders
+       WHERE ${paid}${storeClause}
+       GROUP BY COALESCE(NULLIF(UPPER(currency), ''), 'USD')`,
+      storeParams,
     );
-    const totalRevenue = Number((revenueRow as Record<string, unknown>[])[0]?.total || 0);
+    const agg = aggregateCurrencyAmounts(
+      (revenueRows as Array<{ currency?: string; total?: number | string }>) || [],
+      rates,
+    );
 
-    return { totalCustomers: total, activeCustomers: active, totalRevenue };
+    return {
+      totalCustomers: total,
+      activeCustomers: active,
+      totalRevenue: agg.usdTotal,
+      revenueByCurrency: agg.byCurrency,
+      baseCurrency: 'USD' as const,
+    };
   } catch (error) {
     throw error;
   }
