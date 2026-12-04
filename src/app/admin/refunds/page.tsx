@@ -23,6 +23,15 @@ import { ArrowsClockwise, CheckCircle, Eye, MagnifyingGlass, Package, WarningCir
 
 const REFUND_PAGE_SIZE = 20;
 
+interface RefundOrderSummary {
+  order_no: string;
+  buyer_email?: string;
+  total_amount: string;
+  wallet_amount?: string;
+  currency?: string;
+  payment_method?: string | null;
+}
+
 interface Refund {
   items?: Array<{ id: string; product_title: string; product_type: string; quantity: number }>;
   id: string
@@ -35,13 +44,46 @@ interface Refund {
   restocked: boolean
   created_at: string
   processed_at?: string
-  order?: { order_no: string; buyer_email?: string; total_amount: string }
-  orders?: { order_no: string; buyer_email?: string; total_amount: string }
+  order?: RefundOrderSummary
+  orders?: RefundOrderSummary
 }
 
 function getRefundOrderNo(refund: Refund): string {
   return refund.orders?.order_no || refund.order?.order_no || refund.order_id;
 }
+
+function formatRefundAmount(refund: Refund): string {
+  const code = (refund.orders?.currency || refund.order?.currency || "USD").toUpperCase();
+  return `${code === "USD" ? "$" : `${code} `}${formatMoney(refund.amount)}`;
+}
+
+function extractApiError(json: unknown, fallback: string): string {
+  if (json && typeof json === "object" && "error" in json) {
+    const err = (json as { error?: unknown }).error;
+    if (typeof err === "string" && err) return err;
+    if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
+      return (err as { message: string }).message;
+    }
+  }
+  return fallback;
+}
+
+const REFUND_UI_TEXT: Record<string, string> = {
+  all: "全部",
+  pending: "待处理",
+  approved: "已通过",
+  returned: "已退货",
+  processing: "处理中/待核对",
+  completed: "已完成",
+  rejected: "已拒绝",
+  confirmReturn: "确认已退货",
+  restockReturn: "退货入库",
+  reconcilePayPal: "核对 PayPal 退款并完成（管理员）",
+  completeManual: "确认打款/完成退款（管理员）",
+  txRefInput: "第三方退款单号 / 转账凭证号（PayPal 核对必填，线下/钱包可选）",
+  reconcileNoteInput: "核销/打款备注（可选）",
+  reconcileDone: "退款已完成核销",
+};
 
 const statusLabels: Record<string, string> = {
   processing: "支付商处理中 / 待核对",
@@ -69,7 +111,10 @@ export default function AdminRefundsPage() {
   const [search, setSearch] = useState("")
   const [returnQuantities, setReturnQuantities] = useState<Record<string, number>>({});
   const [restocking, setRestocking] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "approved" | "rejected" | "returned">("all")
+  const [reconcileTxId, setReconcileTxId] = useState("");
+  const [reconcileNote, setReconcileNote] = useState("");
+  const [reconciling, setReconciling] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "approved" | "rejected" | "returned" | "processing" | "completed">("all")
   const [loading, setLoading] = useState(true)
   const [detailOpen, setDetailOpen] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
@@ -114,23 +159,52 @@ export default function AdminRefundsPage() {
         method: "PUT",
         body: JSON.stringify({ id, action, admin_note: adminNote || undefined }),
       })
-      if (!res.ok) throw new Error()
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(extractApiError(json, "操作失败"))
       toast.success(action === "approved" ? "已通过" : "已拒绝")
       setAdminNote("")
       loadRefunds()
-    } catch {
-      toast.error("操作失败")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "操作失败")
     }
   }
 
   const handlePayout = async (id: string) => {
     try {
       const response = await apiFetch("/api/admin/refunds", { method: "PUT", body: JSON.stringify({ id, action: "payout" }) });
-      if (!response.ok) throw new Error("Refund requires reconciliation; check provider status before any further action");
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(extractApiError(json, "Refund requires reconciliation; check provider status before any further action"));
       toast.success(t("admin.refunds.paypal_confirmed"));
       setDetailOpen(false);
       loadRefunds();
     } catch (error) { toast.error(error instanceof Error ? error.message : t("admin.refunds.refund_failed")); loadRefunds(); }
+  };
+
+  const handleReconcile = async (id: string) => {
+    if (reconciling) return;
+    setReconciling(true);
+    try {
+      const response = await apiFetch("/api/admin/refunds", {
+        method: "PUT",
+        body: JSON.stringify({
+          id,
+          action: "reconcile",
+          transaction_id: reconcileTxId.trim() || undefined,
+          admin_note: reconcileNote.trim() || undefined,
+        }),
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(extractApiError(json, t("admin.refunds.refund_failed")));
+      toast.success(REFUND_UI_TEXT.reconcileDone);
+      setReconcileTxId("");
+      setReconcileNote("");
+      setDetailOpen(false);
+      loadRefunds();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t("admin.refunds.refund_failed"));
+    } finally {
+      setReconciling(false);
+    }
   };
 
   const handleReturn = async (id: string) => {
@@ -139,11 +213,12 @@ export default function AdminRefundsPage() {
         method: "PUT",
         body: JSON.stringify({ id, action: "returned" }),
       })
-      if (!res.ok) throw new Error()
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(extractApiError(json, "退货处理失败"))
       toast.success(t("admin.refunds.return_confirmed"))
       loadRefunds()
-    } catch {
-      toast.error("退货处理失败")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "退货处理失败")
     }
   }
 
@@ -151,8 +226,10 @@ export default function AdminRefundsPage() {
     try {
       const res = await apiFetch(`/api/admin/refunds/${id}`)
       const json = await res.json().catch(() => ({}))
-      if (!res.ok || json.error) throw new Error(json.error || "Failed to load refund detail")
+      if (!res.ok || json.error) throw new Error(extractApiError(json, "Failed to load refund detail"))
       setReturnQuantities({});
+      setReconcileTxId("");
+      setReconcileNote("");
       setSelected(json.data)
       setDetailOpen(true)
     } catch {
@@ -165,7 +242,8 @@ export default function AdminRefundsPage() {
     setRestocking(true);
     try {
       const response = await apiFetch("/api/admin/refunds", { method: "PUT", body: JSON.stringify({ id: selected.id, action: "restock", return_items: Object.entries(returnQuantities).filter(([, quantity]) => quantity > 0).map(([order_item_id, quantity]) => ({ order_item_id, quantity })) }) });
-      if (!response.ok) throw new Error("入库失败：请核对退货数量和原始扣库记录；历史无记录订单需人工对账。");
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(extractApiError(json, "入库失败：请核对退货数量和原始扣库记录；历史无记录订单需人工对账。"));
       toast.success(t("admin.refunds.restocked_original"));
       setDetailOpen(false); loadRefunds();
     } catch (error) { toast.error(error instanceof Error ? error.message : t("admin.refunds.restock_failed")); }
@@ -183,8 +261,8 @@ export default function AdminRefundsPage() {
         body: JSON.stringify({ order_id: orderId, reason, amount }),
       })
       if (!res.ok) {
-        const err = await res.json()
-        throw new Error(err.error)
+        const err = await res.json().catch(() => ({}))
+        throw new Error(extractApiError(err, "创建失败"))
       }
       toast.success("退款申请已创建")
       setCreateOpen(false)
@@ -345,20 +423,14 @@ export default function AdminRefundsPage() {
             />
           </div>
           <div className="flex gap-1 flex-wrap">
-            {([
-              { key: "all", label: "全部" },
-              { key: "pending", label: "待处理" },
-              { key: "approved", label: "已通过" },
-              { key: "rejected", label: "已拒绝" },
-              { key: "returned", label: "已退货" },
-            ] as const).map((opt) => (
+            {(["all", "pending", "approved", "returned", "processing", "completed", "rejected"] as const).map((key) => (
               <Button
-                key={opt.key}
+                key={key}
                 size="sm"
-                variant={statusFilter === opt.key ? "default" : "outline"}
-                onClick={() => setStatusFilter(opt.key)}
+                variant={statusFilter === key ? "default" : "outline"}
+                onClick={() => setStatusFilter(key)}
               >
-                {opt.label}
+                {REFUND_UI_TEXT[key]}
               </Button>
             ))}
           </div>
@@ -371,7 +443,7 @@ export default function AdminRefundsPage() {
               header: "订单号",
               accessor: (r) => <span className="font-mono text-sm">{getRefundOrderNo(r)}</span>,
             },
-            { header: "退款金额", accessor: (r) => <span className="font-medium">${formatMoney(r.amount)}</span> },
+            { header: "退款金额", accessor: (r) => <span className="font-medium">{formatRefundAmount(r)}</span> },
             {
               header: "原因",
               accessor: (r) => (
@@ -420,8 +492,13 @@ export default function AdminRefundsPage() {
                       </Button>
                     </>
                   )}
-                  {(r.status === "approved" || r.status === "returned") && (
-                    <Button variant="ghost" size="sm" onClick={() => handleReturn(r.id)} title="确认退货入库">
+                  {r.status === "approved" && (
+                    <Button variant="ghost" size="sm" onClick={() => handleReturn(r.id)} title={REFUND_UI_TEXT.confirmReturn}>
+                      <CheckCircle className="h-4 w-4 text-purple-600" />
+                    </Button>
+                  )}
+                  {(r.status === "approved" || r.status === "returned") && !r.restocked && (
+                    <Button variant="ghost" size="sm" onClick={() => openDetail(r.id)} title={REFUND_UI_TEXT.restockReturn}>
                       <Package className="h-4 w-4 text-blue-600" />
                     </Button>
                   )}
@@ -508,7 +585,7 @@ export default function AdminRefundsPage() {
                 <div className="grid grid-cols-2 gap-2 text-sm">
                   <div><span className="text-muted-foreground">退款 ID:</span> <code className="text-xs">{selected.id}</code></div>
                   <div><span className="text-muted-foreground">订单:</span> {getRefundOrderNo(selected)}</div>
-                  <div><span className="text-muted-foreground">金额:</span> ${formatMoney(selected.amount)}</div>
+                  <div><span className="text-muted-foreground">金额:</span> {formatRefundAmount(selected)}</div>
                   <div>
                     <span className="text-muted-foreground">状态:</span>{" "}
                     <Badge className={statusColors[selected.status]} variant="outline">
@@ -516,9 +593,32 @@ export default function AdminRefundsPage() {
                     </Badge>
                   </div>
                 </div>
-                <div>
-                  {["approved", "returned"].includes(selected.status) && (
+                <div className="space-y-2">
+                  {selected.order?.payment_method === "paypal" && ["approved", "returned"].includes(selected.status) && (
                     <Button onClick={() => handlePayout(selected.id)}>{t("admin.refunds.payout_button")}</Button>
+                  )}
+                  {((selected.order?.payment_method === "paypal" && selected.status === "processing") ||
+                    (selected.order?.payment_method !== "paypal" && ["approved", "returned", "processing"].includes(selected.status))) && (
+                    <div className="space-y-2 p-3 border rounded-md bg-gray-50">
+                      <Input
+                        value={reconcileTxId}
+                        onChange={(e) => setReconcileTxId(e.target.value)}
+                        placeholder={REFUND_UI_TEXT.txRefInput}
+                      />
+                      <Input
+                        value={reconcileNote}
+                        onChange={(e) => setReconcileNote(e.target.value)}
+                        placeholder={REFUND_UI_TEXT.reconcileNoteInput}
+                      />
+                      <Button
+                        disabled={reconciling || (selected.order?.payment_method === "paypal" && !reconcileTxId.trim())}
+                        onClick={() => handleReconcile(selected.id)}
+                      >
+                        {selected.order?.payment_method === "paypal"
+                          ? REFUND_UI_TEXT.reconcilePayPal
+                          : REFUND_UI_TEXT.completeManual}
+                      </Button>
+                    </div>
                   )}
                   <Label>退款原因</Label>
                   <p className="text-sm p-2 bg-gray-50 rounded mt-1">{selected.reason}</p>

@@ -30,6 +30,8 @@ export interface LocationInventoryMutationInput {
   idempotencyKey?: string | null;
   requireExplicitLocation?: boolean;
   requireVariantIfMulti?: boolean;
+  /** Optimistic check: stock the caller last saw. A different current stock aborts with a conflict. */
+  expectedStock?: number | null;
 }
 
 export interface LocationInventoryMutationResult {
@@ -127,6 +129,39 @@ async function lockOrCreateInventoryRow(
 
   const [createdOrLocked] = await tx.select().from(inventory).where(scopeWhere).for("update").limit(1);
   return createdOrLocked ?? null;
+}
+
+export async function resolveCanonicalLocationWithTx(
+  tx: DbTx,
+  target: { storeId: string | null; warehouseId: string | null },
+): Promise<{ storeId: string | null; warehouseId: string | null }> {
+  let storeId = cleanOptionalId(target.storeId);
+  let warehouseId = cleanOptionalId(target.warehouseId);
+
+  if (warehouseId && !storeId) {
+    const owners = await tx
+      .select({ id: stores.id })
+      .from(stores)
+      .where(and(eq(stores.warehouse_id, warehouseId), eq(stores.status, "active")))
+      .limit(2);
+    if (owners.length > 1) {
+      throw new ConflictError("Warehouse belongs to more than one active store", "AMBIGUOUS_LOCATION_SCOPE");
+    }
+    if (owners.length === 1) {
+      storeId = owners[0].id;
+    }
+  } else if (storeId && !warehouseId) {
+    const [store] = await tx
+      .select({ warehouse_id: stores.warehouse_id })
+      .from(stores)
+      .where(and(eq(stores.id, storeId), eq(stores.status, "active")))
+      .limit(1);
+    if (store?.warehouse_id) {
+      warehouseId = store.warehouse_id;
+    }
+  }
+
+  return { storeId, warehouseId };
 }
 
 export async function validateLocationAndSkuWithTx(
@@ -243,11 +278,15 @@ export async function mutateLocationInventoryWithTx(
     if (!productId) {
       throw new ValidationError("productId is required");
     }
+    const canonicalLocation = await resolveCanonicalLocationWithTx(tx, {
+      storeId: cleanOptionalId(input.storeId),
+      warehouseId: cleanOptionalId(input.warehouseId),
+    });
     const target = {
       productId,
       variantId: cleanOptionalId(input.variantId),
-      storeId: cleanOptionalId(input.storeId),
-      warehouseId: cleanOptionalId(input.warehouseId),
+      storeId: canonicalLocation.storeId,
+      warehouseId: canonicalLocation.warehouseId,
     };
     await validateLocationAndSkuWithTx(tx, {
       ...target,
@@ -261,6 +300,18 @@ export async function mutateLocationInventoryWithTx(
   }
 
   const beforeStock = invRec.stock;
+  if (
+    input.expectedStock !== undefined &&
+    input.expectedStock !== null &&
+    Number.isInteger(input.expectedStock) &&
+    input.expectedStock !== beforeStock
+  ) {
+    throw new ConflictError(
+      `Stock changed from ${input.expectedStock} to ${beforeStock} since it was loaded; reload and adjust again`,
+      "INVENTORY_CONFLICT",
+      { expected_stock: input.expectedStock, current_stock: beforeStock, inventory_id: invRec.id },
+    );
+  }
   let afterStock = beforeStock;
   let recordedQty = 0;
   let txType = "adjust";

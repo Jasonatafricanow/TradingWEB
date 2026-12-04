@@ -63,6 +63,23 @@ function createClientIdempotencyKey() {
   return `idem-${Math.random().toString(36).slice(2, 12)}`
 }
 
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === "object" && "error" in err) {
+    const inner = (err as { error?: unknown }).error
+    if (typeof inner === "string" && inner) return inner
+    if (inner && typeof inner === "object" && "message" in inner && typeof (inner as { message?: unknown }).message === "string") {
+      return (inner as { message: string }).message
+    }
+  }
+  return fallback
+}
+
+const WAREHOUSE_UI_TEXT: Record<string, string> = {
+  approveAndShip: "审批并发出",
+  approvedSuccess: "调拨已审批并发出",
+  actionFailed: "操作失败",
+}
+
 export default function AdminWarehousesPage() {
   const { t } = useI18n()
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
@@ -143,7 +160,7 @@ export default function AdminWarehousesPage() {
         method: "POST",
         body: JSON.stringify({ name, location, type: whType }),
       })
-      if (!res.ok) { const err = await res.json(); throw new Error(err.error || "添加失败") }
+      if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(extractErrorMessage(err, "添加失败")) }
       toast.success(whType === "supplier" ? "供应商已添加" : "仓库已添加")
       setAddOpen(false); setName(""); setLocation(""); setWhType("warehouse"); load()
     } catch (err) { toast.error(err instanceof Error ? (err as Error).message : "添加失败") }
@@ -152,12 +169,13 @@ export default function AdminWarehousesPage() {
 
   const handleToggle = async (wh: Warehouse) => {
     try {
-      await apiFetch("/api/admin/warehouses", {
+      const res = await apiFetch("/api/admin/warehouses", {
         method: "PUT",
         body: JSON.stringify({ id: wh.id, is_active: !wh.is_active }),
       })
+      if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(extractErrorMessage(err, "操作失败")) }
       load()
-    } catch { toast.error("操作失败") }
+    } catch (err) { toast.error(err instanceof Error ? err.message : "操作失败") }
   }
 
   const addTransferItem = () => {
@@ -213,7 +231,7 @@ export default function AdminWarehousesPage() {
           note: txNote || undefined,
         }),
       })
-      if (!res.ok) { const err = await res.json(); throw new Error(err.error || "调拨失败") }
+      if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(extractErrorMessage(err, "调拨失败")) }
       toast.success("调拨已创建")
       setTransferOpen(false)
       setTxFromWh(""); setTxToWh(""); setTxNote(""); setTxShipping("")
@@ -244,11 +262,25 @@ export default function AdminWarehousesPage() {
           idempotencyKey,
         }),
       })
-      if (!res.ok) { const err = await res.json(); throw new Error(typeof err.error === "string" ? err.error : err.error?.message || "补货失败") }
+      if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(extractErrorMessage(err, "补货失败")) }
       toast.success("补货完成")
       setRestockOpen(false); setRestockSupplier(""); setRestockWarehouse(""); setRestockProduct(""); setRestockSkuOption(null); setRestockQty(""); setRestockNote(""); setRestockIdemKey(""); load()
     } catch (err) { toast.error(err instanceof Error ? (err as Error).message : "补货失败") }
     finally { setRestocking(false) }
+  }
+
+  const handleApproveTransfer = async (transferId: string) => {
+    try {
+      const res = await apiFetch(`/api/admin/inventory/transfers/${transferId}`, {
+        method: "PUT",
+      })
+      if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(extractErrorMessage(err, WAREHOUSE_UI_TEXT.actionFailed)) }
+      toast.success(WAREHOUSE_UI_TEXT.approvedSuccess)
+      load()
+      if (detailData?.id === transferId) {
+        setDetailData({ ...detailData, status: "in_transit" })
+      }
+    } catch (err) { toast.error(err instanceof Error ? (err as Error).message : WAREHOUSE_UI_TEXT.actionFailed) }
   }
 
   const handleCompleteTransfer = async (transferId: string) => {
@@ -257,7 +289,7 @@ export default function AdminWarehousesPage() {
         method: "PATCH",
         body: JSON.stringify({ action: "complete" }),
       })
-      if (!res.ok) { const err = await res.json(); throw new Error(err.error || "操作失败") }
+      if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(extractErrorMessage(err, "操作失败")) }
       toast.success("调拨已完成")
       load()
       if (detailData?.id === transferId) setDetailData(null)
@@ -270,7 +302,7 @@ export default function AdminWarehousesPage() {
         method: "PATCH",
         body: JSON.stringify({ action: "cancel" }),
       })
-      if (!res.ok) { const err = await res.json(); throw new Error(err.error || "操作失败") }
+      if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(extractErrorMessage(err, "操作失败")) }
       toast.success("调拨已取消")
       load()
       if (detailData?.id === transferId) setDetailData(null)
@@ -282,10 +314,11 @@ export default function AdminWarehousesPage() {
     setDetailLoading(true)
     try {
       const res = await apiFetch(`/api/admin/inventory/transfers/${transfer.id}`)
-      const json = await res.json()
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(extractErrorMessage(json, "加载详情失败"))
       setDetailData(json.data || null)
-    } catch {
-      toast.error("加载详情失败")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载详情失败")
     } finally { setDetailLoading(false) }
   }
 
@@ -681,9 +714,14 @@ export default function AdminWarehousesPage() {
                       </>
                     )}
                     {detailData.status === "pending" && (
-                      <Button size="sm" variant="outline" onClick={() => handleCancelTransfer(detailData.id)}>
-                        取消
-                      </Button>
+                      <>
+                        <Button size="sm" onClick={() => handleApproveTransfer(detailData.id)}>
+                          {WAREHOUSE_UI_TEXT.approveAndShip}
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => handleCancelTransfer(detailData.id)}>
+                          取消
+                        </Button>
+                      </>
                     )}
                   </div>
                 </div>

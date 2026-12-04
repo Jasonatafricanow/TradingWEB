@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
-import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
+import { requireUser, requireStaffRole, errorResponse, AuthError } from "@/services/auth/auth-middleware"
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
 import { processRefund } from "@/services/admin/refund-service"
 import { RefundStatus } from "@/lib/enums"
+import { db } from "@/lib/db"
 
 const BULK_ACTION_WHITELIST = new Set<string>([
   RefundStatus.Approved,
@@ -24,6 +26,7 @@ export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const body = await request.json() as {
       ids?: unknown;
       action?: unknown;
@@ -50,6 +53,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (allowedStoreId) {
+      const placeholders = ids.map(() => "?").join(", ");
+      const [scopeRows] = await db.$client.execute(
+        `SELECT r.id, o.store_id FROM refunds r LEFT JOIN orders o ON r.order_id = o.id WHERE r.id IN (${placeholders})`,
+        ids,
+      );
+      for (const row of scopeRows as Array<{ id: string; store_id: string | null }>) {
+        if (String(row.store_id || "") !== allowedStoreId) {
+          throw new AuthError("Access denied for cross-store refund", 403);
+        }
+      }
+    }
+
     let ok = 0;
     let fail = 0;
     const errors: Array<{ id: string; message: string }> = [];
@@ -57,9 +73,12 @@ export async function POST(request: NextRequest) {
     for (const id of ids) {
       try {
         // 复用现有单条 service，admin_note 透传；类型断言安全（白名单已过滤）
-        await processRefund(id, action as "approved" | "rejected", adminNote, user.id);
+        await processRefund(id, action as "approved" | "rejected", adminNote, user.id, allowedStoreId);
         ok += 1;
       } catch (error) {
+        if (error instanceof AuthError) {
+          throw error;
+        }
         fail += 1;
         errors.push({ id, message: error instanceof Error ? error.message : "Unknown error" });
       }

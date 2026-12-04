@@ -29,8 +29,23 @@ interface Shipment {
   weight?: string; weight_unit?: string; package_count?: number
   notes?: string; tracking_events?: Record<string, unknown>[]
   created_at: string
-  orders?: { order_no: string; buyer_name?: string }
-  stores?: { name: string }
+  order?: { order_no: string; buyer_name?: string } | null
+  orders?: { order_no: string; buyer_name?: string } | null
+  store?: { name: string } | null
+  stores?: { name: string } | null
+}
+
+function getTrackingEventsList(raw: unknown): Array<{ status: string; location?: string; timestamp: string; description?: string }> {
+  if (Array.isArray(raw)) return raw as Array<{ status: string; location?: string; timestamp: string; description?: string }>;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {
+      return [];
+    }
+  }
+  return [];
 }
 
 const statusConfig: Record<string, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
@@ -198,11 +213,11 @@ export default function AdminShipmentsPage() {
                   <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">暂无发货记录</TableCell></TableRow>
                 ) : shipments.map((ship) => (
                   <TableRow key={ship.id}>
-                    <TableCell className="font-medium">{ship.orders?.order_no || String(ship.order_id || "").slice(0, 8) || "-"}</TableCell>
+                    <TableCell className="font-medium">{ship.order?.order_no || ship.orders?.order_no || String(ship.order_id || "").slice(0, 8) || "-"}</TableCell>
                     <TableCell>{ship.carrier || "-"}</TableCell>
                     <TableCell className="text-sm">{ship.tracking_number || "-"}</TableCell>
                     <TableCell><Badge variant={statusVariant(ship.status)}>{statusLabel(ship.status)}</Badge></TableCell>
-                    <TableCell className="text-sm">{ship.stores?.name || "-"}</TableCell>
+                    <TableCell className="text-sm">{ship.store?.name || ship.stores?.name || "-"}</TableCell>
                     <TableCell className="text-sm">{new Date(ship.created_at).toLocaleString("zh-CN")}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-1">
@@ -235,11 +250,11 @@ export default function AdminShipmentsPage() {
             {selectedShipment && (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3 text-sm">
-                  <div><span className="text-muted-foreground">订单：</span>{selectedShipment.orders?.order_no || selectedShipment.order_id}</div>
+                  <div><span className="text-muted-foreground">订单：</span>{selectedShipment.order?.order_no || selectedShipment.orders?.order_no || selectedShipment.order_id}</div>
                   <div><span className="text-muted-foreground">承运商：</span>{selectedShipment.carrier || "-"}</div>
                   <div><span className="text-muted-foreground">运单号：</span>{selectedShipment.tracking_number || "-"}</div>
                   <div><span className="text-muted-foreground">状态：</span><Badge variant={statusVariant(selectedShipment.status)}>{statusLabel(selectedShipment.status)}</Badge></div>
-                  <div><span className="text-muted-foreground">发货店铺：</span>{selectedShipment.stores?.name || "-"}</div>
+                  <div><span className="text-muted-foreground">发货店铺：</span>{selectedShipment.store?.name || selectedShipment.stores?.name || "-"}</div>
                   <div><span className="text-muted-foreground">配送方式：</span>{selectedShipment.shipping_method || "-"}</div>
                   <div><span className="text-muted-foreground">预计送达：</span>{selectedShipment.estimated_delivery ? new Date(selectedShipment.estimated_delivery).toLocaleDateString("zh-CN") : "-"}</div>
                   <div><span className="text-muted-foreground">包裹数：</span>{selectedShipment.package_count || 1}</div>
@@ -270,11 +285,11 @@ export default function AdminShipmentsPage() {
                 <Card>
                   <CardHeader className="pb-2"><CardTitle className="text-sm">物流轨迹</CardTitle></CardHeader>
                   <CardContent>
-                    {(!selectedShipment.tracking_events || (selectedShipment.tracking_events as unknown[]).length === 0) ? (
+                    {getTrackingEventsList(selectedShipment.tracking_events).length === 0 ? (
                       <p className="text-sm text-muted-foreground">暂无物流事件</p>
                     ) : (
                       <div className="relative pl-6 space-y-3">
-                        {(selectedShipment.tracking_events as Array<{ status: string; location?: string; timestamp: string; description?: string }>).map((evt, i) => (
+                        {getTrackingEventsList(selectedShipment.tracking_events).map((evt, i) => (
                           <div key={i} className="relative">
                             <div className="absolute left-[-18px] top-1 w-2.5 h-2.5 rounded-full bg-primary" />
                             <div>

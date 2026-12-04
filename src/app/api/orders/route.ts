@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { runIdempotent } from "@/services/admin/pos-idempotency-service";
 import { hashPosRequest } from "@/services/admin/pos-contracts";
 import { NextResponse } from "next/server";
-import { requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { requireUser, errorResponse, AuthError } from "@/services/auth/auth-middleware";
 import { listUserOrders, createOrder } from "@/services/orders/order-service";
+import { resolveStaffStoreScope, STAFF_ORDER_READ_ROLES } from "@/services/admin/staff-store-scope";
 import { db } from "@/lib/db";
 import { API_MESSAGES } from "@/lib/api-messages";
 import { WalletInsufficientError } from "@/services/promotions/money-rules";
@@ -17,11 +18,19 @@ export async function GET(request: Request) {
     const search = searchParams.get("search") || undefined;
     const limit = Number(searchParams.get("limit")) || 50;
 
-    // 如果是后台/POS员工，允许拉取所有人的订单（全渠道），并支持搜索与来源过滤
+    // 后台/POS员工仅可在授权角色与门店范围内拉取订单，并支持搜索与来源过滤
     if (user.staffId) {
+      if (!STAFF_ORDER_READ_ROLES.has(user.role || "")) {
+        throw new AuthError("Insufficient permissions", 403);
+      }
+      const allowedStoreId = await resolveStaffStoreScope(user);
       const conditions: string[] = [];
       const bindings: any[] = [];
 
+      if (allowedStoreId) {
+        conditions.push("store_id = ?");
+        bindings.push(allowedStoreId);
+      }
       if (source && source !== "all") {
         conditions.push("source = ?");
         bindings.push(source);

@@ -5,6 +5,12 @@ import { paidOrderCondition } from '@/services/orders/paid-criteria';
 import { markOrderPaidIfNotAlready } from '@/services/orders/order-service';
 import { restoreInventoryForOrder } from '@/services/orders/order-stock-service';
 import { addOrderTimeline } from '@/services/orders/order-timeline';
+import { AuthError } from '@/services/auth/auth-middleware';
+import { ConflictError } from '@/lib/errors';
+import { formatCents, parseMoneyToCents } from '@/services/orders/order-money';
+import { restoreWalletForOrder } from '@/services/promotions/wallet-service';
+import { getProgramSettings } from '@/services/promotions/program-settings';
+import { reverseCommissionForRefund } from '@/services/promotions/commission-ledger';
 
 interface PaginationParams {
   page?: number;
@@ -16,6 +22,7 @@ interface PaginationParams {
   sort_by?: string;
   sort_order?: 'asc' | 'desc';
   view?: string;
+  storeId?: string | null;
 }
 
 // P1-01 Saved Views:每个视图对应一段 WHERE 条件(orders 别名 o)
@@ -46,14 +53,19 @@ interface PaginatedResult {
   total_pages: number;
 }
 
-export async function listAllOrders() {
+export async function listAllOrders(storeId?: string | null) {
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) {
     const m = await import('@/lib/demo/commerce');
-    return { data: m.demoListOrders() as unknown as Record<string, unknown>[], error: null };
+    const demoRows = m.demoListOrders() as unknown as Record<string, unknown>[];
+    const filtered = storeId ? demoRows.filter((row) => String(row.store_id || '') === storeId) : demoRows;
+    return { data: filtered, error: null };
   }
   try {
-    const data = await db.select().from(orders).orderBy(desc(orders.created_at));
+    const query = db.select().from(orders);
+    const data = storeId
+      ? await query.where(eq(orders.store_id, storeId)).orderBy(desc(orders.created_at))
+      : await query.orderBy(desc(orders.created_at));
     return { data: data || [], error: null };
   } catch (error) {
     return { data: [], error };
@@ -65,6 +77,9 @@ export async function listOrdersPaginated(params: PaginationParams = {}): Promis
   if (IS_DEMO_MODE) {
     const m = await import('@/lib/demo/commerce');
     let rows = m.demoListOrders(undefined, params.status);
+    if (params.storeId) {
+      rows = rows.filter((o) => String((o as unknown as Record<string, unknown>).store_id || '') === params.storeId);
+    }
     if (params.search) {
       const q = params.search.toLowerCase();
       rows = rows.filter((o) => o.order_no.toLowerCase().includes(q) || o.buyer_email.toLowerCase().includes(q) || o.buyer_name.toLowerCase().includes(q));
@@ -80,6 +95,11 @@ export async function listOrdersPaginated(params: PaginationParams = {}): Promis
 
   const conditions: string[] = [];
   const bindings: any[] = [];
+
+  if (params.storeId) {
+    conditions.push('o.store_id = ?');
+    bindings.push(params.storeId);
+  }
 
   if (params.view && params.view !== 'all' && ORDER_VIEWS[params.view]) {
     conditions.push(`(${ORDER_VIEWS[params.view]})`);
@@ -137,11 +157,14 @@ export async function listOrdersPaginated(params: PaginationParams = {}): Promis
 }
 
 /** 各 Saved View 的订单数,给列表页 Tab 角标用;并行执行,单视图失败降级为 0 */
-export async function getOrderViewCounts(): Promise<Record<string, number>> {
+export async function getOrderViewCounts(storeId?: string | null): Promise<Record<string, number>> {
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) {
     const m = await import('@/lib/demo/commerce');
-    const rows = m.demoListOrders();
+    const allRows = m.demoListOrders();
+    const rows = storeId
+      ? allRows.filter((o) => String((o as unknown as Record<string, unknown>).store_id || '') === storeId)
+      : allRows;
     const paid = rows.filter((o) => o.payment_status === 'paid');
     return {
       unpaid: rows.filter((o) => o.status === 'pending').length,
@@ -157,8 +180,11 @@ export async function getOrderViewCounts(): Promise<Record<string, number>> {
   const results = await Promise.all(
     entries.map(async ([view, condition]) => {
       try {
+        const whereParts = [condition, storeId ? 'o.store_id = ?' : null].filter(Boolean);
+        const whereSql = whereParts.length > 0 ? ` WHERE ${whereParts.join(' AND ')}` : '';
         const [rows] = await db.$client.execute(
-          `SELECT COUNT(*) as cnt FROM orders o${condition ? ` WHERE ${condition}` : ''}`
+          `SELECT COUNT(*) as cnt FROM orders o${whereSql}`,
+          storeId ? [storeId] : []
         );
         return [view, Number((rows as Record<string, unknown>[])[0]?.cnt || 0)] as const;
       } catch {
@@ -170,32 +196,41 @@ export async function getOrderViewCounts(): Promise<Record<string, number>> {
   return Object.fromEntries(results);
 }
 
-export async function getOrderStats() {
+export async function getOrderStats(storeId?: string | null) {
   try {
+    const storeWhere = storeId ? " WHERE store_id = ?" : "";
+    const storeAnd = storeId ? " AND store_id = ?" : "";
+    const storeParams = storeId ? [storeId] : [];
+
     const [totalRow] = await db.$client.execute(
-      "SELECT COUNT(*) as total FROM orders"
+      `SELECT COUNT(*) as total FROM orders${storeWhere}`,
+      storeParams
     );
     const total = Number((totalRow as Record<string, unknown>[])[0]?.total || 0);
 
     const [pendingRow] = await db.$client.execute(
-      "SELECT COUNT(*) as total FROM orders WHERE status IN ('pending','paid','processing')"
+      `SELECT COUNT(*) as total FROM orders WHERE status IN ('pending','paid','processing')${storeAnd}`,
+      storeParams
     );
     const pending = Number((pendingRow as Record<string, unknown>[])[0]?.total || 0);
 
     const [todayRow] = await db.$client.execute(
-      "SELECT COUNT(*) as count, COALESCE(SUM(total_amount),0) as revenue FROM orders WHERE DATE(created_at) = CURDATE()"
+      `SELECT COUNT(*) as count, COALESCE(SUM(total_amount),0) as revenue FROM orders WHERE DATE(created_at) = CURDATE()${storeAnd}`,
+      storeParams
     );
     const todayCount = Number((todayRow as Record<string, unknown>[])[0]?.count || 0);
     const todayRevenue = Number((todayRow as Record<string, unknown>[])[0]?.revenue || 0);
 
     const [monthRow] = await db.$client.execute(
-      "SELECT COUNT(*) as count, COALESCE(SUM(total_amount),0) as revenue FROM orders WHERE YEAR(created_at) = YEAR(CURDATE()) AND MONTH(created_at) = MONTH(CURDATE())"
+      `SELECT COUNT(*) as count, COALESCE(SUM(total_amount),0) as revenue FROM orders WHERE YEAR(created_at) = YEAR(CURDATE()) AND MONTH(created_at) = MONTH(CURDATE())${storeAnd}`,
+      storeParams
     );
     const monthCount = Number((monthRow as Record<string, unknown>[])[0]?.count || 0);
     const monthRevenue = Number((monthRow as Record<string, unknown>[])[0]?.revenue || 0);
 
     const [statusBreakdown] = await db.$client.execute(
-      "SELECT status, COUNT(*) as count, COALESCE(SUM(total_amount),0) as revenue FROM orders GROUP BY status ORDER BY count DESC"
+      `SELECT status, COUNT(*) as count, COALESCE(SUM(total_amount),0) as revenue FROM orders${storeWhere} GROUP BY status ORDER BY count DESC`,
+      storeParams
     );
 
     return {
@@ -212,7 +247,7 @@ export async function getOrderStats() {
   }
 }
 
-export async function getAdminOrderDetail(orderId: string) {
+export async function getAdminOrderDetail(orderId: string, allowedStoreId?: string | null) {
   try {
     const [orderRows] = await db.$client.execute(
       'SELECT * FROM orders WHERE id = ? LIMIT 1',
@@ -220,6 +255,9 @@ export async function getAdminOrderDetail(orderId: string) {
     );
     const order = (orderRows as Record<string, unknown>[])[0];
     if (!order) return null;
+    if (allowedStoreId && String(order.store_id || '') !== allowedStoreId) {
+      throw new AuthError('Access denied for this store order', 403);
+    }
 
     const [items] = await db.$client.execute(
       'SELECT * FROM order_items WHERE order_id = ?',
@@ -265,16 +303,17 @@ export async function getAdminOrderDetail(orderId: string) {
 
     if (buyerEmail || userId) {
       try {
+        const storeFilterSql = allowedStoreId ? ' AND store_id = ?' : '';
         if (buyerEmail) {
           const [coRows] = await db.$client.execute(
-            "SELECT id, order_no, status, total_amount, created_at FROM orders WHERE buyer_email = ? AND id != ? ORDER BY created_at DESC LIMIT 10",
-            [buyerEmail, orderId]
+            `SELECT id, order_no, status, total_amount, created_at FROM orders WHERE buyer_email = ? AND id != ?${storeFilterSql} ORDER BY created_at DESC LIMIT 10`,
+            allowedStoreId ? [buyerEmail, orderId, allowedStoreId] : [buyerEmail, orderId]
           );
           customerOrders = (coRows as Record<string, unknown>[]) || [];
         } else if (userId) {
           const [coRows] = await db.$client.execute(
-            'SELECT id, order_no, status, total_amount, created_at FROM orders WHERE user_id = ? AND id != ? ORDER BY created_at DESC LIMIT 10',
-            [userId, orderId]
+            `SELECT id, order_no, status, total_amount, created_at FROM orders WHERE user_id = ? AND id != ?${storeFilterSql} ORDER BY created_at DESC LIMIT 10`,
+            allowedStoreId ? [userId, orderId, allowedStoreId] : [userId, orderId]
           );
           customerOrders = (coRows as Record<string, unknown>[]) || [];
         }
@@ -297,48 +336,129 @@ export async function getAdminOrderDetail(orderId: string) {
 }
 
 export async function updateAdminOrder(id: string, data: Record<string, unknown>) {
+  const allowedStoreId =
+    typeof data._allowed_store_id === 'string' && data._allowed_store_id
+      ? data._allowed_store_id
+      : null;
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) {
     const m = await import('@/lib/demo/commerce');
     const current = m.demoGetOrder(id);
     if (!current) return null;
+    if (allowedStoreId && String((current as unknown as Record<string, unknown>).store_id || '') !== allowedStoreId) {
+      throw new AuthError('Access denied for this store order', 403);
+    }
+    const nextStatus = typeof data.status === 'string' ? data.status : undefined;
+    const nextPayment = typeof data.paymentStatus === 'string' && data.paymentStatus !== '' ? data.paymentStatus : undefined;
+    if (nextPayment === 'paid' && (current.status === 'cancelled' || current.payment_status === 'refunded' || current.financial_status === 'refunded' || current.status === 'refunded')) {
+      throw new ConflictError('已取消或已全额退款订单不能重新标记为已付款');
+    }
+    if (current.payment_status === 'paid' && nextPayment === 'unpaid') {
+      throw new ConflictError('已付款订单不能直接降级为未付款');
+    }
+    const currentRecord = current as unknown as Record<string, unknown>;
+    if (nextStatus === 'cancelled' && current.status !== 'cancelled' && (currentRecord.fulfillment_status === 'fulfilled' || current.status === 'delivered' || current.status === 'delivering')) {
+      throw new ConflictError('已发货或已送达订单不能直接取消，请走退款流程');
+    }
     // 标记已付款走统一管道，保证时间线与钱包/统计一致
-    if (data.paymentStatus === 'paid' && current.payment_status !== 'paid') {
+    if (nextPayment === 'paid' && current.payment_status !== 'paid') {
       m.demoMarkOrderPaid(id);
     }
-    const status = typeof data.status === 'string' ? data.status : undefined;
-    if (status && status !== current.status) {
+    if (nextStatus && nextStatus !== current.status) {
       const o = m.demoGetOrder(id)!;
-      o.status = status;
+      o.status = nextStatus;
       o.timeline.push({
         id: `${o.id}-t${o.timeline.length + 1}`,
-        action: status,
-        description: m.demoStatusNote(status),
+        action: nextStatus,
+        description: m.demoStatusNote(nextStatus),
         created_at: new Date().toISOString(),
       });
     }
-    if (typeof data.paymentStatus === 'string' && data.paymentStatus !== 'paid') {
+    if (nextPayment && nextPayment !== 'paid') {
       const o = m.demoGetOrder(id)!;
-      o.payment_status = data.paymentStatus;
-      o.financial_status = data.paymentStatus;
+      o.payment_status = nextPayment;
+      o.financial_status = nextPayment;
     }
     return m.demoGetOrder(id) as never;
   }
   try {
     const [current] = await db.select().from(orders).where(eq(orders.id, id)).limit(1);
     if (!current) return null;
+    if (allowedStoreId && String(current.store_id || '') !== allowedStoreId) {
+      throw new AuthError('Access denied for this store order', 403);
+    }
     const operatorId = (data._operator_id as string) || null;
+    const nextStatus = typeof data.status === 'string' && data.status ? data.status : undefined;
+    const nextPaymentStatus = typeof data.paymentStatus === 'string' && data.paymentStatus ? data.paymentStatus : undefined;
+    const nextFulfillmentStatus = typeof data.fulfillmentStatus === 'string' && data.fulfillmentStatus ? data.fulfillmentStatus : undefined;
+
+    const isAlreadyRefunded =
+      current.payment_status === 'refunded' ||
+      current.financial_status === 'refunded' ||
+      current.status === 'refunded';
+
+    // 状态机守卫:不允许通过 PUT 裸写绕过业务约束
+    if (nextPaymentStatus === 'paid') {
+      if (current.status === 'cancelled') {
+        throw new ConflictError('已取消订单不能标记为已付款');
+      }
+      if (isAlreadyRefunded) {
+        throw new ConflictError('已全额退款订单不能重新标记为已付款');
+      }
+    }
+    if (current.payment_status === 'paid' && nextPaymentStatus === 'unpaid') {
+      throw new ConflictError('已付款订单不能直接降级为未付款,请走退款流程');
+    }
+    if (isAlreadyRefunded && nextPaymentStatus && nextPaymentStatus !== 'refunded') {
+      throw new ConflictError('已全额退款订单不能修改付款状态');
+    }
+
+    const externalCents = parseMoneyToCents(String(current.total_amount ?? '0.00'));
+    const walletCents = parseMoneyToCents(String(current.wallet_amount ?? '0.00'));
+    const refundedCents = parseMoneyToCents(String(current.refunded_total ?? '0.00'));
+    const isWalletOnlyPaid = current.payment_status === 'paid' && externalCents === 0 && walletCents > 0;
+
+    if (nextStatus === 'cancelled' && current.status !== 'cancelled') {
+      if (
+        current.fulfillment_status === 'fulfilled' ||
+        current.status === 'delivered' ||
+        current.status === 'delivering'
+      ) {
+        throw new ConflictError('已发货/配送中/已送达订单不能直接取消,请走退款流程');
+      }
+      if (isWalletOnlyPaid && refundedCents > 0) {
+        throw new ConflictError('订单已有退款记录,请通过退款流程处理');
+      }
+    }
+
+    const effectivePaymentAfter = nextPaymentStatus ?? current.payment_status;
+    const effectiveStatusAfter = nextStatus ?? current.status;
+    if (
+      (nextFulfillmentStatus === 'fulfilled' && current.fulfillment_status !== 'fulfilled') ||
+      (nextStatus === 'delivering' && current.status !== 'delivering') ||
+      (nextStatus === 'delivered' && current.status !== 'delivered')
+    ) {
+      if (
+        effectivePaymentAfter !== 'paid' ||
+        effectiveStatusAfter === 'cancelled' ||
+        effectiveStatusAfter === 'refunded' ||
+        effectiveStatusAfter === 'payment_conflict' ||
+        current.financial_status === 'refunded'
+      ) {
+        throw new ConflictError('未付款、已取消、已退款或支付冲突订单不能发货或配送');
+      }
+    }
 
     const updates: Record<string, unknown> = {};
-    if (data.status !== undefined) updates.status = data.status;
-    if (data.paymentStatus !== undefined) {
+    if (nextStatus !== undefined) updates.status = nextStatus;
+    if (nextPaymentStatus !== undefined) {
       // orders 表既有 payment_status 又有 financial_status —— 前端 GET 时显示
       // 的是 payment_status，所以这里必须同步写入两列，否则管理员保存后
       // 页面看不到变化。
-      updates.payment_status = data.paymentStatus;
-      updates.financial_status = data.paymentStatus;
+      updates.payment_status = nextPaymentStatus;
+      updates.financial_status = nextPaymentStatus;
     }
-    if (data.fulfillmentStatus !== undefined) updates.fulfillment_status = data.fulfillmentStatus;
+    if (nextFulfillmentStatus !== undefined) updates.fulfillment_status = nextFulfillmentStatus;
     if (data.notes !== undefined) updates.notes = data.notes;
     if (data.buyer_name !== undefined) updates.buyer_name = data.buyer_name;
     if (data.buyer_email !== undefined) updates.buyer_email = data.buyer_email;
@@ -350,10 +470,13 @@ export async function updateAdminOrder(id: string, data: Record<string, unknown>
 
     // 敏感转换 1:改成已付款必须走统一 paid 管道(原子翻转 + 扣库存/优惠券/时间线),
     // 不允许 PUT 裸写字段绕过 P1-04 的副作用。
-    if (data.paymentStatus === 'paid' && current.payment_status !== 'paid') {
-      await markOrderPaidIfNotAlready(id, {
+    if (nextPaymentStatus === 'paid' && current.payment_status !== 'paid') {
+      const finalized = await markOrderPaidIfNotAlready(id, {
         payment_id: (data.payment_id as string) || `manual:${operatorId || 'admin'}`,
       });
+      if (finalized.conflict) {
+        throw new ConflictError('订单已进入支付冲突状态,需要人工处理');
+      }
       // paid 管道已原子写入这几列,从裸更新里剔除
       delete updates.payment_status;
       delete updates.financial_status;
@@ -362,28 +485,56 @@ export async function updateAdminOrder(id: string, data: Record<string, unknown>
 
     await db.update(orders).set(updates).where(eq(orders.id, id));
 
-    // 敏感转换 2:取消订单要幂等回补已扣库存
-    if (data.status === 'cancelled' && current.status !== 'cancelled') {
+    // 敏感转换 2:取消订单要幂等回补已扣库存 & 钱包余额
+    if (nextStatus === 'cancelled' && current.status !== 'cancelled') {
       try {
         await restoreInventoryForOrder(id, { operatorId, reason: '订单取消回补库存' });
       } catch (e) {
         console.error('[orders-service] restore inventory on cancel failed:', e);
       }
+
+      if (current.payment_status !== 'paid' && walletCents > 0) {
+        const programs = await getProgramSettings();
+        await db.transaction((tx) => restoreWalletForOrder(id, tx, {
+          graceDays: programs.wallet.restoreGraceDays,
+          reason: `cancelled by staff ${operatorId ?? ''}`.trim(),
+        }));
+      } else if (isWalletOnlyPaid) {
+        const programs = await getProgramSettings();
+        await db.transaction(async (tx) => {
+          await restoreWalletForOrder(id, tx, {
+            graceDays: programs.wallet.restoreGraceDays,
+            reason: `cancelled wallet order by staff ${operatorId ?? ''}`.trim(),
+          });
+          await reverseCommissionForRefund({
+            order: current,
+            refundId: `cancel:${id}`,
+            refundCents: walletCents,
+            full: true,
+          }, tx);
+          await tx.update(orders).set({
+            payment_status: 'refunded',
+            financial_status: 'refunded',
+            refunded_total: formatCents(walletCents),
+            updated_at: new Date(),
+          }).where(eq(orders.id, id));
+        });
+      }
     }
 
     // 状态变更时间线(以数据库当前值为旧值,不依赖前端传 _old_status)
-    if (data.status !== undefined && data.status !== current.status) {
+    if (nextStatus !== undefined && nextStatus !== current.status) {
       await addOrderTimeline({
         order_id: id,
         action: 'status_change',
-        description: `Status changed from ${current.status} to ${data.status}`,
+        description: `Status changed from ${current.status} to ${nextStatus}`,
         old_value: current.status,
-        new_value: String(data.status),
+        new_value: String(nextStatus),
         operator_id: operatorId,
       });
     }
 
-    return await getAdminOrderDetail(id);
+    return await getAdminOrderDetail(id, allowedStoreId);
   } catch (error) {
     throw error;
   }

@@ -72,9 +72,11 @@ interface OrderDetail {
   delivery_time_slot: string | null;
   status: string;
   total_amount: string;
+  wallet_amount?: string | null;
   currency: string;
   payment_method: string | null;
   payment_status: string | null;
+  financial_status?: string | null;
   fulfillment_status: string | null;
   buyer_email: string | null;
   buyer_name: string | null;
@@ -102,7 +104,20 @@ const statusColors: Record<string, string> = {
   delivering: "bg-orange-100 text-orange-800 border-orange-300",
   delivered: "bg-green-100 text-green-800 border-green-300",
   delivery_failed: "bg-red-100 text-red-800 border-red-300",
+  payment_conflict: "bg-red-100 text-red-800 border-red-300",
 };
+
+const ORDER_STATUS_SELECT_OPTIONS: Array<{ value: string; key: string }> = [
+  { value: "pending", key: "orders.status.pending" },
+  { value: "paid", key: "orders.status.paid" },
+  { value: "processing", key: "orders.status.processing" },
+  { value: "delivering", key: "orders.status.delivering" },
+  { value: "delivered", key: "orders.status.delivered" },
+  { value: "delivery_failed", key: "orders.status.delivery_failed" },
+  { value: "completed", key: "orders.status.completed" },
+  { value: "cancelled", key: "orders.status.cancelled" },
+  { value: "refunded", key: "orders.status.refunded" },
+];
 
 const actionLabels: Record<string, string> = {
   created: "Order Created",
@@ -160,7 +175,10 @@ export default function AdminOrderDetailPage() {
         body: JSON.stringify(body || {}),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok || json.error) throw new Error(json.error || "操作失败");
+      if (!res.ok || json.error) {
+        const msg = typeof json?.error === "string" ? json.error : json?.error?.message;
+        throw new Error(msg || "操作失败");
+      }
       await Promise.all([loadOrder(), loadTimeline()]);
       return true;
     } catch (err) {
@@ -250,7 +268,9 @@ export default function AdminOrderDetailPage() {
         loadOrder();
         loadTimeline();
       } else {
-        toast.error("Failed to update order");
+        const errJson = await res.json().catch(() => ({}));
+        const msg = typeof errJson?.error === "string" ? errJson.error : errJson?.error?.message;
+        toast.error(msg || "Failed to update order");
       }
     } catch {
       toast.error("Failed to update order");
@@ -308,9 +328,12 @@ export default function AdminOrderDetailPage() {
   }
 
   const fmtCurrency = (amount: string) => {
-    const prefix = order.currency === "USD" ? "$" : "MZN ";
+    const code = (order.currency || "USD").toUpperCase();
+    const prefix = code === "USD" ? "$" : `${code} `;
     return prefix + formatMoney(amount);
   };
+
+  const refundableMax = (Number(order.total_amount || 0) + Number(order.wallet_amount || 0)).toFixed(2);
 
   const fmtDate = (d: string) => {
     return new Date(d).toLocaleString("zh-CN", {
@@ -384,7 +407,7 @@ export default function AdminOrderDetailPage() {
                       </div>
                       <div>
                         <span className="text-muted-foreground">运费:</span>
-                        <p>{order.shipping_cost ? `$${order.shipping_cost}` : "-"}</p>
+                        <p>{order.shipping_cost ? fmtCurrency(order.shipping_cost) : "-"}</p>
                       </div>
                     </>
                   )}
@@ -515,11 +538,12 @@ export default function AdminOrderDetailPage() {
                   <Select value={status} onValueChange={setStatus}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="pending">Pending</SelectItem>
-                      <SelectItem value="processing">Processing</SelectItem>
-                      <SelectItem value="completed">Completed</SelectItem>
-                      <SelectItem value="cancelled">Cancelled</SelectItem>
-                      <SelectItem value="refunded">Refunded</SelectItem>
+                      {ORDER_STATUS_SELECT_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>{t(opt.key)}</SelectItem>
+                      ))}
+                      {status && !ORDER_STATUS_SELECT_OPTIONS.some((opt) => opt.value === status) && (
+                        <SelectItem value={status}>{status}</SelectItem>
+                      )}
                     </SelectContent>
                   </Select>
                 </div>
@@ -569,7 +593,11 @@ export default function AdminOrderDetailPage() {
                 <CardTitle className="text-lg">订单动作</CardTitle>
               </CardHeader>
               <CardContent className="space-y-2">
-                {order.payment_status !== "paid" && order.status !== "cancelled" && (
+                {order.payment_status !== "paid" &&
+                  order.payment_status !== "refunded" &&
+                  order.financial_status !== "refunded" &&
+                  order.status !== "cancelled" &&
+                  order.status !== "refunded" && (
                   <Button
                     variant="outline"
                     className="w-full border-green-300 text-green-700 hover:bg-green-50"
@@ -578,7 +606,7 @@ export default function AdminOrderDetailPage() {
                       const ok = await runAction(
                         "mark-paid",
                         {},
-                        `确认标记 "${order.order_no}" ($${formatMoney(order.total_amount)}) 为已收款？\n收款方式: ${orderPaymentMethod || order.payment_method || "—"}\n(将自动扣减库存并写入审计日志)`
+                        `确认标记 "${order.order_no}" (${fmtCurrency(order.total_amount)}) 为已收款？\n收款方式: ${orderPaymentMethod || order.payment_method || "—"}\n(将自动扣减库存并写入审计日志)`
                       );
                       if (ok) toast.success("已确认收款");
                     }}
@@ -661,7 +689,7 @@ export default function AdminOrderDetailPage() {
                     <p className="text-xs text-muted-foreground">发起退款</p>
                     <Input
                       type="number"
-                      placeholder={`金额(≤ ${order.total_amount})`}
+                      placeholder={`金额(≤ ${refundableMax})`}
                       value={refundAmount}
                       onChange={(e) => setRefundAmount(e.target.value)}
                     />

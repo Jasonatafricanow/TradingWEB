@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { requireUser, errorResponse } from "@/services/auth/auth-middleware"
 import { generateInvoiceHtml } from "@/services/invoice-service"
 import { getOrder } from "@/services/orders/order-service"
+import { assertCanAccessOrder } from "@/services/admin/staff-store-scope"
 
 export async function GET(
   request: NextRequest,
@@ -15,9 +16,7 @@ export async function GET(
     if (!order) {
       return NextResponse.json({ error: "Order not found" }, { status: 404 })
     }
-    if (order.user_id !== user.id && !user.staffId) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 403 })
-    }
+    await assertCanAccessOrder(user, order)
 
     const html = await generateInvoiceHtml(id)
     return new NextResponse(html, {

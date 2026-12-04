@@ -18,10 +18,11 @@ import { consumeApprovalToken } from './pos-approval-service';
 import { enqueuePosAuditEvent, type EnqueuePosAuditEvent } from './pos-audit-outbox-service';
 import { runIdempotent, type IdempotencyCompletion, type IdempotencyInput } from './pos-idempotency-service';
 import { createTransfer, type CreateTransferParams, type TransferResult } from './transfer-service';
-import { NotFoundError, ValidationError } from '@/lib/errors';
+import { ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { API_MESSAGES } from '@/lib/api-messages';
 import { logAction } from './audit-service';
 import {
+  mutateLocationInventoryWithTx,
   runLocationInventoryMutation,
   type LocationInventoryMutationHooks,
 } from './location-inventory-service';
@@ -146,7 +147,10 @@ function toInventoryDto(row: InventoryRow) {
           type: row.warehouse_type,
         }
       : null,
-    location_label: storeName || warehouseName || '未指定地点',
+    location_label:
+      storeName && warehouseName && storeName !== warehouseName
+        ? `${storeName} · ${warehouseName}`
+        : (storeName || warehouseName || '未指定地点'),
   };
 }
 
@@ -371,10 +375,48 @@ export async function getStockTransactions(
   }
 }
 
+export async function assertInventoryLocationInStoreScope(
+  input: {
+    storeId?: string | null;
+    warehouseId?: string | null;
+    requireStoreBinding?: boolean;
+  },
+  allowedStoreId: string | null | undefined,
+): Promise<{ storeId?: string | null; warehouseId?: string | null }> {
+  if (!allowedStoreId) {
+    return { storeId: input.storeId, warehouseId: input.warehouseId };
+  }
+  const requestedStore = typeof input.storeId === 'string' ? input.storeId.trim() : input.storeId;
+  if (requestedStore && requestedStore !== allowedStoreId) {
+    throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+  }
+  const requestedWarehouse = typeof input.warehouseId === 'string' ? input.warehouseId.trim() : input.warehouseId;
+  if (requestedWarehouse) {
+    const [rows] = await db.$client.execute(
+      'SELECT id FROM stores WHERE warehouse_id = ? LIMIT 2',
+      [requestedWarehouse],
+    );
+    const storeOwners = (rows as Array<{ id: string }>) || [];
+    if (storeOwners.some((r) => String(r.id) !== allowedStoreId)) {
+      throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+    }
+    if (input.requireStoreBinding && !requestedStore) {
+      if (!storeOwners.some((r) => String(r.id) === allowedStoreId)) {
+        throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+      }
+    }
+  }
+  if (input.requireStoreBinding) {
+    return { storeId: allowedStoreId, warehouseId: requestedWarehouse || null };
+  }
+  return { storeId: allowedStoreId, warehouseId: requestedWarehouse ?? undefined };
+}
+
 export async function setLowStockThreshold(
   inventoryId: string,
   threshold: number,
   operatorId?: string | null,
+  allowedStoreId?: string | null,
 ) {
   if (!Number.isInteger(threshold) || threshold < 0) {
     throw new ValidationError(API_MESSAGES.inventoryInvalidThreshold);
@@ -388,6 +430,9 @@ export async function setLowStockThreshold(
       .limit(1);
     if (!current) {
       throw new NotFoundError('Inventory record not found');
+    }
+    if (allowedStoreId && current.store_id !== allowedStoreId) {
+      throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
     }
     if (current.low_stock_threshold === threshold) return;
     await tx
@@ -438,9 +483,19 @@ export async function getOutOfStockItems() {
 }
 
 export async function bulkUpdateStock(updates: { inventoryId: string; stock: number }[], operatorId?: string) {
-  await db.transaction(async () => {
+  for (const u of updates) {
+    if (!Number.isInteger(u.stock) || u.stock < 0) throw new Error('库存不能为负数');
+  }
+  // All rows commit or roll back together: every mutation runs on the same transaction.
+  await db.transaction(async (tx) => {
     for (const u of updates) {
-      await updateStock(u.inventoryId, u.stock, operatorId);
+      await mutateLocationInventoryWithTx(tx, {
+        inventoryId: u.inventoryId,
+        mode: 'adjust',
+        quantity: u.stock,
+        note: 'manual set',
+        operatorId: operatorId ?? null,
+      });
     }
   });
   return { updated: updates.length };
@@ -578,7 +633,7 @@ function isDuplicateKeyError(error: unknown): boolean {
     || candidate.cause?.code === 'ER_DUP_ENTRY' || candidate.cause?.errno === 1062;
 }
 
-const databasePosInventoryDependencies: PosInventoryDependencies = {
+export const databasePosInventoryDependencies: PosInventoryDependencies = {
   transaction: (work) => posTransaction(work),
   runIdempotent,
   async getStoreLocation(storeId, tx) {
@@ -632,6 +687,11 @@ const databasePosInventoryDependencies: PosInventoryDependencies = {
       .from(products).where(eq(products.id, productId)).limit(1);
     if (!product) return null;
     if (variantId === null) {
+      const [anyVariant] = await tx.select({ id: productVariants.id })
+        .from(productVariants)
+        .where(eq(productVariants.product_id, productId))
+        .limit(1);
+      if (anyVariant) return null;
       return { productTitle: product.title, variantTitle: null, sku: product.sku ?? null };
     }
     const [variant] = await tx.select({ title: productVariants.title, sku: productVariants.sku })

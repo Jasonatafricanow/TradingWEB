@@ -37,6 +37,94 @@ export interface RefundResult {
   message?: string
 }
 
+interface PayPalCapturePayload {
+  id?: string
+  status?: string
+  amount?: { value?: string; currency_code?: string }
+  supplementary_data?: { related_ids?: { order_id?: string } }
+}
+
+interface PayPalOrderPayload {
+  id?: string
+  status?: string
+  message?: string
+  purchase_units?: Array<{
+    reference_id?: string
+    payments?: { captures?: PayPalCapturePayload[] }
+  }>
+}
+
+/**
+ * Extracts authoritative payment verification fields strictly from a COMPLETED
+ * PayPal capture object inside purchase_units[0].payments.captures, never
+ * substituting order-level amount or order status for missing capture proof.
+ */
+export function parsePayPalOrderVerification(
+  data: PayPalOrderPayload | null | undefined,
+  mode: "verify" | "capture" = "verify",
+): VerifyPaymentResult {
+  const pu = data?.purchase_units?.[0]
+  const captures = Array.isArray(pu?.payments?.captures) ? pu.payments.captures : []
+  const completedCapture = captures.find((c) => c?.status === "COMPLETED")
+  const firstCapture = captures[0]
+
+  const captureValueRaw = completedCapture?.amount?.value
+  const parsedAmount =
+    captureValueRaw !== undefined && captureValueRaw !== null && Number.isFinite(Number(captureValueRaw))
+      ? Number(captureValueRaw)
+      : undefined
+  const amountMinor = parsedAmount !== undefined ? Math.round(parsedAmount * 100) : undefined
+  const currency = completedCapture?.amount?.currency_code || undefined
+  const captureStatus = completedCapture?.status ?? firstCapture?.status
+  const transactionId = completedCapture?.id ?? firstCapture?.id
+
+  const isCompleted = Boolean(
+    data?.status === "COMPLETED" &&
+    completedCapture &&
+    completedCapture.id &&
+    parsedAmount !== undefined &&
+    currency,
+  )
+
+  if (isCompleted) {
+    return {
+      success: true,
+      status: "paid",
+      transactionId,
+      providerOrderId: data?.id,
+      referenceOrderId: pu?.reference_id,
+      amount: parsedAmount,
+      amountMinor,
+      currency,
+      captureStatus: "COMPLETED",
+      message: data?.message,
+    }
+  }
+
+  let status: VerifyPaymentResult["status"] = "failed"
+  if (mode === "verify") {
+    if (
+      captureStatus === "PENDING" ||
+      (captures.length === 0 && (data?.status === "APPROVED" || data?.status === "CREATED" || data?.status === "SAVED"))
+    ) {
+      status = "pending"
+    }
+  }
+
+  return {
+    success: false,
+    status,
+    transactionId,
+    providerOrderId: data?.id,
+    referenceOrderId: pu?.reference_id,
+    amount: undefined,
+    amountMinor: undefined,
+    currency: undefined,
+    captureStatus,
+    message: data?.message,
+  }
+}
+
 export class PayPalProvider {
   name = "PayPal"
   private clientId: string
@@ -179,30 +267,16 @@ export class PayPalProvider {
       const res = await fetch(`${this.baseUrl}/v2/checkout/orders/${paymentId}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       })
-      const data = await res.json()
-
-      const statusMap: Record<string, VerifyPaymentResult["status"]> = {
-        COMPLETED: "paid",
-        APPROVED: "pending",
-        CREATED: "pending",
-        SAVED: "pending",
-        VOIDED: "failed",
+      const data = (await res.json()) as PayPalOrderPayload
+      if (!res.ok) {
+        return {
+          success: false,
+          status: "failed",
+          providerOrderId: data?.id,
+          message: data?.message || `PayPal HTTP ${res.status}`,
+        }
       }
-
-      const pu = data.purchase_units?.[0];
-      const capture = pu?.payments?.captures?.[0];
-
-      return {
-        success: data.status === "COMPLETED",
-        status: statusMap[data.status] || "failed",
-        transactionId: capture?.id,
-        providerOrderId: data.id,
-        referenceOrderId: pu?.reference_id,
-        amount: pu?.amount?.value ? Number(pu.amount.value) : undefined,
-        amountMinor: pu?.amount?.value ? Math.round(Number(pu.amount.value) * 100) : undefined,
-        currency: pu?.amount?.currency_code,
-        captureStatus: capture?.status,
-      }
+      return parsePayPalOrderVerification(data, "verify")
     } catch (err) {
       return {
         success: false,
@@ -223,22 +297,16 @@ export class PayPalProvider {
           "PayPal-Request-Id": `capture-${paymentId}`,
         },
       })
-      const data = await res.json()
-      const pu = data.purchase_units?.[0];
-      const capture = pu?.payments?.captures?.[0];
-
-      return {
-        success: data.status === "COMPLETED",
-        status: data.status === "COMPLETED" ? "paid" : "failed",
-        transactionId: capture?.id,
-        providerOrderId: data.id,
-        referenceOrderId: pu?.reference_id,
-        amount: capture?.amount?.value ? Number(capture.amount.value) : (pu?.amount?.value ? Number(pu.amount.value) : undefined),
-        amountMinor: capture?.amount?.value ? Math.round(Number(capture.amount.value) * 100) : (pu?.amount?.value ? Math.round(Number(pu.amount.value) * 100) : undefined),
-        currency: capture?.amount?.currency_code || pu?.amount?.currency_code,
-        captureStatus: capture?.status || data.status,
-        message: data.message,
+      const data = (await res.json()) as PayPalOrderPayload
+      if (!res.ok) {
+        return {
+          success: false,
+          status: "failed",
+          providerOrderId: data?.id,
+          message: data?.message || `PayPal HTTP ${res.status}`,
+        }
       }
+      return parsePayPalOrderVerification(data, "capture")
     } catch (err) {
       return {
         success: false,
@@ -262,7 +330,15 @@ export class PayPalProvider {
       const capRes = await fetch(`${this.baseUrl}/v2/payments/captures/${captureId}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
-      const capture = await capRes.json();
+      const capture = (await capRes.json()) as PayPalCapturePayload & { message?: string };
+      if (!capRes.ok) {
+        return {
+          success: false,
+          status: "failed",
+          transactionId: capture?.id,
+          message: capture?.message || `PayPal HTTP ${capRes.status}`,
+        };
+      }
 
       // 2. 从 capture 拿到 PayPal order ID
       const paypalOrderId: string | undefined =
@@ -275,23 +351,38 @@ export class PayPalProvider {
           const orderRes = await fetch(`${this.baseUrl}/v2/checkout/orders/${paypalOrderId}`, {
             headers: { Authorization: `Bearer ${accessToken}` },
           });
-          const orderData = await orderRes.json();
-          referenceOrderId = orderData.purchase_units?.[0]?.reference_id;
+          if (orderRes.ok) {
+            const orderData = (await orderRes.json()) as PayPalOrderPayload;
+            referenceOrderId = orderData.purchase_units?.[0]?.reference_id;
+          }
         } catch {
           // reference_id 缺失时 upstream 校验会报 missing_reference
         }
       }
 
+      const captureValueRaw = capture?.amount?.value;
+      const parsedAmount =
+        captureValueRaw !== undefined && captureValueRaw !== null && Number.isFinite(Number(captureValueRaw))
+          ? Number(captureValueRaw)
+          : undefined;
+      const currency = capture?.amount?.currency_code || undefined;
+      const isCompleted = Boolean(
+        capture?.status === "COMPLETED" &&
+        capture?.id &&
+        parsedAmount !== undefined &&
+        currency,
+      );
+
       return {
-        success: capture.status === "COMPLETED",
-        status: capture.status === "COMPLETED" ? "paid" : "failed",
-        transactionId: capture.id,
+        success: isCompleted,
+        status: isCompleted ? "paid" : "failed",
+        transactionId: capture?.id,
         providerOrderId: paypalOrderId,
         referenceOrderId,
-        amount: capture.amount?.value ? Number(capture.amount.value) : undefined,
-        amountMinor: capture.amount?.value ? Math.round(Number(capture.amount.value) * 100) : undefined,
-        currency: capture.amount?.currency_code,
-        captureStatus: capture.status,
+        amount: isCompleted ? parsedAmount : undefined,
+        amountMinor: isCompleted && parsedAmount !== undefined ? Math.round(parsedAmount * 100) : undefined,
+        currency: isCompleted ? currency : undefined,
+        captureStatus: capture?.status,
       }
     } catch (err) {
       return {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
 import { getAdminOrderDetail, updateAdminOrder } from "@/services/admin/orders-service";
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 
 export async function GET(
   request: Request,
@@ -8,9 +9,10 @@ export async function GET(
 ) {
   try {
     await requireStaffRole(request, ["admin", "operator", "support"]);
-    await requireUser(request);
+    const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { id } = await params;
-    const data = await getAdminOrderDetail(id);
+    const data = await getAdminOrderDetail(id, allowedStoreId);
     if (!data) {
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
@@ -27,9 +29,10 @@ export async function PUT(
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { id } = await params;
     const body = await request.json();
-    const data = await updateAdminOrder(id, { ...body, _operator_id: user.id });
+    const data = await updateAdminOrder(id, { ...body, _operator_id: user.id, _allowed_store_id: allowedStoreId });
     if (!data) return NextResponse.json({ error: "Order not found" }, { status: 404 });
     return NextResponse.json({ data });
   } catch (err) {
@@ -44,9 +47,10 @@ export async function PATCH(
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { id } = await params;
     const body = await request.json();
-    const data = await updateAdminOrder(id, { ...body, _operator_id: user.id });
+    const data = await updateAdminOrder(id, { ...body, _operator_id: user.id, _allowed_store_id: allowedStoreId });
     if (!data) return NextResponse.json({ error: "Order not found" }, { status: 404 });
     return NextResponse.json({ data });
   } catch (err) {
