@@ -1,31 +1,49 @@
 /**
  * 管理后台 — 商品分类服务
  */
-import { db } from "@/lib/db"
-import { categories, products } from "@/storage/database/shared/schema"
-import { eq, asc, sql } from "drizzle-orm"
-import { randomUUID } from "node:crypto"
+import { db } from "@/lib/db";
+import { categories, products } from "@/storage/database/shared/schema";
+import { eq, asc, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 
 export interface CategoryInput {
-  name: string
-  name_en?: string
-  name_ja?: string
-  name_es?: string
-  type: string
-  icon?: string
-  sort_order?: number
-  is_active?: boolean
+  name: string;
+  name_en?: string | null;
+  name_ja?: string | null;
+  name_es?: string | null;
+  type: string;
+  icon?: string | null;
+  sort_order?: number;
+  is_active?: boolean;
 }
 
 export interface CategoryUpdate {
-  name?: string
-  name_en?: string
-  name_ja?: string
-  name_es?: string
-  type?: string
-  icon?: string
-  sort_order?: number
-  is_active?: boolean
+  name?: string | null;
+  name_en?: string | null;
+  name_ja?: string | null;
+  name_es?: string | null;
+  type?: string | null;
+  icon?: string | null;
+  sort_order?: number;
+  is_active?: boolean;
+}
+
+function cleanOptionalText(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const trimmed = String(value).trim();
+  return trimmed || null;
+}
+
+function cleanRequiredText(value: unknown, field: string): string {
+  if (value === null || value === undefined) {
+    throw new ValidationError(`${field} cannot be empty`);
+  }
+  const trimmed = String(value).trim();
+  if (!trimmed) {
+    throw new ValidationError(`${field} cannot be empty`);
+  }
+  return trimmed;
 }
 
 export async function listCategories() {
@@ -35,63 +53,94 @@ export async function listCategories() {
     return { data: DEMO_CATEGORIES, error: null } as never;
   }
   try {
-    const data = await db.select().from(categories).orderBy(asc(categories.sort_order))
-    return { data: data || [], error: null }
+    const data = await db.select().from(categories).orderBy(asc(categories.sort_order));
+    return { data: data || [], error: null };
   } catch (error) {
-    return { data: [], error }
+    return { data: [], error };
   }
 }
 
 export async function createCategory(input: CategoryInput) {
   try {
-    const id = randomUUID()
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new ValidationError("Invalid category payload");
+    }
+    const name = cleanRequiredText(input.name, "name");
+    const type = cleanRequiredText(input.type, "type");
+    const id = randomUUID();
     await db.insert(categories).values({
       id,
-      name: input.name,
-      name_en: input.name_en || null,
-      name_ja: input.name_ja || null,
-      name_es: input.name_es || null,
-      type: input.type,
-      icon: input.icon || null,
+      name,
+      name_en: cleanOptionalText(input.name_en),
+      name_ja: cleanOptionalText(input.name_ja),
+      name_es: cleanOptionalText(input.name_es),
+      type,
+      icon: cleanOptionalText(input.icon),
       is_active: input.is_active !== undefined ? Boolean(input.is_active) : true,
       sort_order: input.sort_order !== undefined ? parseInt(String(input.sort_order), 10) || 0 : 0,
-    })
-    const [data] = await db.select().from(categories).where(eq(categories.id, id)).limit(1)
-    return data
+    });
+    const [data] = await db.select().from(categories).where(eq(categories.id, id)).limit(1);
+    return data;
   } catch (error) {
-    throw error
+    throw error;
   }
 }
 
 export async function updateCategory(id: string, input: CategoryUpdate) {
   try {
-    const updateData: Record<string, unknown> = {}
-    const fields = ["name", "name_en", "name_ja", "name_es", "type", "icon"] as const
-    for (const field of fields) {
-      if (input[field] !== undefined) updateData[field] = input[field] || null
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new ValidationError("Invalid category update payload");
     }
-    if (input.sort_order !== undefined) updateData.sort_order = parseInt(String(input.sort_order), 10) || 0
-    if (input.is_active !== undefined) updateData.is_active = Boolean(input.is_active)
 
-    await db.update(categories).set(updateData).where(eq(categories.id, id))
-    const [data] = await db.select().from(categories).where(eq(categories.id, id)).limit(1)
-    return data
+    const updateData: Record<string, unknown> = {};
+    if ("name" in input && input.name !== undefined) {
+      updateData.name = cleanRequiredText(input.name, "name");
+    }
+    if ("type" in input && input.type !== undefined) {
+      updateData.type = cleanRequiredText(input.type, "type");
+    }
+    const optionalFields = ["name_en", "name_ja", "name_es", "icon"] as const;
+    for (const field of optionalFields) {
+      if (field in input && input[field] !== undefined) {
+        updateData[field] = cleanOptionalText(input[field]);
+      }
+    }
+    if (input.sort_order !== undefined) updateData.sort_order = parseInt(String(input.sort_order), 10) || 0;
+    if (input.is_active !== undefined) updateData.is_active = Boolean(input.is_active);
+
+    if (Object.keys(updateData).length === 0) {
+      throw new ValidationError("At least one field to update is required");
+    }
+
+    const [existing] = await db.select({ id: categories.id }).from(categories).where(eq(categories.id, id)).limit(1);
+    if (!existing) {
+      throw new NotFoundError("Category not found");
+    }
+
+    await db.update(categories).set(updateData).where(eq(categories.id, id));
+    const [data] = await db.select().from(categories).where(eq(categories.id, id)).limit(1);
+    return data;
   } catch (error) {
-    throw error
+    throw error;
   }
 }
 
 export async function deleteCategory(id: string) {
   try {
-    // 检查分类下是否有商品
-    const [result] = await db.select({ count: sql<number>`COUNT(*) as count` }).from(products).where(eq(products.category_id, id))
-    const itemCount = Number(result?.count || 0)
-    if (itemCount > 0) {
-      throw new Error("Cannot delete category with existing products. Reassign or remove them first.")
+    const [existing] = await db.select({ id: categories.id }).from(categories).where(eq(categories.id, id)).limit(1);
+    if (!existing) {
+      throw new NotFoundError("Category not found");
     }
 
-    await db.delete(categories).where(eq(categories.id, id))
+    // 检查分类下是否有商品
+    const [result] = await db.select({ count: sql<number>`COUNT(*) as count` }).from(products).where(eq(products.category_id, id));
+    const itemCount = Number(result?.count || 0);
+    if (itemCount > 0) {
+      throw new ConflictError("Cannot delete category with existing products. Reassign or remove them first.");
+    }
+
+    await db.delete(categories).where(eq(categories.id, id));
   } catch (error) {
-    throw error
+    throw error;
   }
 }

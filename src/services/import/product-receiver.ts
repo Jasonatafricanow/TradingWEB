@@ -23,10 +23,11 @@ import {
   categories,
   warehouses,
   inventory,
+  inventoryTransactions,
   importJobs,
   importSessions,
 } from "@/storage/database/shared/schema";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, ne } from "drizzle-orm";
 import { randomUUID, createHash } from "node:crypto";
 import { ValidationError } from "@/lib/errors";
 import { upsertUrlRedirect } from "@/services/admin/redirect-service";
@@ -71,12 +72,24 @@ function generateSlug(title: string): string {
     .slice(0, 180) || "item";
 }
 
-/** 找 default warehouse；没有则抛 ValidationError 提示先建仓库 */
+function extractAffectedRows(result: unknown): number {
+  if (Array.isArray(result) && result[0] && typeof result[0] === "object") {
+    const affected = (result[0] as { affectedRows?: unknown }).affectedRows;
+    if (typeof affected === "number") return affected;
+  }
+  if (result && typeof result === "object" && "affectedRows" in result) {
+    const affected = (result as { affectedRows?: unknown }).affectedRows;
+    if (typeof affected === "number") return affected;
+  }
+  return 0;
+}
+
+/** 找 default warehouse（排除 supplier 虚拟仓）；没有则抛 ValidationError 提示先建仓库 */
 async function getDefaultWarehouseId(): Promise<string> {
   const rows = await db
     .select({ id: warehouses.id })
     .from(warehouses)
-    .where(eq(warehouses.is_active, true))
+    .where(and(eq(warehouses.is_active, true), ne(warehouses.type, "supplier")))
     .orderBy(asc(warehouses.created_at))
     .limit(1);
   if (rows.length === 0) {
@@ -187,6 +200,9 @@ async function upsertProductRow(
     : null;
 
   const titleI18n = record.title_i18n ?? {};
+  const now = new Date();
+  const status = record.status === "draft" || record.status === "inactive" ? "inactive" : "active";
+  const publishStatus = status === "active" ? "published" : "draft";
   const productData = {
     title: record.title,
     title_en: titleI18n.en ?? null,
@@ -199,18 +215,26 @@ async function upsertProductRow(
     category_id: categoryId,
     type: record.type || "physical",
     seller_id: ctx.seller_id,
-    status: record.status === "draft" || record.status === "inactive" ? "inactive" : "active",
+    status,
+    publish_status: publishStatus,
+    published_at: publishStatus === "published" ? now : null,
+    scheduled_publish_at: null,
+    archived_at: null,
     barcode: record.barcode ?? null,
     vendor: record.vendor ?? null,
     collection: record.collection ?? null,
     tags,
     meta_title: record.seo?.meta_title ?? null,
     meta_description: record.seo?.meta_description ?? null,
-    updated_at: new Date(),
+    updated_at: now,
   } as const;
 
   if (mapping) {
-    await dbLike.update(products).set(productData).where(eq(products.id, productId));
+    const updateRes = await dbLike.update(products).set(productData).where(eq(products.id, productId));
+    if (extractAffectedRows(updateRes) === 0) {
+      // Stale mapping: local product was previously deleted, fall back to INSERT
+      await dbLike.insert(products).values({ id: productId, ...productData });
+    }
   } else {
     await dbLike.insert(products).values({ id: productId, ...productData });
   }
@@ -269,7 +293,11 @@ async function upsertVariantRow(
   } as const;
 
   if (mapping) {
-    await dbLike.update(productVariants).set(variantData).where(eq(productVariants.id, variantId));
+    const updateRes = await dbLike.update(productVariants).set(variantData).where(eq(productVariants.id, variantId));
+    if (extractAffectedRows(updateRes) === 0) {
+      // Stale mapping: local variant was previously deleted, fall back to INSERT
+      await dbLike.insert(productVariants).values({ id: variantId, ...variantData });
+    }
   } else {
     await dbLike.insert(productVariants).values({ id: variantId, ...variantData });
   }
@@ -289,8 +317,9 @@ async function upsertVariantRow(
   return variantId;
 }
 
-/** inventory 表按 (product_id, variant_id, warehouse_id) 唯一性手动维护 */
+/** inventory 表按 (product_id, variant_id, warehouse_id) 唯一性手动维护，并写入库存变动流水 */
 async function upsertInventoryRow(
+  ctx: ReceiverContext,
   productId: string,
   variantId: string,
   warehouseId: string,
@@ -298,7 +327,7 @@ async function upsertInventoryRow(
   dbLike: DbLike = db,
 ): Promise<void> {
   const existing = await dbLike
-    .select({ id: inventory.id })
+    .select({ id: inventory.id, stock: inventory.stock })
     .from(inventory)
     .where(
       and(
@@ -308,18 +337,43 @@ async function upsertInventoryRow(
       ),
     )
     .limit(1);
+
+  const beforeStock = existing.length > 0 ? Number(existing[0].stock) : 0;
+  let inventoryId: string;
+
   if (existing.length > 0) {
+    inventoryId = existing[0].id;
     await dbLike
       .update(inventory)
       .set({ stock, updated_at: new Date() })
-      .where(eq(inventory.id, existing[0].id));
+      .where(eq(inventory.id, inventoryId));
   } else {
+    inventoryId = randomUUID();
     await dbLike.insert(inventory).values({
-      id: randomUUID(),
+      id: inventoryId,
       product_id: productId,
       variant_id: variantId,
       warehouse_id: warehouseId,
       stock,
+    });
+  }
+
+  const delta = stock - beforeStock;
+  if (delta !== 0) {
+    await dbLike.insert(inventoryTransactions).values({
+      id: randomUUID(),
+      product_id: productId,
+      variant_id: variantId,
+      inventory_id: inventoryId,
+      warehouse_id: warehouseId,
+      type: "adjust",
+      quantity: delta,
+      before_stock: beforeStock,
+      after_stock: stock,
+      note: `External import (${ctx.source}/${ctx.source_store})`,
+      operator_id: ctx.seller_id,
+      reference_type: "external_import",
+      reference_id: ctx.session_id,
     });
   }
 }
@@ -353,7 +407,30 @@ async function syncImagesForProduct(
       position: img.position ?? i + 1,
     };
     if (mapping) {
-      await dbLike.update(productImages).set(attributes).where(eq(productImages.id, imageId));
+      const [existingImg] = await dbLike
+        .select({ id: productImages.id, original_url: productImages.original_url })
+        .from(productImages)
+        .where(eq(productImages.id, imageId))
+        .limit(1);
+
+      if (!existingImg) {
+        await dbLike.insert(productImages).values({
+          ...attributes,
+          id: imageId,
+          product_id: productId,
+          src: img.url,
+          mirror_status: "pending",
+        });
+      } else {
+        const urlChanged = existingImg.original_url !== img.url;
+        await dbLike
+          .update(productImages)
+          .set({
+            ...attributes,
+            ...(urlChanged ? { src: img.url, mirror_status: "pending" } : {}),
+          })
+          .where(eq(productImages.id, imageId));
+      }
     } else {
       await dbLike.insert(productImages).values({
         ...attributes, id: imageId, product_id: productId, src: img.url, mirror_status: "pending",
@@ -413,6 +490,9 @@ export async function receiveProducts(
   envelope: ImportProductsEnvelope,
   opts: ReceiveProductsOptions = {},
 ): Promise<ImportBatchResult> {
+  if (!envelope || !Array.isArray(envelope.records)) {
+    throw new ValidationError("records must be an array");
+  }
   if (envelope.source !== ctx.source || envelope.source_store !== ctx.source_store) {
     throw new ValidationError(
       `envelope source/source_store 和 session 不匹配：envelope=${envelope.source}/${envelope.source_store}，session=${ctx.source}/${ctx.source_store}`,
@@ -455,7 +535,30 @@ export async function receiveProducts(
     .set({ status: "running", finished_at: null })
     .where(eq(importSessions.id, ctx.session_id));
 
-  const warehouseId = await getDefaultWarehouseId();
+  let warehouseId: string;
+  try {
+    warehouseId = await getDefaultWarehouseId();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await db
+      .update(importJobs)
+      .set({
+        status: "failed",
+        success_rows: 0,
+        failed_rows: envelope.records.length,
+        errors: [
+          {
+            record_index: -1,
+            code: "VALIDATION_FAILED",
+            message,
+          },
+        ] as never,
+        finished_at: new Date(),
+      })
+      .where(eq(importJobs.id, jobId));
+    await refreshImportSessionStatus(ctx.session_id);
+    throw err;
+  }
 
   let success = 0;
   let failed = invalidIndices.size;
@@ -471,7 +574,7 @@ export async function receiveProducts(
           for (let j = 0; j < record.variants.length; j++) {
             const variantId = await upsertVariantRow(ctx, productId, record, j, tx);
             const stock = record.variants[j].inventory_quantity ?? 0;
-            await upsertInventoryRow(productId, variantId, warehouseId, stock, tx);
+            await upsertInventoryRow(ctx, productId, variantId, warehouseId, stock, tx);
           }
         }
 

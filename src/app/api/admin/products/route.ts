@@ -21,9 +21,9 @@ import {
 } from "@/services/admin/product-lifecycle-service";
 import { db } from "@/lib/db";
 import { randomUUID } from "node:crypto";
-import { categories, productImages, products } from "@/storage/database/shared/schema";
-import { eq } from "drizzle-orm";
-import { AppError, ValidationError } from "@/lib/errors";
+import { categories, productImages, products, productVariants } from "@/storage/database/shared/schema";
+import { asc, eq } from "drizzle-orm";
+import { AppError, ConflictError, ValidationError } from "@/lib/errors";
 import { normalizeProductPayload } from "@/services/admin/product-payload";
 import { isAllowedImageUrl } from "@/lib/image-url";
 import { API_MESSAGES } from "@/lib/api-messages";
@@ -56,11 +56,50 @@ function extractSelectionScope(body: Record<string, unknown>): BulkSelectionScop
           type: typeof filters.type === "string" ? filters.type : undefined,
           status: typeof filters.status === "string" ? filters.status : undefined,
           view: typeof filters.view === "string" ? filters.view : undefined,
+          categoryId:
+            typeof filters.category_id === "string"
+              ? filters.category_id
+              : typeof filters.categoryId === "string"
+                ? filters.categoryId
+                : undefined,
+          supplierId:
+            typeof filters.supplier_id === "string"
+              ? filters.supplier_id
+              : typeof filters.supplierId === "string"
+                ? filters.supplierId
+                : undefined,
           granularity: filters.granularity === "sku" ? "sku" : "product",
         }
       : undefined,
     excluded_ids: rawExcluded,
   };
+}
+
+function isDuplicateEntryError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; errno?: unknown; cause?: unknown };
+  if (e.code === "ER_DUP_ENTRY" || e.errno === 1062) return true;
+  if (e.cause && typeof e.cause === "object") {
+    const c = e.cause as { code?: unknown; errno?: unknown };
+    if (c.code === "ER_DUP_ENTRY" || c.errno === 1062) return true;
+  }
+  return false;
+}
+
+function mapDuplicateProductError(err: unknown): ConflictError {
+  const e = err as {
+    sqlMessage?: string;
+    message?: string;
+    cause?: { sqlMessage?: string; message?: string };
+  };
+  const msg = String(e?.cause?.sqlMessage || e?.sqlMessage || e?.message || "").toLowerCase();
+  if (msg.includes("slug")) {
+    return new ConflictError("Product slug already exists", "DUPLICATE_SLUG");
+  }
+  if (msg.includes("barcode")) {
+    return new ConflictError("Product barcode already exists", "DUPLICATE_BARCODE");
+  }
+  return new ConflictError("Duplicate product entry", "DUPLICATE_ENTRY");
 }
 
 function hasOwn(input: Record<string, unknown>, key: string) {
@@ -96,6 +135,8 @@ export async function GET(request: Request) {
       type: searchParams.get("type") || undefined,
       status: searchParams.get("status") || undefined,
       view: searchParams.get("view") || undefined,
+      categoryId: searchParams.get("category_id") || searchParams.get("category") || undefined,
+      supplierId: searchParams.get("supplier_id") || searchParams.get("supplier") || undefined,
       granularity,
       page: Number.isFinite(page) ? page : undefined,
       pageSize: Number.isFinite(pageSize) ? pageSize : undefined,
@@ -152,8 +193,8 @@ export async function POST(request: Request) {
     const result = await db.transaction(async (tx) => {
       const productId = randomUUID();
 
-      // 兜底价：有变体时取最低变体价，否则用原始 price
-      let effectivePrice = priceMissing ? "0.00" : String(body.price);
+      // 兜底价：有变体时取最低变体价，否则严格校验非负有限数字
+      let effectivePrice = "0.00";
       if (variants && variants.length > 0) {
         const variantPrices = variants
           .map((v: { price?: string | number }) => Number(v.price))
@@ -162,6 +203,16 @@ export async function POST(request: Request) {
           throw new ValidationError("所有变体均无合法价格（价格不能为空、非数字或负数）");
         }
         effectivePrice = Math.min(...variantPrices).toFixed(2);
+      } else {
+        const rawPrice = typeof body.price === "string" ? body.price.trim() : body.price;
+        const parsedPrice =
+          rawPrice === null || rawPrice === undefined || rawPrice === "" || typeof rawPrice === "boolean"
+            ? NaN
+            : Number(rawPrice);
+        if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+          throw new ValidationError("price must be a non-negative number");
+        }
+        effectivePrice = parsedPrice.toFixed(2);
       }
 
       const rawPublishStatus = body.publish_status !== undefined && body.publish_status !== null && String(body.publish_status).trim() !== ""
@@ -184,7 +235,7 @@ export async function POST(request: Request) {
         }
       }
 
-      if (rawPublishStatus === "published" || rawPublishStatus === "scheduled") {
+      if (publishStatus === "published" || publishStatus === "scheduled") {
         const readiness = evaluateProductPublishReadiness({
           product: { ...body, price: effectivePrice },
           variants: (variants ?? []) as Array<{ cost?: unknown; price?: unknown }>,
@@ -200,9 +251,14 @@ export async function POST(request: Request) {
         }
       }
 
-      // 构建商品 payload（去掉非列字段）
+      // 构建商品 payload（去掉非列字段，slug 去首尾斜杠）
+      const normalizedSlug =
+        typeof body.slug === "string"
+          ? body.slug.trim().replace(/^\/+|\/+$/g, "") || null
+          : body.slug;
       const productPayload: Record<string, unknown> = {
         ...body,
+        ...(body.slug !== undefined ? { slug: normalizedSlug } : {}),
         id: productId,
         price: effectivePrice,
         status: effectiveStatus,
@@ -216,7 +272,14 @@ export async function POST(request: Request) {
       delete productPayload.images;
       delete productPayload.initial_stock_adjustments;
 
-      await tx.insert(products).values(normalizeProductPayload(productPayload) as typeof products.$inferInsert);
+      try {
+        await tx.insert(products).values(normalizeProductPayload(productPayload) as typeof products.$inferInsert);
+      } catch (err) {
+        if (isDuplicateEntryError(err)) {
+          throw mapDuplicateProductError(err);
+        }
+        throw err;
+      }
 
       // 写入变体（如果有）
       let createdVariantIds: string[] = [];
@@ -293,12 +356,22 @@ export async function POST(request: Request) {
       );
 
       const [created] = await tx.select().from(products).where(eq(products.id, productId)).limit(1);
-      return { data: created, images: createdImages };
+      const createdVariants = variants && variants.length > 0
+        ? await tx
+            .select()
+            .from(productVariants)
+            .where(eq(productVariants.product_id, productId))
+            .orderBy(asc(productVariants.position))
+        : [];
+      return { data: created, variants: createdVariants, images: createdImages };
     });
 
     return NextResponse.json(result);
   } catch (err) {
     console.error("[POST /api/admin/products] 创建商品失败:", err);
+    if (isDuplicateEntryError(err)) {
+      return errorResponse(mapDuplicateProductError(err));
+    }
     return errorResponse(err);
   }
 }

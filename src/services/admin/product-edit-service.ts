@@ -14,7 +14,11 @@ import {
   type LocationInventoryMutationResult,
 } from "@/services/admin/location-inventory-service";
 import { normalizeProductPayload } from "@/services/admin/product-payload";
-import { bulkSaveVariantsWithTx, type VariantInput } from "@/services/products/variant-service";
+import {
+  bulkSaveVariantsWithTx,
+  deleteVariantsSafelyWithTx,
+  type VariantInput,
+} from "@/services/products/variant-service";
 import { categories, productImages, products, productVariants } from "@/storage/database/shared/schema";
 
 const PRODUCT_DECIMAL_FIELDS = new Set(["price", "compare_at_price", "cost_price"]);
@@ -39,6 +43,8 @@ export interface ProductStockAdjustmentInput {
   warehouse_id?: string | null;
   store_id?: string | null;
   target_stock: number;
+  /** Stock shown in the editor when the adjustment was entered. */
+  expected_stock?: number | null;
   note?: string | null;
   idempotency_key?: string | null;
 }
@@ -85,6 +91,33 @@ export interface ExpectedVariantSnapshot {
   option3?: string | null;
   is_default?: boolean | null;
   image?: string | null;
+}
+
+function isDuplicateEntryError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; errno?: unknown; cause?: unknown };
+  if (e.code === "ER_DUP_ENTRY" || e.errno === 1062) return true;
+  if (e.cause && typeof e.cause === "object") {
+    const c = e.cause as { code?: unknown; errno?: unknown };
+    if (c.code === "ER_DUP_ENTRY" || c.errno === 1062) return true;
+  }
+  return false;
+}
+
+function mapDuplicateProductError(err: unknown): ConflictError {
+  const e = err as {
+    sqlMessage?: string;
+    message?: string;
+    cause?: { sqlMessage?: string; message?: string };
+  };
+  const msg = String(e?.cause?.sqlMessage || e?.sqlMessage || e?.message || "").toLowerCase();
+  if (msg.includes("slug")) {
+    return new ConflictError("Product slug already exists", "DUPLICATE_SLUG");
+  }
+  if (msg.includes("barcode")) {
+    return new ConflictError("Product barcode already exists", "DUPLICATE_BARCODE");
+  }
+  return new ConflictError("Duplicate product entry", "DUPLICATE_ENTRY");
 }
 
 function normalizeComparableValue(field: string, value: unknown, decimalFields: Set<string>): string | null {
@@ -294,16 +327,18 @@ export async function updateAdminProduct(
         }
       }
 
-      if (variantsKeyPresent && expectedVariants && expectedVariants.length > 0) {
+      if (variantsKeyPresent && expectedVariants !== null) {
         const currentById = new Map(currentVariants.map((v) => [v.id, v]));
         const incomingById = new Map(
           (incomingVariants ?? [])
             .filter((v): v is VariantInput & { id: string } => Boolean(v.id))
             .map((v) => [v.id, v]),
         );
+        const expectedIds = new Set<string>();
 
         for (const ev of expectedVariants) {
           if (!ev?.id) continue;
+          expectedIds.add(ev.id);
           const currentVariant = currentById.get(ev.id);
           const incomingVariant = incomingById.get(ev.id);
 
@@ -342,6 +377,21 @@ export async function updateAdminProduct(
             }
           }
         }
+
+        // Detect newly added variants in DB that are absent from the client's snapshot
+        for (const currentVariant of currentVariants) {
+          if (!expectedIds.has(currentVariant.id) && !incomingById.has(currentVariant.id)) {
+            conflicts.push({
+              scope: "variant",
+              variant_id: currentVariant.id,
+              variant_label: currentVariant.title ?? currentVariant.sku ?? currentVariant.id,
+              field: "existence",
+              expected: "absent",
+              current: "present",
+              proposed: "deleted",
+            });
+          }
+        }
       }
 
       if (conflicts.length > 0) {
@@ -356,10 +406,17 @@ export async function updateAdminProduct(
     const hasProductChanges = Object.keys(updatePayload).length > 0;
     if (hasProductChanges || variantsKeyPresent) {
       updatePayload.updated_at = new Date();
-      await tx
-        .update(products)
-        .set(updatePayload as Partial<typeof products.$inferInsert>)
-        .where(eq(products.id, productId));
+      try {
+        await tx
+          .update(products)
+          .set(updatePayload as Partial<typeof products.$inferInsert>)
+          .where(eq(products.id, productId));
+      } catch (err) {
+        if (isDuplicateEntryError(err)) {
+          throw mapDuplicateProductError(err);
+        }
+        throw err;
+      }
     }
 
     if (
@@ -382,7 +439,10 @@ export async function updateAdminProduct(
     }
 
     if (explicitEmptyArray) {
-      await tx.delete(productVariants).where(eq(productVariants.product_id, productId));
+      const allIds = currentVariants.map((v) => v.id);
+      if (allIds.length > 0) {
+        await deleteVariantsSafelyWithTx(productId, allIds, tx);
+      }
     } else if (variants !== null) {
       await bulkSaveVariantsWithTx(productId, variants, tx);
     }
@@ -495,6 +555,8 @@ export async function updateAdminProduct(
         idempotencyKey: adj.idempotency_key ?? null,
         requireExplicitLocation: true,
         requireVariantIfMulti: updatedVariants.length > 0,
+        // Absolute target: refuse if sales/receipts changed the stock since the editor loaded it.
+        expectedStock: forceOverwrite ? null : (adj.expected_stock ?? null),
       });
       inventoryAdjustments.push(res);
     }

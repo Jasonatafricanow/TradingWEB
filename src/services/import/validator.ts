@@ -55,9 +55,23 @@ function isValidDiscountType(value: string | null | undefined): boolean {
 }
 
 /* Legacy malformed block kept inert because earlier encoding drift joined comments and code.
+function invalidRecordsError(): ImportRecordError[] {
+  return [
+    {
+      record_index: -1,
+      code: "VALIDATION_FAILED",
+      field: "records",
+      message: "records must be an array",
+    },
+  ];
+}
+
 export function validateProducts(
   envelope: ImportProductsEnvelope,
 ): ImportRecordError[] {
+  if (!envelope || !Array.isArray(envelope.records)) {
+    return invalidRecordsError();
+  }
   const errors: ImportRecordError[] = [];
   const seenSourceIds = new Set<string>();
 
@@ -212,9 +226,23 @@ export function validateProducts(
 
 */
 
+function invalidRecordsError(): ImportRecordError[] {
+  return [
+    {
+      record_index: -1,
+      code: "VALIDATION_FAILED",
+      field: "records",
+      message: "records must be an array",
+    },
+  ];
+}
+
 export function validateProducts(
   envelope: ImportProductsEnvelope,
 ): ImportRecordError[] {
+  if (!envelope || !Array.isArray(envelope.records)) {
+    return invalidRecordsError();
+  }
   const errors: ImportRecordError[] = [];
   const seenSourceIds = new Set<string>();
 
@@ -377,6 +405,9 @@ export function validateProducts(
 export function validateCustomers(
   envelope: ImportCustomersEnvelope,
 ): ImportRecordError[] {
+  if (!envelope || !Array.isArray(envelope.records)) {
+    return invalidRecordsError();
+  }
   const errors: ImportRecordError[] = [];
   const seenSourceIds = new Set<string>();
   const seenEmails = new Set<string>();
@@ -444,6 +475,9 @@ export function validateCustomers(
 export function validateOrders(
   envelope: ImportOrdersEnvelope,
 ): ImportRecordError[] {
+  if (!envelope || !Array.isArray(envelope.records)) {
+    return invalidRecordsError();
+  }
   const errors: ImportRecordError[] = [];
   const seenSourceIds = new Set<string>();
 
@@ -548,6 +582,9 @@ export async function validateOrdersWithReferences(
   envelope: ImportOrdersEnvelope,
   options: { customer_link_strategy?: CustomerLinkStrategy } = {},
 ): Promise<ImportRecordError[]> {
+  if (!envelope || !Array.isArray(envelope.records)) {
+    return invalidRecordsError();
+  }
   const errors = validateOrders(envelope);
   const invalidIndices = new Set<number>();
   for (const e of errors) {
@@ -635,6 +672,9 @@ export async function validateOrdersWithReferences(
 export function validateDiscounts(
   envelope: ImportDiscountsEnvelope,
 ): ImportRecordError[] {
+  if (!envelope || !Array.isArray(envelope.records)) {
+    return invalidRecordsError();
+  }
   const errors: ImportRecordError[] = [];
   const seenSourceIds = new Set<string>();
   const seenCodes = new Set<string>();
@@ -805,6 +845,9 @@ function isValidRedirectPath(value: unknown): boolean {
 export function validateRedirects(
   envelope: ImportRedirectsEnvelope,
 ): ImportRecordError[] {
+  if (!envelope || !Array.isArray(envelope.records)) {
+    return invalidRecordsError();
+  }
   const errors: ImportRecordError[] = [];
   const seenSourceIds = new Set<string>();
   const seenOldPaths = new Set<string>();

@@ -82,7 +82,12 @@ export async function GET(
 
     return NextResponse.json({
       data: {
-        ...(data as object),
+        ...(() => {
+          const copy = { ...(data as Record<string, unknown>) };
+          delete copy.cost_price;
+          delete copy.seller_id;
+          return copy;
+        })(),
         canonical_path: resolved.canonicalPath,
         price_range,
         images,

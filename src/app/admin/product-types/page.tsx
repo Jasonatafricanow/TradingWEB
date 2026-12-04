@@ -140,8 +140,8 @@ export default function AdminProductTypesPage() {
     try {
       const body = {
         label: form.label.trim(),
-        label_en: form.label_en.trim() || undefined,
-        description: form.description.trim() || undefined,
+        label_en: form.label_en.trim() || null,
+        description: form.description.trim() || null,
         sort_order: Number.parseInt(form.sort_order, 10) || 0,
         is_active: form.is_active,
       };

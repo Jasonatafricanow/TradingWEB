@@ -281,25 +281,13 @@ export function buildVariantDiff(
       continue;
     }
 
-    const diffEntry: Record<string, unknown> = { id: initial.id };
-    let hasFieldChange = false;
+    // Include full initial snapshot for every held variant (both changed and unchanged)
+    // because bulk save rewrites all variant rows and must detect concurrent edits on any variant.
+    const snapshotEntry: Record<string, unknown> = { id: initial.id };
     for (const field of COMPARED_VARIANT_FIELDS) {
-      if (field === "is_default") {
-        if (Boolean(initial.is_default) !== Boolean(current.is_default)) {
-          diffEntry[field] = Boolean(initial.is_default);
-          hasFieldChange = true;
-        }
-        continue;
-      }
-      const isDec = VARIANT_DECIMAL_FIELDS.has(field);
-      if (normalizeField(initial[field], isDec) !== normalizeField(current[field], isDec)) {
-        diffEntry[field] = initial[field];
-        hasFieldChange = true;
-      }
+      snapshotEntry[field] = field === "is_default" ? Boolean(initial.is_default) : initial[field];
     }
-    if (hasFieldChange) {
-      expectedVariants.push(diffEntry);
-    }
+    expectedVariants.push(snapshotEntry);
   }
 
   return {
@@ -334,6 +322,7 @@ export interface ProductStockAdjustmentPayload {
   warehouse_id?: string | null;
   store_id?: string | null;
   target_stock: number;
+  expected_stock?: number | null;
   note?: string | null;
   idempotency_key?: string | null;
 }
@@ -379,9 +368,7 @@ export function buildProductSaveRequest(params: {
   }
   if (variantDiff.changed) {
     productBody.variants = variantDiff.payload ?? [];
-    if (variantDiff.expectedVariants && variantDiff.expectedVariants.length > 0) {
-      productBody.expected_variants = variantDiff.expectedVariants;
-    }
+    productBody.expected_variants = variantDiff.expectedVariants ?? [];
   }
   if (stockAdjustments.length > 0) {
     productBody.stock_adjustments = stockAdjustments;
@@ -410,6 +397,8 @@ export function parseAdminProductsUrlParams(searchQuery: string): {
   granularity?: "product" | "sku";
   type?: string;
   status?: string;
+  category_id?: string;
+  supplier_id?: string;
   edit?: string;
 } {
   const params = new URLSearchParams(searchQuery);
@@ -421,6 +410,8 @@ export function parseAdminProductsUrlParams(searchQuery: string): {
     granularity,
     type: params.get("type")?.trim() || undefined,
     status: params.get("status")?.trim() || undefined,
+    ...(params.get("category_id")?.trim() ? { category_id: params.get("category_id")?.trim() } : {}),
+    ...(params.get("supplier_id")?.trim() ? { supplier_id: params.get("supplier_id")?.trim() } : {}),
     edit: params.get("edit")?.trim() || undefined,
   };
 }

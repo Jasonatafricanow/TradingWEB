@@ -79,10 +79,7 @@ function normalizeErrors(value: unknown): ImportRecordError[] {
   return Array.isArray(value) ? (value as ImportRecordError[]) : [];
 }
 
-function buildJobReconciliation(
-  expectedJobs: ImportJobType[],
-  jobs: ImportJobRow[],
-): ImportJobReconciliation[] {
+function getLatestJobsByType(jobs: ImportJobRow[]): Map<ImportJobType, ImportJobRow> {
   const latestByType = new Map<ImportJobType, ImportJobRow>();
   for (const job of jobs) {
     const jobType = job.job_type as ImportJobType;
@@ -91,6 +88,14 @@ function buildJobReconciliation(
       latestByType.set(jobType, job);
     }
   }
+  return latestByType;
+}
+
+function buildJobReconciliation(
+  expectedJobs: ImportJobType[],
+  jobs: ImportJobRow[],
+): ImportJobReconciliation[] {
+  const latestByType = getLatestJobsByType(jobs);
 
   const jobTypes = new Set<ImportJobType>([
     ...expectedJobs,
@@ -154,9 +159,11 @@ async function buildReconciliationSummary(
     [session.source, session.source_store],
   );
 
+  const latestByType = getLatestJobsByType(jobs);
   const errorCounts = new Map<string, number>();
   let totalErrors = 0;
-  for (const job of jobs) {
+  for (const [jobType, job] of latestByType.entries()) {
+    if (jobType === "validate") continue;
     for (const error of normalizeErrors(job.errors)) {
       totalErrors++;
       errorCounts.set(error.code, (errorCounts.get(error.code) ?? 0) + 1);

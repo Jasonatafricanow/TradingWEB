@@ -27,12 +27,14 @@ interface MediaUploadInput {
   uploadedBy?: string | null;
 }
 
-function normalizeFolder(folder: string | undefined): string {
+export function normalizeFolder(folder: string | undefined): string {
   const parts = (folder || "media")
     .split(/[\\/]+/)
     .map((part) => part.trim())
     .filter(Boolean);
-  const safeParts = parts.filter((part) => /^[a-zA-Z0-9._-]+$/.test(part));
+  const safeParts = parts.filter(
+    (part) => part !== "." && part !== ".." && /^[a-zA-Z0-9._-]+$/.test(part),
+  );
   return safeParts.length > 0 ? safeParts.join("/") : "media";
 }
 

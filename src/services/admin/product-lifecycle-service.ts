@@ -331,7 +331,28 @@ export async function runDueScheduledProductPublishes(now = new Date()) {
   };
 }
 
+/**
+ * Storefront reads call this lazily. Due products that fail readiness stay "scheduled", so
+ * without a throttle every page view would rerun the publish loop (one locking transaction per
+ * stuck product). Run at most once per interval per process; /api/cron/publish-scheduled is
+ * unthrottled.
+ */
+const LAZY_PUBLISH_INTERVAL_MS = 60_000;
+let lastLazyPublishAt = 0;
+let lazyPublishInFlight: Promise<Awaited<ReturnType<typeof runDueScheduledProductPublishes>> | null> | null = null;
+
 export async function maybePublishDueProducts() {
+  if (lazyPublishInFlight) return lazyPublishInFlight;
+  const nowMs = Date.now();
+  if (nowMs - lastLazyPublishAt < LAZY_PUBLISH_INTERVAL_MS) return null;
+  lastLazyPublishAt = nowMs;
+  lazyPublishInFlight = publishDueProductsIfAny().finally(() => {
+    lazyPublishInFlight = null;
+  });
+  return lazyPublishInFlight;
+}
+
+async function publishDueProductsIfAny() {
   const [due] = await db
     .select({ id: products.id })
     .from(products)

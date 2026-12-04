@@ -3,6 +3,7 @@ import { eq, gte, ne, and, inArray, like } from 'drizzle-orm';
 import { products, orders, productRecommendations } from '@/storage/database/shared/schema';
 import { pageViews } from '@/storage/database/shared/schema';
 import { orderItems } from '@/storage/database/shared/schema';
+import { sanitizePublicProduct } from '@/services/products/product-service';
 import { randomUUID } from 'node:crypto';
 
 export async function getRecommendations(productId: string, limit = 6) {
@@ -10,9 +11,10 @@ export async function getRecommendations(productId: string, limit = 6) {
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) {
     const { demoRecommendations } = await import('@/lib/demo/catalog');
-    return demoRecommendations(productId, safeLimit) as unknown as Array<typeof products.$inferSelect>;
+    return (demoRecommendations(productId, safeLimit) as unknown as Array<Record<string, unknown>>)
+      .map((item) => sanitizePublicProduct(item));
   }
-  const results: Array<typeof products.$inferSelect> = [];
+  const results: Array<Omit<typeof products.$inferSelect, 'cost_price' | 'seller_id'>> = [];
   const added = new Set<string>();
 
   const [sourceProduct] = await db.select({ id: products.id }).from(products)
@@ -32,7 +34,7 @@ export async function getRecommendations(productId: string, limit = 6) {
       .where(and(inArray(products.id, manualProductIds), eq(products.status, 'active'), eq(products.publish_status, 'published')));
     for (const p of manualProducts) {
       if (!added.has(p.id)) {
-        results.push(p);
+        results.push(sanitizePublicProduct(p as unknown as Record<string, unknown>) as Omit<typeof products.$inferSelect, 'cost_price' | 'seller_id'>);
         added.add(p.id);
       }
     }
@@ -64,7 +66,7 @@ export async function getRecommendations(productId: string, limit = 6) {
       const [prod] = await db.select().from(products)
         .where(and(eq(products.id, pid), eq(products.status, 'active'), eq(products.publish_status, 'published'))).limit(1);
       if (prod && !added.has(prod.id)) {
-        results.push(prod);
+        results.push(sanitizePublicProduct(prod as unknown as Record<string, unknown>) as Omit<typeof products.$inferSelect, 'cost_price' | 'seller_id'>);
         added.add(prod.id);
       }
     }
@@ -92,7 +94,7 @@ export async function getRecommendations(productId: string, limit = 6) {
     const [prod] = await db.select().from(products)
       .where(and(eq(products.id, pid), eq(products.status, 'active'), eq(products.publish_status, 'published'))).limit(1);
     if (prod && !added.has(prod.id)) {
-      results.push(prod);
+      results.push(sanitizePublicProduct(prod as unknown as Record<string, unknown>) as Omit<typeof products.$inferSelect, 'cost_price' | 'seller_id'>);
       added.add(prod.id);
     }
   }

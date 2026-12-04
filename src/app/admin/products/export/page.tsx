@@ -20,9 +20,15 @@ interface Category {
   name_en: string;
 }
 
+interface ProductTypeOption {
+  code: string;
+  label: string;
+}
+
 export default function AdminProductsExportPage() {
   const { t } = useI18n();
   const [categories, setCategories] = useState<Category[]>([]);
+  const [productTypes, setProductTypes] = useState<ProductTypeOption[]>([]);
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
@@ -30,19 +36,35 @@ export default function AdminProductsExportPage() {
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
-    const fetchCategories = async () => {
+    const fetchOptions = async () => {
       try {
         const { apiFetch } = await import("@/lib/client-api");
-        const res = await apiFetch("/api/admin/categories");
-        if (res.ok) {
-          const data = await res.json();
+        const [catRes, typeRes] = await Promise.all([
+          apiFetch("/api/admin/categories"),
+          apiFetch("/api/admin/product-types?active=true"),
+        ]);
+        if (catRes.ok) {
+          const data = await catRes.json();
           setCategories(data.data || []);
+        }
+        if (typeRes.ok) {
+          const typeData = await typeRes.json();
+          if (Array.isArray(typeData.data) && typeData.data.length > 0) {
+            setProductTypes(
+              (typeData.data as Array<{ code?: string; label?: string }>)
+                .filter((item) => Boolean(item.code))
+                .map((item) => ({
+                  code: String(item.code),
+                  label: String(item.label || item.code),
+                })),
+            );
+          }
         }
       } catch {
         // silently fail
       }
     };
-    fetchCategories();
+    fetchOptions();
   }, []);
 
   const handleExport = async () => {
@@ -120,9 +142,18 @@ export default function AdminProductsExportPage() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">{t("products.export_all_types")}</SelectItem>
-                      <SelectItem value="physical">{t("products.export_type_physical")}</SelectItem>
-                      <SelectItem value="virtual">{t("products.export_type_virtual")}</SelectItem>
-                      <SelectItem value="service">{t("products.export_type_service")}</SelectItem>
+                      {(productTypes.length > 0
+                        ? productTypes
+                        : [
+                            { code: "physical", label: t("products.export_type_physical") },
+                            { code: "virtual", label: t("products.export_type_virtual") },
+                            { code: "service", label: t("products.export_type_service") },
+                          ]
+                      ).map((pt) => (
+                        <SelectItem key={pt.code} value={pt.code}>
+                          {pt.label}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>

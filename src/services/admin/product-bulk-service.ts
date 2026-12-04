@@ -23,6 +23,8 @@ export interface SavedViewFilters {
   type?: string;
   status?: string;
   view?: string;
+  category_id?: string;
+  supplier_id?: string;
   granularity?: ProductSearchGranularity;
 }
 
@@ -129,7 +131,65 @@ export function sanitizeSavedViewFilters(raw: unknown): SavedViewFilters {
   if (typeof input.view === "string" && input.view.trim() && input.view !== "all") {
     result.view = input.view.trim().slice(0, 60);
   }
+  const rawCategory =
+    typeof input.category_id === "string"
+      ? input.category_id
+      : typeof input.categoryId === "string"
+        ? input.categoryId
+        : "";
+  if (rawCategory.trim() && rawCategory !== "all") {
+    result.category_id = rawCategory.trim().slice(0, 60);
+  }
+  const rawSupplier =
+    typeof input.supplier_id === "string"
+      ? input.supplier_id
+      : typeof input.supplierId === "string"
+        ? input.supplierId
+        : "";
+  if (rawSupplier.trim() && rawSupplier !== "all") {
+    result.supplier_id = rawSupplier.trim().slice(0, 60);
+  }
   return result;
+}
+
+function toCatalogFilterArgs(filters: SavedViewFilters): AdminProductFilters {
+  return {
+    search: filters.search,
+    type: filters.type,
+    status: filters.status,
+    view: filters.view,
+    categoryId: filters.category_id,
+    supplierId: filters.supplier_id,
+    granularity: filters.granularity,
+  };
+}
+
+function chunkValues<T>(items: T[], size = 500): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+
+async function fetchAllMatchingRowsInBatches(
+  baseQuery: string,
+  params: Array<string | number>,
+  batchSize = 2000,
+): Promise<Array<Record<string, unknown>>> {
+  const allRows: Array<Record<string, unknown>> = [];
+  let offset = 0;
+  while (true) {
+    const [batch] = await db.$client.execute(
+      `${baseQuery} LIMIT ? OFFSET ?`,
+      [...params, String(batchSize), String(offset)],
+    );
+    const typed = (batch as Array<Record<string, unknown>>) || [];
+    allRows.push(...typed);
+    if (typed.length < batchSize) break;
+    offset += typed.length;
+  }
+  return allRows;
 }
 
 export async function listSavedViews(scope = "products"): Promise<AdminSavedViewRecord[]> {
@@ -218,21 +278,78 @@ export async function resolveTargetProductIds(scope: BulkSelectionScope): Promis
     if (ids.length === 0) {
       throw new ValidationError("Select at least one product");
     }
+    if (scope.granularity === "sku") {
+      // Map any variant IDs to their parent product_id while preserving direct product IDs
+      const variantToProduct = new Map<string, string>();
+      for (const chunk of chunkValues(ids, 500)) {
+        const rows = await db
+          .select({ id: productVariants.id, product_id: productVariants.product_id })
+          .from(productVariants)
+          .where(inArray(productVariants.id, chunk));
+        for (const row of rows) {
+          variantToProduct.set(row.id, row.product_id);
+        }
+      }
+      return Array.from(new Set(ids.map((id) => variantToProduct.get(id) ?? id)));
+    }
     return ids;
   }
 
   const sanitized = sanitizeSavedViewFilters(scope.filters ?? {});
+  const isSkuScope = scope.granularity === "sku" || sanitized.granularity === "sku";
+  const excludedSet = new Set(normalizeIdList(scope.excluded_ids, Number.MAX_SAFE_INTEGER));
+
+  if (isSkuScope) {
+    const { whereSql, params } = buildAdminCatalogWhere(
+      toCatalogFilterArgs(sanitized),
+      false,
+      SKU_VIEW_CONDITIONS,
+    );
+    const rows = await fetchAllMatchingRowsInBatches(
+      `SELECT COALESCE(pv.id, p.id) AS row_id, p.id AS product_id, pv.id AS variant_id
+       FROM products p
+       LEFT JOIN product_variants pv ON pv.product_id = p.id${whereSql}
+       ORDER BY p.created_at DESC, p.id ASC, pv.position ASC, pv.id ASC`,
+      params,
+    );
+
+    // Exclude any product whose product_id or any of its SKU/variant row IDs was unchecked
+    // so product-level bulk actions never mutate or delete an unchecked SKU row.
+    const excludedProductIds = new Set<string>(excludedSet);
+    for (const row of rows) {
+      const rowId = String(row.row_id || "");
+      const productId = String(row.product_id || "");
+      const variantId = row.variant_id ? String(row.variant_id) : "";
+      if (excludedSet.has(rowId) || excludedSet.has(productId) || (variantId && excludedSet.has(variantId))) {
+        if (productId) excludedProductIds.add(productId);
+      }
+    }
+
+    const resolved: string[] = [];
+    const seenProducts = new Set<string>();
+    for (const row of rows) {
+      const productId = String(row.product_id || "");
+      if (!productId || excludedProductIds.has(productId) || seenProducts.has(productId)) continue;
+      seenProducts.add(productId);
+      resolved.push(productId);
+    }
+
+    if (resolved.length === 0) {
+      throw new ValidationError("No matching products selected");
+    }
+    return resolved;
+  }
+
   const { whereSql, params } = buildAdminCatalogWhere(
-    sanitized,
+    toCatalogFilterArgs(sanitized),
     true,
     PRODUCT_VIEW_CONDITIONS,
   );
-  const excludedSet = new Set(normalizeIdList(scope.excluded_ids, 5000));
-  const [rows] = await db.$client.execute(
-    `SELECT p.id FROM products p${whereSql} ORDER BY p.created_at DESC LIMIT 5000`,
+  const rows = await fetchAllMatchingRowsInBatches(
+    `SELECT p.id FROM products p${whereSql} ORDER BY p.created_at DESC, p.id ASC`,
     params,
   );
-  const resolved = ((rows as Array<{ id?: string }>) || [])
+  const resolved = rows
     .map((row) => String(row.id || ""))
     .filter((id) => Boolean(id) && !excludedSet.has(id));
 
@@ -306,36 +423,39 @@ export async function resolveTargetSkuRows(scope: BulkSelectionScope): Promise<R
     const sanitized = sanitizeSavedViewFilters(scope.filters ?? {});
     const isSkuFilter = scope.granularity === "sku" || sanitized.granularity === "sku";
     const { whereSql, params } = buildAdminCatalogWhere(
-      sanitized,
+      toCatalogFilterArgs(sanitized),
       !isSkuFilter,
       isSkuFilter ? SKU_VIEW_CONDITIONS : PRODUCT_VIEW_CONDITIONS,
     );
-    const [rows] = await db.$client.execute(
-      `${selectSql}${whereSql} ORDER BY p.created_at DESC, pv.position ASC LIMIT 5000`,
+    const rows = await fetchAllMatchingRowsInBatches(
+      `${selectSql}${whereSql} ORDER BY p.created_at DESC, p.id ASC, pv.position ASC, pv.id ASC`,
       params,
     );
-    const excluded = new Set(normalizeIdList(scope.excluded_ids, 5000));
-    rawRows = ((rows as Array<Record<string, unknown>>) || []).filter((row) => {
+    const excluded = new Set(normalizeIdList(scope.excluded_ids, Number.MAX_SAFE_INTEGER));
+    rawRows = rows.filter((row) => {
       const rowId = String(row.row_id || "");
       const productId = String(row.product_id || "");
       return !excluded.has(rowId) && !excluded.has(productId);
     });
   } else {
-    const ids = normalizeIdList(scope.ids, 2000);
+    const ids = normalizeIdList(scope.ids, Number.MAX_SAFE_INTEGER);
     if (ids.length === 0) {
       throw new ValidationError("Select at least one product or SKU");
     }
-    const placeholders = ids.map(() => "?").join(", ");
-    const whereClause =
-      scope.granularity === "sku"
-        ? ` WHERE (pv.id IN (${placeholders}) OR (pv.id IS NULL AND p.id IN (${placeholders})))`
-        : ` WHERE p.id IN (${placeholders})`;
-    const queryParams = scope.granularity === "sku" ? [...ids, ...ids] : ids;
-    const [rows] = await db.$client.execute(
-      `${selectSql}${whereClause} ORDER BY p.created_at DESC, pv.position ASC`,
-      queryParams,
-    );
-    rawRows = (rows as Array<Record<string, unknown>>) || [];
+    rawRows = [];
+    for (const idChunk of chunkValues(ids, 500)) {
+      const placeholders = idChunk.map(() => "?").join(", ");
+      const whereClause =
+        scope.granularity === "sku"
+          ? ` WHERE (pv.id IN (${placeholders}) OR (pv.id IS NULL AND p.id IN (${placeholders})))`
+          : ` WHERE p.id IN (${placeholders})`;
+      const queryParams = scope.granularity === "sku" ? [...idChunk, ...idChunk] : idChunk;
+      const [rows] = await db.$client.execute(
+        `${selectSql}${whereClause} ORDER BY p.created_at DESC, pv.position ASC`,
+        queryParams,
+      );
+      rawRows.push(...((rows as Array<Record<string, unknown>>) || []));
+    }
   }
 
   if (rawRows.length === 0) {
@@ -610,10 +730,12 @@ export async function applyBulkSkuEdit(
       }
 
       if (rules.category_id) {
-        await tx
-          .update(products)
-          .set({ category_id: rules.category_id, updated_at: now })
-          .where(inArray(products.id, affectedProductIds));
+        for (const chunk of chunkValues(affectedProductIds, 500)) {
+          await tx
+            .update(products)
+            .set({ category_id: rules.category_id, updated_at: now })
+            .where(inArray(products.id, chunk));
+        }
       }
 
       if (rules.tags) {

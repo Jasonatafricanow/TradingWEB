@@ -29,20 +29,35 @@ export function normalizeProductPayload(input: Record<string, unknown>): Record<
   for (const field of OPTIONAL_TEXT_FIELDS) {
     const value = output[field];
     if (typeof value === "string") {
-      const trimmed = value.trim();
+      const trimmed = field === "slug"
+        ? value.trim().replace(/^\/+|\/+$/g, "")
+        : value.trim();
       output[field] = trimmed || null;
     }
+  }
+
+  if ("price" in output && output.price !== undefined) {
+    const value = output.price;
+    const isBlank =
+      value === null ||
+      typeof value === "boolean" ||
+      (typeof value === "string" && value.trim() === "");
+    const numeric = isBlank ? NaN : Number(value);
+    if (!Number.isFinite(numeric) || numeric < 0) {
+      throw new ValidationError("price must be a non-negative number");
+    }
+    output.price = numeric.toFixed(2);
   }
 
   for (const field of OPTIONAL_DECIMAL_FIELDS) {
     if (!(field in output)) continue;
 
     const value = output[field];
-    if (value === "" || value === null) {
+    if (value === "" || value === null || (typeof value === "string" && value.trim() === "")) {
       output[field] = null;
       continue;
     }
-    const numeric = Number(value);
+    const numeric = typeof value === "boolean" ? NaN : Number(value);
     if (!Number.isFinite(numeric) || numeric < 0) {
       throw new ValidationError(`${field} must be a non-negative number`);
     }

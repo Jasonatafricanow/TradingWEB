@@ -44,6 +44,9 @@ interface MediaItem {
 export default function AdminMediaPage() {
   const { t, locale } = useI18n();
   const [media, setMedia] = useState<MediaItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -57,26 +60,29 @@ export default function AdminMediaPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const fetchMedia = useCallback(async (search?: string) => {
+  const fetchMedia = useCallback(async (search?: string, targetPage = 1) => {
     try {
       const { apiFetch } = await import("@/lib/client-api");
       const params = new URLSearchParams();
       if (search) params.set("search", search);
-      params.set("limit", "100");
+      params.set("page", String(targetPage));
+      params.set("limit", String(pageSize));
       const res = await apiFetch(`/api/admin/media?${params}`);
       if (res.ok) {
         const data = await res.json();
-        setMedia(data.data || []);
+        const rows = data.data || [];
+        setMedia(rows);
+        setTotal(typeof data.total === "number" ? data.total : rows.length);
       }
     } catch {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [pageSize]);
 
   useEffect(() => {
-    fetchMedia();
-  }, [fetchMedia]);
+    fetchMedia(searchQuery, page);
+  }, [fetchMedia, page]);
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -91,7 +97,8 @@ export default function AdminMediaPage() {
         body: formData,
       });
       if (res.ok) {
-        fetchMedia(searchQuery);
+        setPage(1);
+        fetchMedia(searchQuery, 1);
       } else {
         let errorMsg = "Upload failed";
         const contentType = res.headers.get("content-type");
@@ -165,7 +172,9 @@ export default function AdminMediaPage() {
       const json = await res.json().catch(() => ({}));
       if (res.ok) {
         setDeleteTarget(null);
-        fetchMedia(searchQuery);
+        const nextPage = media.length === 1 && page > 1 ? page - 1 : page;
+        setPage(nextPage);
+        fetchMedia(searchQuery, nextPage);
       } else {
         if (Array.isArray(json.references)) {
           setDeleteReferences(json.references);
@@ -182,8 +191,11 @@ export default function AdminMediaPage() {
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
-    fetchMedia(searchQuery);
+    setPage(1);
+    fetchMedia(searchQuery, 1);
   };
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   const formatSize = (bytes: number) => {
     if (bytes < 1024) return bytes + " B";
@@ -211,7 +223,7 @@ export default function AdminMediaPage() {
           <div className="flex items-center justify-between mb-6">
             <div>
               <h1 className="text-2xl font-bold text-gray-900">媒体库</h1>
-              <p className="mt-1 text-sm text-muted-foreground">{media.length} 个文件</p>
+              <p className="mt-1 text-sm text-muted-foreground">{total} 个文件</p>
             </div>
             <div className="flex gap-2">
               <input
@@ -292,6 +304,38 @@ export default function AdminMediaPage() {
                   </div>
                 </Card>
               ))}
+            </div>
+          )}
+
+          {totalPages > 1 && (
+            <div className="mt-6 flex items-center justify-between text-sm">
+              <span className="text-muted-foreground">
+                {page} / {totalPages}
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page <= 1}
+                  onClick={() => {
+                    setLoading(true);
+                    setPage((p) => Math.max(1, p - 1));
+                  }}
+                >
+                  {t("products.picker_prev")}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page >= totalPages}
+                  onClick={() => {
+                    setLoading(true);
+                    setPage((p) => Math.min(totalPages, p + 1));
+                  }}
+                >
+                  {t("products.picker_next")}
+                </Button>
+              </div>
             </div>
           )}
         </div>
