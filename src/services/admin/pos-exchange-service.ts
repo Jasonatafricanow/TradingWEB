@@ -21,7 +21,7 @@ import type { IdempotencyCompletion, IdempotencyInput } from './pos-idempotency-
 import { runIdempotent } from './pos-idempotency-service';
 import type { PosOperatorContext } from './pos-operator-session-service';
 import type { PosCheckoutStore } from './pos-service';
-import { parsePosTaxRateBps } from './pos-store-config';
+import { parsePosTaxRateBps, parseStoreMetadata } from './pos-store-config';
 import {
   approvalHash,
   assertPosReturnOperator,
@@ -76,7 +76,7 @@ export interface PosExchangeDependencies extends PosReturnDependencies {
 }
 
 function metadataObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return parseStoreMetadata(value);
 }
 
 function generatePosOrderNo(): string {

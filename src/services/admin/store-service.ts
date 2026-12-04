@@ -1,7 +1,15 @@
 import { db } from '@/lib/db';
-import { eq, desc } from 'drizzle-orm';
-import { stores, warehouses } from '@/storage/database/shared/schema';
+import { and, desc, eq, gt, or } from 'drizzle-orm';
+import { inventory, orders, posShifts, staff, stores, warehouses } from '@/storage/database/shared/schema';
+import { ConflictError, NotFoundError } from '@/lib/errors';
+import { parseStoreMetadata } from './pos-store-config';
 import { randomUUID } from 'node:crypto';
+
+export const SENSITIVE_STORE_METADATA_KEYS = [
+  'tax_rate',
+  'max_unapproved_discount_bps',
+  'currency',
+] as const;
 
 type StoreJoinRow = {
   stores: typeof stores.$inferSelect;
@@ -10,19 +18,26 @@ type StoreJoinRow = {
 
 // 页面按扁平 store 字段读取,仓库信息挂在 warehouses.name 上
 function flattenStoreRow(row: StoreJoinRow) {
+  const normalizedMetadata =
+    typeof row.stores.metadata === 'string'
+      ? parseStoreMetadata(row.stores.metadata)
+      : row.stores.metadata;
   return {
     ...row.stores,
+    metadata: normalizedMetadata,
     warehouses: row.warehouses ? { name: row.warehouses.name } : undefined,
   };
 }
 
-export async function listStores() {
+export async function listStores(allowedStoreId?: string | null) {
   try {
-    const rows = await db
+    const baseQuery = db
       .select()
       .from(stores)
-      .leftJoin(warehouses, eq(stores.warehouse_id, warehouses.id))
-      .orderBy(desc(stores.created_at));
+      .leftJoin(warehouses, eq(stores.warehouse_id, warehouses.id));
+    const rows = allowedStoreId
+      ? await baseQuery.where(eq(stores.id, allowedStoreId)).orderBy(desc(stores.created_at))
+      : await baseQuery.orderBy(desc(stores.created_at));
     return { data: rows.map(flattenStoreRow), error: null };
   } catch (error) {
     return { data: [], error };
@@ -48,10 +63,16 @@ export async function createStore(input: {
   warehouse_id?: string; contact_name?: string; contact_phone?: string;
   address_line1?: string; address_line2?: string; city?: string; state?: string;
   zip?: string; country?: string; open_time?: string; close_time?: string;
-  open_at?: string; close_at?: string; metadata?: Record<string, unknown>;
+  open_at?: string; close_at?: string; metadata?: Record<string, unknown> | null;
 }) {
   try {
     const id = randomUUID();
+    const metadataValue =
+      input.metadata === undefined || input.metadata === null
+        ? null
+        : typeof input.metadata === 'string'
+          ? parseStoreMetadata(input.metadata)
+          : input.metadata;
     await db.insert(stores).values({
       id,
       name: input.name,
@@ -71,7 +92,7 @@ export async function createStore(input: {
       close_time: input.close_time || null,
       open_at: input.open_at ? new Date(input.open_at) : null,
       close_at: input.close_at ? new Date(input.close_at) : null,
-      metadata: input.metadata ? JSON.stringify(input.metadata) : null,
+      metadata: metadataValue,
     });
     const [data] = await db.select().from(stores).where(eq(stores.id, id)).limit(1);
     return data;
@@ -93,6 +114,8 @@ export async function updateStore(id: string, input: Record<string, unknown>) {
       if (input[field] !== undefined) {
         if (field === 'open_at' || field === 'close_at') {
           updateData[field] = input[field] ? new Date(input[field] as string) : null;
+        } else if (field === 'metadata' && typeof input[field] === 'string') {
+          updateData[field] = parseStoreMetadata(input[field]);
         } else {
           updateData[field] = input[field];
         }
@@ -110,6 +133,36 @@ export async function updateStore(id: string, input: Record<string, unknown>) {
 
 export async function deleteStore(id: string) {
   try {
+    const [existing] = await db.select({ id: stores.id }).from(stores).where(eq(stores.id, id)).limit(1);
+    if (!existing) {
+      throw new NotFoundError('Store not found');
+    }
+
+    const [
+      [activeInventory],
+      [openShift],
+      [assignedStaff],
+      [linkedOrder],
+    ] = await Promise.all([
+      db.select({ id: inventory.id }).from(inventory).where(and(eq(inventory.store_id, id), gt(inventory.stock, 0))).limit(1),
+      db.select({ id: posShifts.id }).from(posShifts).where(and(eq(posShifts.store_id, id), eq(posShifts.status, 'open'))).limit(1),
+      db.select({ id: staff.id }).from(staff).where(eq(staff.store_id, id)).limit(1),
+      db.select({ id: orders.id }).from(orders).where(or(eq(orders.store_id, id), eq(orders.pickup_store_id, id))).limit(1),
+    ]);
+
+    if (activeInventory) {
+      throw new ConflictError('Cannot delete store with active inventory');
+    }
+    if (openShift) {
+      throw new ConflictError('Cannot delete store with open POS shifts');
+    }
+    if (assignedStaff) {
+      throw new ConflictError('Cannot delete store with assigned staff');
+    }
+    if (linkedOrder) {
+      throw new ConflictError('Cannot delete store with existing orders');
+    }
+
     await db.delete(stores).where(eq(stores.id, id));
     return { success: true };
   } catch (error) {

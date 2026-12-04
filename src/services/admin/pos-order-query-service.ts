@@ -60,6 +60,7 @@ export interface Page<T> {
 export interface PickupOrderRow {
   id: string;
   store_id: string | null;
+  status?: string | null;
   fulfillment_status: string | null;
   pickup_store_id: string | null;
 }
@@ -260,6 +261,9 @@ export async function transitionPickupFulfillment(input: {
     if (order.store_id !== input.operator.storeId) {
       throw new PosFulfillmentError("ORDER_STORE_MISMATCH", "Order store does not match operator store", 403);
     }
+    if (order.status === "cancelled") {
+      throw new PosFulfillmentError("ORDER_CANCELLED", "Cannot transition pickup fulfillment on a cancelled order", 409);
+    }
     if (!order.pickup_store_id) {
       throw new PosFulfillmentError("ORDER_NOT_PICKUP", "Only pickup orders use the pickup state machine", 409);
     }
@@ -339,6 +343,7 @@ const databaseRepository: PosOrderQueryRepository = {
         const [row] = await transaction.select({
           id: orders.id,
           store_id: orders.store_id,
+          status: orders.status,
           fulfillment_status: orders.fulfillment_status,
           pickup_store_id: orders.pickup_store_id,
         }).from(orders).where(eq(orders.id, orderId)).for("update");

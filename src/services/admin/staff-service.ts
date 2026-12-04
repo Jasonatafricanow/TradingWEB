@@ -35,7 +35,7 @@ export function toPublicStaff(record: Record<string, unknown>): PublicStaffRecor
 
 interface StaffRecord {
   id: string; user_id?: string; name: string; email: string; role: string; phone?: string;
-  is_active: boolean; last_login_at?: string; created_at: string;
+  store_id?: string | null; is_active: boolean; last_login_at?: string; created_at: string;
 }
 
 const MOCK_STAFF: StaffRecord[] = [
@@ -51,6 +51,7 @@ export interface StaffInput {
   role: string
   phone?: string
   user_id?: string
+  store_id?: string | null
 }
 
 export interface StaffUpdate {
@@ -154,13 +155,26 @@ function databaseRepository(database: StaffDatabase): StaffUpdateRepository {
   };
 }
 
-export async function listStaff() {
+export async function listStaff(storeId?: string | null) {
   try {
-    if (IS_DEMO_MODE) return { data: MOCK_STAFF.map((item) => toPublicStaff(item as unknown as Record<string, unknown>)), error: null };
-    const data = await db.select().from(staff).orderBy(desc(staff.created_at));
+    if (IS_DEMO_MODE) {
+      const items = storeId
+        ? MOCK_STAFF.filter((item) => item.store_id === storeId)
+        : MOCK_STAFF;
+      return { data: items.map((item) => toPublicStaff(item as unknown as Record<string, unknown>)), error: null };
+    }
+    const baseQuery = db.select().from(staff);
+    const data = storeId
+      ? await baseQuery.where(eq(staff.store_id, storeId)).orderBy(desc(staff.created_at))
+      : await baseQuery.orderBy(desc(staff.created_at));
     return { data: (data || []).map((item) => toPublicStaff(item as unknown as Record<string, unknown>)), error: null };
   } catch (error) {
-    if (IS_DEMO_MODE) return { data: MOCK_STAFF.map((item) => toPublicStaff(item as unknown as Record<string, unknown>)), error: null };
+    if (IS_DEMO_MODE) {
+      const items = storeId
+        ? MOCK_STAFF.filter((item) => item.store_id === storeId)
+        : MOCK_STAFF;
+      return { data: items.map((item) => toPublicStaff(item as unknown as Record<string, unknown>)), error: null };
+    }
     return { data: [], error };
   }
 }
@@ -202,6 +216,7 @@ export async function createStaff(input: StaffInput) {
       role: input.role || 'support',
       phone: input.phone || null,
       user_id: userId,
+      store_id: input.store_id ?? null,
     });
     const [data] = await db.select().from(staff).where(eq(staff.id, id)).limit(1);
     return data ? toPublicStaff(data as unknown as Record<string, unknown>) : null;
@@ -249,7 +264,13 @@ export async function deleteStaff(id: string) {
       if (idx !== -1) MOCK_STAFF.splice(idx, 1);
       return;
     }
-    await db.delete(staff).where(eq(staff.id, id));
+    await db.transaction(async (tx) => {
+      await tx.update(posOperatorSessions).set({ revoked_at: new Date() }).where(and(
+        eq(posOperatorSessions.staff_id, id),
+        isNull(posOperatorSessions.revoked_at),
+      ));
+      await tx.delete(staff).where(eq(staff.id, id));
+    });
   } catch (error) {
     throw error;
   }

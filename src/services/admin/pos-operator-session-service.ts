@@ -313,6 +313,11 @@ export async function requirePosOperatorSession(
   if (session.expiresAt.getTime() <= now.getTime()) throw new PosOperatorSessionError("OPERATOR_SESSION_EXPIRED", 401);
   if (session.accountUserId !== accountUserId) throw new PosOperatorSessionError("OPERATOR_ACCOUNT_MISMATCH", 403);
   if (session.deviceId !== deviceId) throw new PosOperatorSessionError("OPERATOR_DEVICE_MISMATCH", 403);
+  const member = await repository.findStaff(session.staffId);
+  if (!member) throw new PosOperatorSessionError("OPERATOR_SESSION_INVALID", 401);
+  if (!member.isActive) throw new PosOperatorSessionError("STAFF_INACTIVE", 403);
+  if (!member.posEnabled) throw new PosOperatorSessionError("POS_DISABLED", 403);
+  if (member.storeId !== session.storeId) throw new PosOperatorSessionError("STORE_MISMATCH", 403);
   return {
     accountUserId: session.accountUserId,
     staffId: session.staffId,

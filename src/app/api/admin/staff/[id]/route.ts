@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
 import { getStaffById, updateStaff, deleteStaff, type StaffUpdate } from "@/services/admin/staff-service"
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
 import { getStore } from "@/services/admin/store-service"
 import { logActionSafely } from "@/services/admin/audit-service"
 import { API_MESSAGES } from "@/lib/api-messages"
@@ -75,9 +76,14 @@ export async function PUT(
   try {
     await requireStaffRole(request, ["admin"])
     const user = await requireUser(request)
+    const allowedStoreId = await resolveStaffStoreScope(user)
     const { id } = await params
     const target = await getStaffById(id)
     if (!target) return NextResponse.json({ error: "Staff not found" }, { status: 404 })
+
+    if (allowedStoreId !== null && target.store_id !== allowedStoreId) {
+      return NextResponse.json({ error: API_MESSAGES.storeAccessDenied }, { status: 403 })
+    }
 
     const update = normalizeStaffUpdate(await request.json())
     if (Object.keys(update).length === 0) {
@@ -88,22 +94,37 @@ export async function PUT(
       return NextResponse.json({ error: API_MESSAGES.adminAccountsAdminOnly }, { status: 403 })
     }
 
-    if (isSelfTarget(target, user) && (update.role || update.is_active === false)) {
-      return NextResponse.json({ error: "Cannot change your own role or deactivate yourself" }, { status: 400 })
+    if (allowedStoreId !== null && update.store_id !== undefined && update.store_id !== allowedStoreId) {
+      return NextResponse.json({ error: API_MESSAGES.storeAccessDenied }, { status: 403 })
+    }
+
+    if (isSelfTarget(target, user)) {
+      if (update.role || update.is_active === false) {
+        return NextResponse.json({ error: "Cannot change your own role or deactivate yourself" }, { status: 400 })
+      }
+      if (
+        update.store_id !== undefined
+        || update.pos_enabled !== undefined
+        || update.pos_permissions !== undefined
+        || update.pos_pin !== undefined
+      ) {
+        throw new StaffValidationError("Cannot modify your own store or POS security settings", 403)
+      }
     }
 
     if (typeof update.store_id === "string") {
       const store = await getStore(update.store_id)
       if (store.error) throw store.error
       if (!store.data) throw new StaffValidationError("Store not found", 404)
-      if (store.data.status === "inactive") throw new StaffValidationError("Cannot assign an inactive store")
+      if (store.data.status !== "active") throw new StaffValidationError("Cannot assign a non-active store")
     }
 
-    if (update.pos_enabled === true) {
-      const finalStoreId = update.store_id !== undefined ? update.store_id : target.store_id
-      const hasPin = update.pos_pin !== undefined || target.pos_pin_configured === true
+    const finalPosEnabled = update.pos_enabled !== undefined ? update.pos_enabled : target.pos_enabled === true
+    const finalStoreId = update.store_id !== undefined ? update.store_id : target.store_id
+    const hasPin = update.pos_pin !== undefined || target.pos_pin_configured === true
+    if (finalPosEnabled) {
       if (typeof finalStoreId !== "string" || finalStoreId.length === 0) {
-        throw new StaffValidationError("A store is required before enabling POS")
+        throw new StaffValidationError("A store is required while POS is enabled")
       }
       if (!hasPin) throw new StaffValidationError("A PIN is required before enabling POS")
     }
@@ -134,9 +155,14 @@ export async function DELETE(
   try {
     await requireStaffRole(request, ["admin"])
     const user = await requireUser(request)
+    const allowedStoreId = await resolveStaffStoreScope(user)
     const { id } = await params
     const target = await getStaffById(id)
     if (!target) return NextResponse.json({ error: "Staff not found" }, { status: 404 })
+
+    if (allowedStoreId !== null && target.store_id !== allowedStoreId) {
+      return NextResponse.json({ error: API_MESSAGES.storeAccessDenied }, { status: 403 })
+    }
 
     if (user.role !== "admin" && target.role === "admin") {
       return NextResponse.json({ error: API_MESSAGES.adminAccountsAdminOnly }, { status: 403 })

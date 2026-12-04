@@ -128,7 +128,7 @@ export default function AdminStaffPage() {
     try {
       const res = await apiFetch("/api/admin/stores")
       const json = await res.json()
-      setStores((json.data || []).filter((store: Store) => store.status !== "inactive"))
+      setStores((json.data || []).filter((store: Store) => store.status === "active"))
     } catch {
       toast.error("加载门店列表失败")
     }
@@ -604,7 +604,13 @@ export default function AdminStaffPage() {
                   </div>
                   <Switch
                     checked={editPosPermissions.includes("checkout")}
-                    onCheckedChange={(checked) => setEditPosPermissions(checked ? ["checkout"] : [])}
+                    onCheckedChange={(checked) =>
+                      setEditPosPermissions((prev) =>
+                        checked
+                          ? (prev.includes("checkout") ? prev : [...prev, "checkout"])
+                          : prev.filter((permission) => permission !== "checkout")
+                      )
+                    }
                   />
                 </div>
                 <div className="flex items-center justify-between">

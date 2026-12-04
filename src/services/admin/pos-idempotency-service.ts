@@ -15,10 +15,53 @@ import { eq } from "drizzle-orm";
 
 // Every production POS transaction joins the idempotency transaction, so the
 // result and business ledger commit together. Historical processing rows stay closed.
-const transactionContext = new AsyncLocalStorage<DbTx>();
-export function posTransaction<T>(work: (tx: DbTx) => Promise<T>): Promise<T> {
+type PostCommitTask = () => Promise<void> | void;
+interface PosTransactionContext {
+  tx: DbTx;
+  afterCommit: PostCommitTask[];
+}
+const transactionContext = new AsyncLocalStorage<PosTransactionContext>();
+
+async function runAfterCommitTask(task: PostCommitTask): Promise<void> {
+  try {
+    await task();
+  } catch (error) {
+    console.error("[pos-transaction] after-commit hook failed:", error);
+  }
+}
+
+async function flushAfterCommitTasks(tasks: PostCommitTask[]): Promise<void> {
+  for (const task of tasks) {
+    await runAfterCommitTask(task);
+  }
+}
+
+/**
+ * Registers work to run only after the outermost active posTransaction /
+ * runIdempotent database transaction commits, preventing another connection
+ * from contending on rows inserted or locked by that outer transaction.
+ */
+export async function afterPosTransactionCommit(task: PostCommitTask): Promise<void> {
   const current = transactionContext.getStore();
-  return current ? work(current) : db.transaction(work);
+  if (current) {
+    current.afterCommit.push(task);
+    return;
+  }
+  await runAfterCommitTask(task);
+}
+
+export async function posTransaction<T>(work: (tx: DbTx) => Promise<T>): Promise<T> {
+  const current = transactionContext.getStore();
+  if (current) {
+    return work(current.tx);
+  }
+  const ctx: PosTransactionContext = { tx: undefined as never, afterCommit: [] };
+  const result = await db.transaction(async (tx) => {
+    ctx.tx = tx;
+    return transactionContext.run(ctx, () => work(tx));
+  });
+  await flushAfterCommitTasks(ctx.afterCommit);
+  return result;
 }
 
 // ==================== 类型定义 ====================
@@ -94,21 +137,25 @@ export async function runIdempotent<T>(
   }
   let reserved = false;
   try {
-    return await db.transaction(async tx => {
+    const ctx: PosTransactionContext = { tx: undefined as never, afterCommit: [] };
+    const result = await db.transaction(async tx => {
+      ctx.tx = tx;
       await tx.insert(posIdempotencyKeys).values({
         idempotency_key: input.key, operation: input.operation, store_id: input.storeId,
         request_hash: input.requestHash, status: "processing",
       });
       reserved = true;
-      const result = await transactionContext.run(tx, work);
-      const resourceId = typeof completion.resourceId === "function" ? completion.resourceId(result) : completion.resourceId;
+      const innerResult = await transactionContext.run(ctx, work);
+      const resourceId = typeof completion.resourceId === "function" ? completion.resourceId(innerResult) : completion.resourceId;
       await tx.update(posIdempotencyKeys).set({ status: "completed", response_status: completion.responseStatus ?? 200,
-        response_body: result as unknown as Record<string, unknown>,
+        response_body: innerResult as unknown as Record<string, unknown>,
         ...(completion.resourceType !== undefined ? { resource_type: completion.resourceType } : {}),
         ...(resourceId !== undefined ? { resource_id: resourceId } : {}),
       }).where(eq(posIdempotencyKeys.idempotency_key, input.key));
-      return result;
+      return innerResult;
     });
+    await flushAfterCommitTasks(ctx.afterCommit);
+    return result;
   } catch (err: unknown) {
     // 检查是否为 duplicate key 错误
     if (!reserved && isDuplicateKeyError(err)) {

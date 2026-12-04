@@ -41,6 +41,7 @@ async function resolveAllowedKinds(role: string | undefined): Promise<Set<Global
 export async function searchAdminEntities(input: {
   q: string;
   role?: string;
+  storeId?: string | null;
   limitPerGroup?: number;
 }): Promise<GlobalSearchResultItem[]> {
   const clean = input.q.trim();
@@ -114,16 +115,25 @@ export async function searchAdminEntities(input: {
   }
 
   if (allowed.has("purchase_order")) {
+    const poStoreSql = input.storeId ? " AND po.store_id = ?" : "";
+    const poParams = [
+      likePattern,
+      likePattern,
+      likePattern,
+      likePattern,
+      ...(input.storeId ? [input.storeId] : []),
+      String(limit),
+    ];
     queries.push(
       db.$client
         .execute(
           `SELECT po.id, po.number, po.supplier, po.status, sup.name AS supplier_name
            FROM pos_purchase_orders po
            LEFT JOIN suppliers sup ON sup.id = po.supplier_id
-           WHERE po.number LIKE ? OR po.supplier LIKE ? OR sup.name LIKE ? OR sup.code LIKE ?
+           WHERE (po.number LIKE ? OR po.supplier LIKE ? OR sup.name LIKE ? OR sup.code LIKE ?)${poStoreSql}
            ORDER BY po.created_at DESC
            LIMIT ?`,
-          [likePattern, likePattern, likePattern, likePattern, String(limit)],
+          poParams,
         )
         .then(([rows]) => {
           for (const r of (rows as Array<Record<string, unknown>>) || []) {
@@ -167,15 +177,22 @@ export async function searchAdminEntities(input: {
   }
 
   if (allowed.has("order")) {
+    const orderStoreSql = input.storeId ? " AND store_id = ?" : "";
+    const orderParams = [
+      likePattern,
+      likePattern,
+      ...(input.storeId ? [input.storeId] : []),
+      String(limit),
+    ];
     queries.push(
       db.$client
         .execute(
           `SELECT id, order_no, buyer_email, status, total_amount
            FROM orders
-           WHERE order_no LIKE ? OR buyer_email LIKE ?
+           WHERE (order_no LIKE ? OR buyer_email LIKE ?)${orderStoreSql}
            ORDER BY created_at DESC
            LIMIT ?`,
-          [likePattern, likePattern, String(limit)],
+          orderParams,
         )
         .then(([rows]) => {
           for (const r of (rows as Array<Record<string, unknown>>) || []) {

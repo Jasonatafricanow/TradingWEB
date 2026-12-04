@@ -1,20 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-import { requireUser } from '@/services/auth/auth-middleware';
 import { parsePosJson, posApiErrorResponse } from '@/services/admin/pos-api-response';
 import { parsePosRefundRequest } from '@/services/admin/pos-contracts';
 import { PosApiError } from '@/services/admin/pos-errors';
 import { requirePosOperatorSession } from '@/services/admin/pos-operator-session-service';
 import { refundPosOrder } from '@/services/admin/refund-service';
-
-const POS_ACCOUNT_ROLES = new Set(['admin', 'manager', 'operator']);
+import { requirePosAccountUser } from '../../../_pos-account-auth';
 
 export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   try {
-    const user = await requireUser(request);
-    if (!user.staffId || !user.role || !POS_ACCOUNT_ROLES.has(user.role)) {
-      throw new PosApiError('FORBIDDEN', 'Insufficient permissions', 403);
-    }
+    const user = await requirePosAccountUser(request);
     const operator = await requirePosOperatorSession(request, user.id);
     const body = parsePosRefundRequest(await parsePosJson(request));
     if (body.store_id !== operator.storeId) {

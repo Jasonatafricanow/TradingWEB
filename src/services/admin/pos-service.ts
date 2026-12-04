@@ -11,7 +11,7 @@ import { allocateInventory } from '@/services/inventory/inventory-allocation-ser
 import { formatCents, parseMoneyToCents } from '@/services/orders/order-money';
 import { hashPosRequest, type PosCheckoutRequestV1, type PosOrderDto } from './pos-contracts';
 import { PosApiError } from './pos-errors';
-import { parseUnapprovedDiscountBps, parsePosTaxRateBps } from './pos-store-config';
+import { parseUnapprovedDiscountBps, parsePosTaxRateBps, parseStoreMetadata } from './pos-store-config';
 import { runIdempotent, type IdempotencyCompletion, type IdempotencyInput } from './pos-idempotency-service';
 import type { PosOperatorContext } from './pos-operator-session-service';
 import { enqueuePosAuditEvent, type EnqueuePosAuditEvent } from './pos-audit-outbox-service';
@@ -111,9 +111,11 @@ export async function searchPosCatalog(query: string, storeId?: string, limit = 
 // ── P3-04 门店日结 ──────────────────────────────────────────────
 
 export interface PosDailyReport {
-  store: { id: string; name: string } | null;
+  store: { id: string; name: string; timezone_offset?: string } | null;
   date: string;
   order_count: number;
+  gross_amount?: number;
+  refunded_amount?: number;
   total_amount: number;
   by_payment_method: { method: string; count: number; amount: number }[];
   orders: {
@@ -131,51 +133,147 @@ function toUtcSqlString(d: Date): string {
   return d.toISOString().slice(0, 19).replace('T', ' ');
 }
 
+function parseTimezoneOffsetMinutes(value: string): number {
+  const match = /^([+-])(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return 0;
+  const minutes = Number(match[2]) * 60 + Number(match[3]);
+  return match[1] === '-' ? -minutes : minutes;
+}
+
+function localDayUtcWindow(date: string, timezoneOffset: string): { startUtc: string; endUtc: string } {
+  const [year, month, day] = date.split('-').map(Number);
+  const offsetMin = parseTimezoneOffsetMinutes(timezoneOffset);
+  const dayStart = new Date(Date.UTC(year, month - 1, day) - offsetMin * 60_000);
+  const dayEnd = new Date(dayStart.getTime() + 86_400_000);
+  return { startUtc: toUtcSqlString(dayStart), endUtc: toUtcSqlString(dayEnd) };
+}
+
 /**
- * 按门店按日汇总 POS 销售(已取消订单不计入),供店长班末对账。
- * drizzle 的 timestamp 按 UTC 写库,而"哪一天"按服务器本地时区(即门店营业时区)理解:
- * 把本地日 [00:00, 24:00) 换算成 UTC 窗口查询,避免日界差几小时。
+ * 按门店按日汇总 POS 销售(已取消订单不计入, 扣除当日已完成退款且不重复计入换货抵扣),
+ * 遵循门店 metadata.timezone_offset 日界并按 order_payments(status='recorded') 拆分收款方式。
  */
 export async function getPosDailyReport(storeId: string, date: string): Promise<PosDailyReport> {
-  const [storeRows] = await db.$client.execute('SELECT id, name FROM stores WHERE id = ? LIMIT 1', [storeId]);
-  const store = (storeRows as { id: string; name: string }[])[0] ?? null;
+  const [storeRows] = await db.$client.execute('SELECT id, name, metadata FROM stores WHERE id = ? LIMIT 1', [storeId]);
+  const rawStore = (storeRows as Array<{ id: string; name: string; metadata?: unknown }>)[0] ?? null;
+  const storeMeta = parseStoreMetadata(rawStore?.metadata);
+  const timezoneOffset = typeof storeMeta.timezone_offset === 'string' && /^[+-]\d{2}:\d{2}$/.test(storeMeta.timezone_offset)
+    ? storeMeta.timezone_offset
+    : '+00:00';
+  const store = rawStore ? { id: rawStore.id, name: rawStore.name, timezone_offset: timezoneOffset } : null;
 
-  const dayStart = new Date(`${date}T00:00:00`);
-  const dayEnd = new Date(dayStart.getTime() + 86400000);
-  const startUtc = toUtcSqlString(dayStart);
-  const endUtc = toUtcSqlString(dayEnd);
+  const { startUtc, endUtc } = localDayUtcWindow(date, timezoneOffset);
 
   const where = `WHERE o.source = 'pos' AND o.store_id = ? AND o.created_at >= ? AND o.created_at < ? AND o.status != 'cancelled'`;
   const whereParams = [storeId, startUtc, endUtc];
 
-  const [summaryRows] = await db.$client.execute(
-    `SELECT COUNT(*) as order_count, COALESCE(SUM(o.total_amount), 0) as total_amount FROM orders o ${where}`,
-    whereParams
-  );
+  const [
+    [summaryRows],
+    [refundSummaryRows],
+    [paymentRows],
+    [legacyPaymentRows],
+    [refundTenderRows],
+    [legacyRefundRows],
+    [orderRows],
+  ] = await Promise.all([
+    db.$client.execute(
+      `SELECT COUNT(*) as order_count, COALESCE(SUM(o.total_amount), 0) as gross_amount FROM orders o ${where}`,
+      whereParams,
+    ),
+    db.$client.execute(
+      `SELECT COALESCE(SUM(r.amount), 0) as refunded_amount
+       FROM refunds r
+       INNER JOIN orders o ON o.id = r.order_id
+       WHERE o.source = 'pos' AND o.store_id = ? AND o.status != 'cancelled'
+         AND r.status = 'completed' AND r.created_at >= ? AND r.created_at < ?`,
+      whereParams,
+    ),
+    db.$client.execute(
+      `SELECT p.method as method, COUNT(DISTINCT p.order_id) as count, COALESCE(SUM(p.amount), 0) as amount
+       FROM order_payments p
+       INNER JOIN orders o ON o.id = p.order_id
+       ${where} AND p.status = 'recorded' AND p.method != 'exchange_credit'
+       GROUP BY p.method`,
+      whereParams,
+    ),
+    db.$client.execute(
+      `SELECT COALESCE(o.payment_method, 'unknown') as method, COUNT(*) as count, COALESCE(SUM(o.total_amount), 0) as amount
+       FROM orders o
+       ${where}
+         AND NOT EXISTS (SELECT 1 FROM order_payments p WHERE p.order_id = o.id AND p.status = 'recorded')
+       GROUP BY COALESCE(o.payment_method, 'unknown')`,
+      whereParams,
+    ),
+    db.$client.execute(
+      `SELECT t.method as method, COALESCE(SUM(t.amount), 0) as amount
+       FROM pos_refund_tenders t
+       INNER JOIN refunds r ON r.id = t.refund_id
+       INNER JOIN orders o ON o.id = r.order_id
+       WHERE o.source = 'pos' AND o.store_id = ? AND o.status != 'cancelled'
+         AND r.status = 'completed' AND r.created_at >= ? AND r.created_at < ?
+       GROUP BY t.method`,
+      whereParams,
+    ),
+    db.$client.execute(
+      `SELECT COALESCE(o.payment_method, 'unknown') as method, COALESCE(SUM(r.amount), 0) as amount
+       FROM refunds r
+       INNER JOIN orders o ON o.id = r.order_id
+       WHERE o.source = 'pos' AND o.store_id = ? AND o.status != 'cancelled'
+         AND r.status = 'completed' AND r.created_at >= ? AND r.created_at < ?
+         AND NOT EXISTS (SELECT 1 FROM pos_refund_tenders t WHERE t.refund_id = r.id)
+         AND NOT EXISTS (SELECT 1 FROM pos_exchanges ex WHERE ex.refund_id = r.id)
+       GROUP BY COALESCE(o.payment_method, 'unknown')`,
+      whereParams,
+    ),
+    db.$client.execute(
+      `SELECT o.order_no, o.created_at, o.total_amount, o.discount_amount, o.payment_method, o.buyer_phone
+       FROM orders o ${where} ORDER BY o.created_at ASC LIMIT ?`,
+      [...whereParams, String(500)],
+    ),
+  ]);
+
   const summary = (summaryRows as Record<string, unknown>[])[0] || {};
+  const refundSummary = (refundSummaryRows as Record<string, unknown>[])[0] || {};
+  const grossCents = Math.round(Number(summary.gross_amount || 0) * 100);
+  const refundedCents = Math.round(Number(refundSummary.refunded_amount || 0) * 100);
+  const netCents = grossCents - refundedCents;
 
-  const [methodRows] = await db.$client.execute(
-    `SELECT o.payment_method as method, COUNT(*) as count, COALESCE(SUM(o.total_amount), 0) as amount
-     FROM orders o ${where} GROUP BY o.payment_method ORDER BY amount DESC`,
-    whereParams
-  );
+  const methodTotals = new Map<string, { method: string; count: number; cents: number }>();
+  const addMethod = (method: string, count: number, cents: number) => {
+    const existing = methodTotals.get(method) ?? { method, count: 0, cents: 0 };
+    existing.count += count;
+    existing.cents += cents;
+    methodTotals.set(method, existing);
+  };
 
-  const [orderRows] = await db.$client.execute(
-    `SELECT o.order_no, o.created_at, o.total_amount, o.discount_amount, o.payment_method, o.buyer_phone
-     FROM orders o ${where} ORDER BY o.created_at ASC LIMIT ?`,
-    [...whereParams, String(500)]
-  );
+  for (const r of (paymentRows as Record<string, unknown>[])) {
+    addMethod(String(r.method ?? 'unknown'), Number(r.count || 0), Math.round(Number(r.amount || 0) * 100));
+  }
+  for (const r of (legacyPaymentRows as Record<string, unknown>[])) {
+    addMethod(String(r.method ?? 'unknown'), Number(r.count || 0), Math.round(Number(r.amount || 0) * 100));
+  }
+  for (const r of (refundTenderRows as Record<string, unknown>[])) {
+    addMethod(String(r.method ?? 'unknown'), 0, -Math.round(Number(r.amount || 0) * 100));
+  }
+  for (const r of (legacyRefundRows as Record<string, unknown>[])) {
+    addMethod(String(r.method ?? 'unknown'), 0, -Math.round(Number(r.amount || 0) * 100));
+  }
+
+  const byPaymentMethod = [...methodTotals.values()]
+    .map((entry) => ({
+      method: entry.method,
+      count: entry.count,
+      amount: entry.cents / 100,
+    }))
+    .sort((a, b) => b.amount - a.amount);
 
   return {
     store,
     date,
     order_count: Number(summary.order_count || 0),
-    total_amount: Number(summary.total_amount || 0),
-    by_payment_method: (methodRows as Record<string, unknown>[]).map((r) => ({
-      method: String(r.method ?? 'unknown'),
-      count: Number(r.count || 0),
-      amount: Number(r.amount || 0),
-    })),
+    gross_amount: grossCents / 100,
+    refunded_amount: refundedCents / 100,
+    total_amount: netCents / 100,
+    by_payment_method: byPaymentMethod,
     orders: (orderRows as Record<string, unknown>[]).map((r) => ({
       order_no: String(r.order_no ?? ''),
       created_at: String(r.created_at ?? ''),
@@ -245,9 +343,7 @@ function generatePosOrderNo(): string {
 }
 
 function metadataObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
+  return parseStoreMetadata(value);
 }
 
 const databaseCheckoutDependencies: PosCheckoutDependencies = {
