@@ -1,5 +1,5 @@
 import { db } from '@/lib/db';
-import { and, eq, desc, ne } from 'drizzle-orm';
+import { and, eq, desc, isNull, ne, or } from 'drizzle-orm';
 import { orders, shipments } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 import { markOrderPaidIfNotAlready } from '@/services/orders/order-service';
@@ -10,6 +10,9 @@ import { logAction } from './audit-service';
 import { recordDeliveryFailedEvent, sendCustomerOrderEmail } from '@/services/notifications/order-notification-service';
 import { restoreWalletForOrder } from '@/services/promotions/wallet-service';
 import { getProgramSettings } from '@/services/promotions/program-settings';
+import { reverseCommissionForRefund } from '@/services/promotions/commission-ledger';
+import { formatCents, parseMoneyToCents } from '@/services/orders/order-money';
+import { AuthError } from '@/services/auth/auth-middleware';
 
 // P1-03:订单状态变更全部动作化。每个动作写 order_timeline,
 // 敏感动作(收款确认/取消/退款)另写 audit_logs。前端不允许随意 PATCH 字段。
@@ -20,7 +23,7 @@ export class OrderActionError extends Error {
   }
 }
 
-type Operator = { id: string };
+type Operator = { id: string; allowedStoreId?: string | null };
 
 function changedRows(result: unknown): number {
   return Number((result as unknown as [{ affectedRows?: number }])[0]?.affectedRows ?? 0);
@@ -29,6 +32,15 @@ function changedRows(result: unknown): number {
 async function getOrderRow(orderId: string) {
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
   return order ?? null;
+}
+
+async function getOrderRowInScope(orderId: string, operator: Operator) {
+  const order = await getOrderRow(orderId);
+  if (!order) throw new OrderActionError('Order not found', 404);
+  if (operator.allowedStoreId && String(order.store_id || '') !== operator.allowedStoreId) {
+    throw new AuthError('Access denied for this store order', 403);
+  }
+  return order;
 }
 
 async function audit(operator: Operator, action: string, orderId: string, details: unknown) {
@@ -41,9 +53,11 @@ async function audit(operator: Operator, action: string, orderId: string, detail
 
 /** 确认收款(线下/COD)。幂等:已 paid 的订单返回 changed=false */
 export async function markPaidAction(orderId: string, operator: Operator) {
-  const existing = await getOrderRow(orderId);
-  if (!existing) throw new OrderActionError('Order not found', 404);
+  const existing = await getOrderRowInScope(orderId, operator);
   if (existing.status === 'cancelled') throw new OrderActionError('已取消订单不能确认收款', 409);
+  if (existing.payment_status === 'refunded' || existing.financial_status === 'refunded' || existing.status === 'refunded') {
+    throw new OrderActionError('已全额退款订单不能重新确认收款', 409);
+  }
 
   let finalized;
   try {
@@ -75,15 +89,26 @@ export async function markPaidAction(orderId: string, operator: Operator) {
 
 /** 取消订单;已扣库存则幂等回补 */
 export async function cancelAction(orderId: string, operator: Operator, reason?: string) {
-  const order = await getOrderRow(orderId);
-  if (!order) throw new OrderActionError('Order not found', 404);
+  const order = await getOrderRowInScope(orderId, operator);
   if (order.status === 'cancelled') return { order, changed: false };
-  if (order.fulfillment_status === 'fulfilled') {
-    throw new OrderActionError('已发货订单不能直接取消,请走退款流程', 409);
+  if (order.fulfillment_status === 'fulfilled' || order.status === 'delivering' || order.status === 'delivered') {
+    throw new OrderActionError('已发货/配送中/已送达订单不能直接取消,请走退款流程', 409);
+  }
+
+  const externalCents = parseMoneyToCents(String(order.total_amount ?? '0.00'));
+  const walletCents = parseMoneyToCents(String(order.wallet_amount ?? '0.00'));
+  const refundedCents = parseMoneyToCents(String(order.refunded_total ?? '0.00'));
+  const isWalletOnlyPaid = order.payment_status === 'paid' && externalCents === 0 && walletCents > 0;
+  if (isWalletOnlyPaid && refundedCents > 0) {
+    throw new OrderActionError('订单已有退款记录,请通过退款流程处理', 409);
   }
 
   const cancelled = await db.update(orders).set({ status: 'cancelled', updated_at: new Date() })
-    .where(and(eq(orders.id, orderId), ne(orders.status, 'cancelled'), ne(orders.fulfillment_status, 'fulfilled')));
+    .where(and(
+      eq(orders.id, orderId),
+      or(isNull(orders.status), and(ne(orders.status, 'cancelled'), ne(orders.status, 'delivering'), ne(orders.status, 'delivered'))),
+      or(isNull(orders.fulfillment_status), ne(orders.fulfillment_status, 'fulfilled')),
+    ));
   if (changedRows(cancelled) < 1) return { order: await getOrderRow(orderId), changed: false };
 
   try {
@@ -92,13 +117,34 @@ export async function cancelAction(orderId: string, operator: Operator, reason?:
     console.error('[order-actions] restore inventory failed:', e);
   }
 
-  // An unpaid order gives its wallet share back; a paid one goes through refunds.
+  // An unpaid order gives its wallet share back; a 100% wallet-paid unfulfilled order
+  // (no external payment captured) also restores wallet funds so they are never trapped.
   if (order.payment_status !== 'paid') {
     const programs = await getProgramSettings();
     await db.transaction((tx) => restoreWalletForOrder(orderId, tx, {
       graceDays: programs.wallet.restoreGraceDays,
       reason: `cancelled by staff ${operator.id ?? ''}`.trim(),
     }));
+  } else if (isWalletOnlyPaid) {
+    const programs = await getProgramSettings();
+    await db.transaction(async (tx) => {
+      await restoreWalletForOrder(orderId, tx, {
+        graceDays: programs.wallet.restoreGraceDays,
+        reason: `cancelled wallet order by staff ${operator.id ?? ''}`.trim(),
+      });
+      await reverseCommissionForRefund({
+        order,
+        refundId: `cancel:${orderId}`,
+        refundCents: walletCents,
+        full: true,
+      }, tx);
+      await tx.update(orders).set({
+        payment_status: 'refunded',
+        financial_status: 'refunded',
+        refunded_total: formatCents(walletCents),
+        updated_at: new Date(),
+      }).where(eq(orders.id, orderId));
+    });
   }
 
   await addOrderTimeline({
@@ -121,13 +167,22 @@ export async function fulfillAction(
   operator: Operator,
   input: { tracking_number?: string; carrier?: string; notes?: string } = {}
 ) {
-  const order = await getOrderRow(orderId);
-  if (!order) throw new OrderActionError('Order not found', 404);
-  if (order.status === 'cancelled') throw new OrderActionError('已取消订单不能发货', 409);
+  const order = await getOrderRowInScope(orderId, operator);
+  if (order.status === 'cancelled' || order.status === 'refunded' || order.status === 'payment_conflict') {
+    throw new OrderActionError('当前状态订单不能发货', 409);
+  }
+  if (order.payment_status !== 'paid' || order.financial_status === 'refunded') {
+    throw new OrderActionError('未付款或已退款订单不能发货', 409);
+  }
   if (order.fulfillment_status === 'fulfilled') return { order, changed: false };
 
   const fulfilled = await db.update(orders).set({ fulfillment_status: 'fulfilled', updated_at: new Date() })
-    .where(and(eq(orders.id, orderId), ne(orders.fulfillment_status, 'fulfilled'), ne(orders.status, 'cancelled')));
+    .where(and(
+      eq(orders.id, orderId),
+      eq(orders.payment_status, 'paid'),
+      or(isNull(orders.fulfillment_status), ne(orders.fulfillment_status, 'fulfilled')),
+      or(isNull(orders.status), and(ne(orders.status, 'cancelled'), ne(orders.status, 'refunded'), ne(orders.status, 'payment_conflict'))),
+    ));
   if (changedRows(fulfilled) < 1) return { order: await getOrderRow(orderId), changed: false };
 
   if (input.tracking_number) {
@@ -167,12 +222,16 @@ export async function createRefundAction(
   operator: Operator,
   input: { amount: number | string; reason: string }
 ) {
-  const order = await getOrderRow(orderId);
-  if (!order) throw new OrderActionError('Order not found', 404);
+  const order = await getOrderRowInScope(orderId, operator);
 
   const amount = Number(input.amount);
   if (!Number.isFinite(amount) || amount <= 0) throw new OrderActionError('退款金额必须大于 0');
-  if (amount > Number(order.total_amount)) throw new OrderActionError('退款金额不能超过订单金额');
+  const maxRefundCents =
+    parseMoneyToCents(String(order.total_amount ?? '0.00')) +
+    parseMoneyToCents(String(order.wallet_amount ?? '0.00'));
+  if (parseMoneyToCents(amount.toFixed(2)) > maxRefundCents) {
+    throw new OrderActionError('退款金额不能超过订单金额');
+  }
   if (!input.reason || !input.reason.trim()) throw new OrderActionError('退款原因必填');
 
   const refund = await createRefund({
@@ -181,6 +240,7 @@ export async function createRefundAction(
     reason: input.reason.trim(),
     user_id: order.user_id,
     processed_by: operator.id,
+    allowedStoreId: operator.allowedStoreId,
   });
 
   await addOrderTimeline({
@@ -196,8 +256,7 @@ export async function createRefundAction(
 
 /** 内部备注(时间线流,含操作人和时间) */
 export async function addNoteAction(orderId: string, operator: Operator, note: string) {
-  const order = await getOrderRow(orderId);
-  if (!order) throw new OrderActionError('Order not found', 404);
+  await getOrderRowInScope(orderId, operator);
   if (!note || !note.trim()) throw new OrderActionError('备注内容必填');
 
   await addOrderTimeline({
@@ -215,8 +274,7 @@ export async function updateTrackingAction(
   operator: Operator,
   input: { tracking_number: string; carrier?: string }
 ) {
-  const order = await getOrderRow(orderId);
-  if (!order) throw new OrderActionError('Order not found', 404);
+  const order = await getOrderRowInScope(orderId, operator);
   if (!input.tracking_number || !input.tracking_number.trim()) {
     throw new OrderActionError('运单号必填');
   }
@@ -270,13 +328,32 @@ export async function updateTrackingAction(
 
 /** 标记为派送中 */
 export async function markDeliveringAction(orderId: string, operator: Operator) {
-  const order = await getOrderRow(orderId);
-  if (!order) throw new OrderActionError('Order not found', 404);
+  const order = await getOrderRowInScope(orderId, operator);
   if (order.status === 'delivering') return { order, changed: false };
-  if (order.status === 'cancelled') throw new OrderActionError('已取消订单不能配送', 409);
+  if (
+    order.status === 'cancelled' ||
+    order.status === 'delivered' ||
+    order.status === 'refunded' ||
+    order.status === 'payment_conflict'
+  ) {
+    throw new OrderActionError('当前状态订单不能配送', 409);
+  }
+  if (order.payment_status !== 'paid' || order.financial_status === 'refunded') {
+    throw new OrderActionError('未付款或已退款订单不能配送', 409);
+  }
 
   const moved = await db.update(orders).set({ status: 'delivering', updated_at: new Date() })
-    .where(and(eq(orders.id, orderId), ne(orders.status, 'delivering'), ne(orders.status, 'cancelled')));
+    .where(and(
+      eq(orders.id, orderId),
+      eq(orders.payment_status, 'paid'),
+      or(isNull(orders.status), and(
+        ne(orders.status, 'delivering'),
+        ne(orders.status, 'cancelled'),
+        ne(orders.status, 'delivered'),
+        ne(orders.status, 'refunded'),
+        ne(orders.status, 'payment_conflict'),
+      )),
+    ));
   if (changedRows(moved) < 1) return { order: await getOrderRow(orderId), changed: false };
   await addOrderTimeline({
     order_id: orderId, action: 'delivery', description: '开始配送',
@@ -288,14 +365,27 @@ export async function markDeliveringAction(orderId: string, operator: Operator) 
 
 /** 标记为已送达 */
 export async function markDeliveredAction(orderId: string, operator: Operator) {
-  const order = await getOrderRow(orderId);
-  if (!order) throw new OrderActionError('Order not found', 404);
+  const order = await getOrderRowInScope(orderId, operator);
   if (order.status === 'delivered') return { order, changed: false };
+  if (order.status === 'cancelled' || order.status === 'refunded' || order.status === 'payment_conflict') {
+    throw new OrderActionError('当前状态订单不能标记送达', 409);
+  }
+  if (order.payment_status !== 'paid' || order.financial_status === 'refunded') {
+    throw new OrderActionError('未付款或已退款订单不能标记送达', 409);
+  }
 
-  if (order.status === 'cancelled') throw new OrderActionError('已取消订单不能标记送达', 409);
   const moved = await db.update(orders).set({
     status: 'delivered', fulfillment_status: 'fulfilled', updated_at: new Date(),
-  }).where(and(eq(orders.id, orderId), ne(orders.status, 'delivered'), ne(orders.status, 'cancelled')));
+  }).where(and(
+    eq(orders.id, orderId),
+    eq(orders.payment_status, 'paid'),
+    or(isNull(orders.status), and(
+      ne(orders.status, 'delivered'),
+      ne(orders.status, 'cancelled'),
+      ne(orders.status, 'refunded'),
+      ne(orders.status, 'payment_conflict'),
+    )),
+  ));
   if (changedRows(moved) < 1) return { order: await getOrderRow(orderId), changed: false };
   await addOrderTimeline({
     order_id: orderId, action: 'delivery', description: '已送达',
@@ -308,12 +398,28 @@ export async function markDeliveredAction(orderId: string, operator: Operator) {
 
 /** 标记为配送失败 */
 export async function markDeliveryFailedAction(orderId: string, operator: Operator, reason?: string) {
-  const order = await getOrderRow(orderId);
-  if (!order) throw new OrderActionError('Order not found', 404);
+  const order = await getOrderRowInScope(orderId, operator);
   if (order.status === 'delivery_failed') return { order, changed: false };
+  if (
+    order.status === 'cancelled' ||
+    order.status === 'delivered' ||
+    order.status === 'refunded' ||
+    order.payment_status === 'refunded' ||
+    order.financial_status === 'refunded'
+  ) {
+    throw new OrderActionError('当前状态订单不能标记配送失败', 409);
+  }
 
   const moved = await db.update(orders).set({ status: 'delivery_failed', updated_at: new Date() })
-    .where(and(eq(orders.id, orderId), ne(orders.status, 'delivery_failed')));
+    .where(and(
+      eq(orders.id, orderId),
+      or(isNull(orders.status), and(
+        ne(orders.status, 'delivery_failed'),
+        ne(orders.status, 'cancelled'),
+        ne(orders.status, 'delivered'),
+        ne(orders.status, 'refunded'),
+      )),
+    ));
   if (changedRows(moved) < 1) return { order: await getOrderRow(orderId), changed: false };
   await addOrderTimeline({
     order_id: orderId, action: 'delivery', description: `配送失败: ${reason || '未知原因'}`,

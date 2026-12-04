@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireUser, errorResponse } from "@/services/auth/auth-middleware";
 import { cancelUnpaidOrder, getOrder } from "@/services/orders/order-service";
+import { assertCanAccessOrder } from "@/services/admin/staff-store-scope";
 
 // GET /api/orders/[id] — 获取订单详情
 export async function GET(
@@ -14,10 +15,7 @@ export async function GET(
     const order = await getOrder(id);
     if (!order) return NextResponse.json({ error: "Order not found" }, { status: 404 });
 
-    // 验证订单属于当前用户（管理员除外）
-    if (order.user_id !== user.id && !user.role) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
-    }
+    await assertCanAccessOrder(user, order);
 
     return NextResponse.json({ data: order });
   } catch (err) {

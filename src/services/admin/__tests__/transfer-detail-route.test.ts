@@ -38,12 +38,13 @@ const context = { params: Promise.resolve({ id: "transfer-1" }) };
 describe("legacy transfer detail route", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("allows read access to staff but reserves approval for managers and admins", async () => {
+  it("enforces admin/operator role (delegating managers to managerGrantCovers) and store scope", async () => {
     await GET(new Request("http://localhost/api/admin/inventory/transfers/transfer-1"), context);
-    expect(mocks.requireStaffRole).toHaveBeenCalledWith(expect.anything(), ["admin", "manager", "operator"]);
+    expect(mocks.requireStaffRole).toHaveBeenCalledWith(expect.anything(), ["admin", "operator"]);
+    expect(mocks.getTransfer).toHaveBeenCalledWith("transfer-1", "store-1");
 
     await PUT(new Request("http://localhost/api/admin/inventory/transfers/transfer-1", { method: "PUT" }), context);
-    expect(mocks.requireStaffRole).toHaveBeenLastCalledWith(expect.anything(), ["admin", "manager"]);
+    expect(mocks.requireStaffRole).toHaveBeenLastCalledWith(expect.anything(), ["admin", "operator"]);
   });
 
   it("maps approval conflicts to the service status and machine-readable code", async () => {
@@ -61,7 +62,7 @@ describe("legacy transfer detail route", () => {
       body: JSON.stringify({ action: "cancel" }),
     }), context);
 
-    expect(mocks.requireStaffRole).toHaveBeenCalledWith(expect.anything(), ["admin", "manager"]);
+    expect(mocks.requireStaffRole).toHaveBeenCalledWith(expect.anything(), ["admin", "operator"]);
     // Store-bound actors are confined to their own store's transfers.
     expect(mocks.cancelTransfer).toHaveBeenCalledWith("transfer-1", "manager-1", undefined, { storeId: "store-1" });
     expect(response.status).toBe(404);

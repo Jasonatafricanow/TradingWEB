@@ -1,7 +1,7 @@
 import { posTransaction } from "./pos-idempotency-service";
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, ne, or } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import type { DbTx } from "@/services/orders/order-pricing-service";
@@ -134,6 +134,7 @@ const databaseTransferDependencies: TransferDependencies = {
     const [row] = await tx.select({ id: warehouses.id }).from(warehouses).where(and(
       eq(warehouses.id, warehouseId),
       eq(warehouses.is_active, true),
+      or(isNull(warehouses.type), ne(warehouses.type, "supplier")),
     )).limit(1);
     return Boolean(row);
   },
@@ -541,12 +542,23 @@ export async function cancelTransfer(
   });
 }
 
-export async function getTransfers(opts?: { status?: string; page?: number; limit?: number }) {
+export async function getTransfers(opts?: { status?: string; page?: number; limit?: number; storeId?: string | null }) {
   const page = opts?.page || 1;
   const limit = opts?.limit || 50;
   const offset = (page - 1) * limit;
-  const whereClause = opts?.status ? "WHERE st.status = ?" : "";
-  const params: string[] = opts?.status ? [opts.status] : [];
+  const conditions: string[] = [];
+  const params: string[] = [];
+  if (opts?.status) {
+    conditions.push("st.status = ?");
+    params.push(opts.status);
+  }
+  if (opts?.storeId) {
+    conditions.push(
+      "(st.store_id = ? OR EXISTS (SELECT 1 FROM stores s WHERE s.id = ? AND (s.warehouse_id = st.from_warehouse_id OR s.warehouse_id = st.to_warehouse_id)))",
+    );
+    params.push(opts.storeId, opts.storeId);
+  }
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
   try {
     const [countRows] = await db.$client.execute(`SELECT COUNT(*) as cnt FROM stock_transfers st ${whereClause}`, params);
     const total = Number((countRows as Array<{ cnt: number }>)[0]?.cnt || 0);
@@ -565,7 +577,7 @@ export async function getTransfers(opts?: { status?: string; page?: number; limi
   }
 }
 
-export async function getTransfer(id: string) {
+export async function getTransfer(id: string, allowedStoreId?: string | null) {
   const [transferRows] = await db.$client.execute(
     `SELECT st.*, wf.name as from_warehouse_name, wt.name as to_warehouse_name
      FROM stock_transfers st
@@ -575,6 +587,19 @@ export async function getTransfer(id: string) {
   );
   const transfer = (transferRows as Record<string, unknown>[])[0];
   if (!transfer) return null;
+  if (allowedStoreId) {
+    let touchesAllowedStore = String(transfer.store_id || "") === allowedStoreId;
+    if (!touchesAllowedStore) {
+      const [storeRows] = await db.$client.execute(
+        "SELECT id FROM stores WHERE id = ? AND (warehouse_id = ? OR warehouse_id = ?) LIMIT 1",
+        [allowedStoreId, String(transfer.from_warehouse_id || ""), String(transfer.to_warehouse_id || "")],
+      );
+      touchesAllowedStore = (storeRows as Array<{ id: string }>).length > 0;
+    }
+    if (!touchesAllowedStore) {
+      throw new TransferServiceError("LOCATION_STORE_MISMATCH", "Transfer does not belong to your store", 403);
+    }
+  }
   const [itemRows] = await db.$client.execute(
     `SELECT ti.*, p.title as product_title, v.title as variant_title, COALESCE(v.sku, p.barcode) as sku
      FROM transfer_items ti

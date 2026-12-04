@@ -360,12 +360,8 @@ export default function AdminInventoryPage() {
     params.set("variant_id", item.variant_id || "")
     if (!includeAll) {
       params.set("location_scope", "exact")
-      if (item.warehouse_id) params.set("warehouse_id", item.warehouse_id)
-      else if (item.store_id) params.set("store_id", item.store_id)
-      else {
-        params.set("warehouse_id", "")
-        params.set("store_id", "")
-      }
+      params.set("warehouse_id", item.warehouse_id || "")
+      params.set("store_id", item.store_id || "")
     } else {
       params.set("location_scope", "all")
     }
@@ -400,8 +396,8 @@ export default function AdminInventoryPage() {
 
   if (loading) {
     return (
-      <div className="flex">
-        <div className="flex-1 p-8 space-y-4">
+      <div className="flex min-w-0 w-full">
+        <div className="min-w-0 flex-1 p-6 lg:p-8 space-y-4">
           <div className="flex items-center justify-between mb-6">
             <Skeleton className="h-8 w-48" />
             <Skeleton className="h-9 w-24" />
@@ -413,8 +409,8 @@ export default function AdminInventoryPage() {
   }
 
   return (
-    <div className="flex">
-      <div className="flex-1 p-8">
+    <div className="flex min-w-0 w-full">
+      <div className="min-w-0 flex-1 p-6 lg:p-8">
         <div className="mb-8">
           <h1 className="text-2xl font-bold flex items-center gap-2">
             <Package className="h-6 w-6" /> 库存管理
@@ -463,13 +459,13 @@ export default function AdminInventoryPage() {
           </Card>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Input
               placeholder="搜索商品、SKU、条码、门店或仓库..."
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              className="w-80"
+              className="w-full sm:w-80 max-w-full"
             />
             <Button
               type="button"
@@ -480,7 +476,7 @@ export default function AdminInventoryPage() {
               {t("inventory.low_stock_filter")} ({inventory.filter((i) => i.stock <= i.low_stock_threshold).length})
             </Button>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button variant="outline" size="sm" onClick={loadInventory}>
               <ArrowsClockwise className="h-4 w-4 mr-1" /> 刷新
             </Button>
@@ -490,7 +486,7 @@ export default function AdminInventoryPage() {
                   <Plus className="h-4 w-4 mr-1" /> 入库/出库
                 </Button>
               </DialogTrigger>
-              <DialogContent className="max-w-xl">
+              <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>库存操作</DialogTitle>
                 </DialogHeader>
@@ -603,8 +599,9 @@ export default function AdminInventoryPage() {
           </div>
         </div>
 
-        <Card>
+        <Card className="min-w-0 overflow-hidden">
           <CardContent className="p-0">
+            <div className="overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -691,6 +688,7 @@ export default function AdminInventoryPage() {
                 )}
               </TableBody>
             </Table>
+            </div>
           </CardContent>
         </Card>
 
@@ -716,6 +714,7 @@ export default function AdminInventoryPage() {
             ) : historyData.length === 0 ? (
               <div className="py-8 text-center text-sm text-muted-foreground">暂无变动记录</div>
             ) : (
+              <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -759,6 +758,7 @@ export default function AdminInventoryPage() {
                   })}
                 </TableBody>
               </Table>
+              </div>
             )}
           </DialogContent>
         </Dialog>

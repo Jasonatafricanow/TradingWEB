@@ -1,19 +1,35 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
-import { listInventory, stockIn, stockOut, adjustStock, setLowStockThreshold } from "@/services/admin/inventory-service"
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
+import {
+  assertInventoryLocationInStoreScope,
+  listInventory,
+  stockIn,
+  stockOut,
+  adjustStock,
+  setLowStockThreshold,
+} from "@/services/admin/inventory-service"
 import { API_MESSAGES } from "@/lib/api-messages"
 
 // GET /api/admin/inventory
 export async function GET(request: NextRequest | Request) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
-    await requireUser(request)
+    const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const searchParams = "nextUrl" in request && request.nextUrl ? request.nextUrl.searchParams : new URL(request.url).searchParams
+    const scoped = await assertInventoryLocationInStoreScope(
+      {
+        storeId: searchParams.has("store_id") ? searchParams.get("store_id") : undefined,
+        warehouseId: searchParams.has("warehouse_id") ? searchParams.get("warehouse_id") : undefined,
+      },
+      allowedStoreId,
+    );
     const result = await listInventory({
       productId: searchParams.get("product_id") || undefined,
       variantId: searchParams.has("variant_id") ? searchParams.get("variant_id") : undefined,
-      storeId: searchParams.has("store_id") ? searchParams.get("store_id") : undefined,
-      warehouseId: searchParams.has("warehouse_id") ? searchParams.get("warehouse_id") : undefined,
+      storeId: scoped.storeId,
+      warehouseId: scoped.warehouseId,
     })
     return NextResponse.json(result)
   } catch (err) {
@@ -26,6 +42,7 @@ export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request)
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const body = await request.json()
     const { action, product_id, variant_id, store_id, warehouse_id, quantity, note } = body as {
       action: "in" | "out" | "adjust"
@@ -51,11 +68,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: API_MESSAGES.inventoryLocationRequired }, { status: 400 })
     }
 
+    const scoped = await assertInventoryLocationInStoreScope(
+      {
+        storeId: store_id || null,
+        warehouseId: warehouse_id || null,
+        requireStoreBinding: true,
+      },
+      allowedStoreId,
+    );
+
     const target = {
       productId: product_id,
       variantId: variant_id || null,
-      storeId: store_id || null,
-      warehouseId: warehouse_id || null,
+      storeId: scoped.storeId ?? null,
+      warehouseId: scoped.warehouseId ?? null,
     }
     const options = {
       idempotencyKey,
@@ -93,6 +119,7 @@ export async function PATCH(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const body = (await request.json()) as {
       inventory_id?: unknown;
       low_stock_threshold?: unknown;
@@ -105,7 +132,12 @@ export async function PATCH(request: NextRequest) {
         { status: 400 },
       );
     }
-    const data = await setLowStockThreshold(inventoryId, threshold, user.staffId || user.id);
+    const data = await setLowStockThreshold(
+      inventoryId,
+      threshold,
+      user.staffId || user.id,
+      allowedStoreId,
+    );
     return NextResponse.json({ data });
   } catch (err) {
     return errorResponse(err);

@@ -6,11 +6,13 @@ import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"])
+    const user = await requireUser(request)
+    const storeScope = await resolveStaffStoreScope(user)
     const url = new URL(request.url)
     const status = url.searchParams.get("status") || undefined
     const page = parseInt(url.searchParams.get("page") || "1")
     const limit = parseInt(url.searchParams.get("limit") || "50")
-    const result = await getTransfers({ status, page, limit })
+    const result = await getTransfers({ status, page, limit, storeId: storeScope })
     return NextResponse.json(result)
   } catch (err) { return errorResponse(err) }
 }

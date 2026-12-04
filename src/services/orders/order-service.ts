@@ -1,6 +1,6 @@
-import { posTransaction } from "@/services/admin/pos-idempotency-service";
+import { afterPosTransactionCommit, posTransaction } from "@/services/admin/pos-idempotency-service";
 import { db } from '@/lib/db';
-import { eq, desc, and, isNull, ne } from 'drizzle-orm';
+import { eq, desc, and, isNull, ne, or } from 'drizzle-orm';
 import { orders, orderItems, products, productVariants, inventory, deliveryZones } from '@/storage/database/shared/schema';
 import { computeZoneShipping } from '@/services/admin/delivery-zone-service';
 import { recordOrderPayment } from './order-payment-service';
@@ -20,6 +20,7 @@ import { combineDiscounts, walletShareCents } from '@/services/promotions/money-
 import { debitWalletForOrder, getWalletBalanceCents, restoreWalletForOrder } from '@/services/promotions/wallet-service';
 import { accrueCommissionForPaidOrder, resolveCheckoutAffiliate } from '@/services/promotions/commission-ledger';
 import { formatCents, parseMoneyToCents } from './order-money';
+import type { DbTx } from './order-pricing-service';
 
 /** 演示模式：把内存订单整形为与数据库行一致的形状 */
 function demoShape(o: ReturnType<typeof demoCommerce.demoGetOrder>) {
@@ -304,6 +305,9 @@ const [countRows] = await db.$client.execute(
     ? await resolveCheckoutAffiliate(input.affiliate_code, input.user_id)
     : null;
 
+  let finalizedOrder: typeof orders.$inferSelect | undefined;
+  let confirmationEmailId: string | null = null;
+
   await posTransaction(async (tx) => {
     await tx.insert(orders).values({
       id: orderId,
@@ -335,10 +339,25 @@ const [countRows] = await db.$client.execute(
     }
     // Throws (and rolls the order back) if the balance changed since it was read.
     await debitWalletForOrder(input.user_id, orderId, walletCents, tx, now);
+
+    // Finalize in the same transaction so paid-by-wallet does not open a competing
+    // db.transaction() while posTransaction already holds the uncommitted order lock.
+    if (paidByWallet) {
+      const finalized = await finalizeOrderPaidInTransaction(tx, orderId, {
+        payment_id: `wallet:${orderId}`,
+        source: 'wallet',
+      });
+      confirmationEmailId = finalized.confirmationEmailId;
+      finalizedOrder = finalized.result.order ?? undefined;
+    }
   });
 
-  if (paidByWallet) {
-    await markOrderPaidIfNotAlready(orderId, { payment_id: `wallet:${orderId}`, source: 'wallet' });
+  if (confirmationEmailId) {
+    await afterPosTransactionCommit(() => deliverQueuedEmailSafely(confirmationEmailId));
+  }
+
+  if (finalizedOrder) {
+    return finalizedOrder;
   }
 
   const [order] = await posTransaction(tx => tx.select().from(orders).where(eq(orders.id, orderId)).limit(1));
@@ -353,7 +372,11 @@ export async function cancelUnpaidOrder(orderId: string, reason: string): Promis
   const programs = await getProgramSettings();
   return db.transaction(async (tx) => {
     const result = await tx.update(orders).set({ status: 'cancelled', updated_at: new Date() })
-      .where(and(eq(orders.id, orderId), eq(orders.status, 'pending'), ne(orders.payment_status, 'paid')));
+      .where(and(
+        eq(orders.id, orderId),
+        eq(orders.status, 'pending'),
+        or(isNull(orders.payment_status), ne(orders.payment_status, 'paid')),
+      ));
     const changed = (result as unknown as [{ affectedRows: number }])[0]?.affectedRows ?? 0;
     if (changed < 1) return false;
     await restoreWalletForOrder(orderId, tx, { graceDays: programs.wallet.restoreGraceDays, reason });
@@ -498,24 +521,30 @@ async function recordPaymentFinalizeConflict(
       payment_status: "paid",
       payment_id: payload.payment_id,
       updated_at: new Date(),
-    }).where(and(eq(orders.id, orderId), ne(orders.payment_status, "paid")));
+    }).where(and(
+      eq(orders.id, orderId),
+      or(isNull(orders.payment_status), and(ne(orders.payment_status, "paid"), ne(orders.payment_status, "refunded"))),
+      or(isNull(orders.financial_status), ne(orders.financial_status, "refunded")),
+    ));
 
     const affectedRows = (result as unknown as [{ affectedRows: number }, unknown])[0]?.affectedRows ?? 0;
     const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
     if (!order) return { transitioned: false, conflict: false, order: null };
 
     if (affectedRows >= 1) {
-      await recordOrderPayment({
-        orderId: order.id,
-        channel: order.source === "pos" ? "pos" : "storefront",
-        method: order.payment_method || "unknown",
-        label: order.payment_method || "Unknown",
-        amount: order.total_amount,
-        reference: "payment_finalize_conflict",
-        providerTransactionId: payload.payment_id,
-        status: "recorded",
-        recordedBy: payload.operator_id ?? null,
-      }, tx);
+      if (parseMoneyToCents(String(order.total_amount ?? "0.00")) > 0) {
+        await recordOrderPayment({
+          orderId: order.id,
+          channel: order.source === "pos" ? "pos" : "storefront",
+          method: order.payment_method || "unknown",
+          label: order.payment_method || "Unknown",
+          amount: order.total_amount,
+          reference: "payment_finalize_conflict",
+          providerTransactionId: payload.payment_id,
+          status: "recorded",
+          recordedBy: payload.operator_id ?? null,
+        }, tx);
+      }
 
       const reason = cause instanceof Error ? cause.message : String(cause);
       await insertOrderTimeline({
@@ -538,6 +567,103 @@ async function recordPaymentFinalizeConflict(
   });
 }
 
+async function finalizeOrderPaidInTransaction(
+  tx: DbTx,
+  orderId: string,
+  payload: MarkOrderPaidPayload,
+): Promise<{ result: MarkOrderPaidResult; confirmationEmailId: string | null }> {
+  const update = await tx.update(orders).set({
+    status: "paid",
+    financial_status: payload.financial_status || "paid",
+    payment_status: "paid",
+    payment_id: payload.payment_id,
+    updated_at: new Date(),
+  }).where(and(
+    eq(orders.id, orderId),
+    or(isNull(orders.payment_status), and(ne(orders.payment_status, "paid"), ne(orders.payment_status, "refunded"))),
+    or(isNull(orders.financial_status), ne(orders.financial_status, "refunded")),
+    or(isNull(orders.status), and(ne(orders.status, "cancelled"), ne(orders.status, "refunded"))),
+  ));
+
+  const affectedRows = (update as unknown as [{ affectedRows: number }, unknown])[0]?.affectedRows ?? 0;
+  const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+  if (!order) {
+    return {
+      result: { transitioned: false, conflict: false, order: null },
+      confirmationEmailId: null,
+    };
+  }
+
+  if (affectedRows < 1) {
+    return {
+      result: {
+        transitioned: false,
+        conflict: order.status === "payment_conflict",
+        order,
+      },
+      confirmationEmailId: null,
+    };
+  }
+
+  const stock = await deductInventoryForOrderInTransaction(order.id, {
+    operatorId: payload.operator_id ?? null,
+    storeId: payload.store_id ?? order.store_id ?? null,
+    source: payload.source ?? "payment",
+  }, tx);
+
+  if (order.coupon_id) {
+    await consumeCouponInTransaction(order.coupon_id, tx);
+  }
+
+  const totalCents = parseMoneyToCents(String(order.total_amount ?? '0.00'));
+  const walletCents = parseMoneyToCents(String(order.wallet_amount ?? '0.00'));
+  if (totalCents > 0) {
+    await recordOrderPayment({
+      orderId: order.id,
+      channel: order.source === "pos" ? "pos" : "storefront",
+      method: order.payment_method || "unknown",
+      label: order.payment_method || "Unknown",
+      amount: order.total_amount,
+      reference: null,
+      providerTransactionId: payload.payment_id,
+      status: "recorded",
+      recordedBy: payload.operator_id ?? null,
+    }, tx);
+  }
+  if (walletCents > 0) {
+    await recordOrderPayment(walletLedgerEntry(order.id, formatCents(walletCents), WALLET_METHOD, payload.operator_id ?? null), tx);
+  }
+
+  await accrueCommissionForPaidOrder(order, tx, await getProgramSettings(tx));
+
+  if (stock.deducted) {
+    await insertOrderTimeline({
+      order_id: order.id,
+      action: "stock_deducted",
+      description: `Inventory allocated for ${stock.items.length} item(s) (${payload.source ?? "payment"})`,
+      operator_id: payload.operator_id ?? null,
+    }, tx);
+  }
+
+  await insertOrderTimeline({
+    order_id: order.id,
+    action: "paid",
+    description: `支付确认(来源: ${payload.source ?? "payment"})`,
+    old_value: "unpaid",
+    new_value: "paid",
+    operator_id: payload.operator_id ?? null,
+  }, tx);
+
+  const [updated] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+  // Only the transaction that performed the transition notifies, and it
+  // commits or rolls back together with the payment.
+  const confirmationEmailId = await recordOrderPaidEvents(updated ?? order, tx);
+  return {
+    result: { transitioned: true, conflict: false, order: updated ?? order },
+    confirmationEmailId,
+  };
+}
+
 /**
  * Finalize a verified payment as one database transaction.
  *
@@ -555,85 +681,11 @@ export async function markOrderPaidIfNotAlready(
   try {
     let confirmationEmailId: string | null = null;
     const result = await db.transaction(async (tx): Promise<MarkOrderPaidResult> => {
-      const update = await tx.update(orders).set({
-        status: "paid",
-        financial_status: payload.financial_status || "paid",
-        payment_status: "paid",
-        payment_id: payload.payment_id,
-        updated_at: new Date(),
-      }).where(and(
-        eq(orders.id, orderId),
-        ne(orders.payment_status, "paid"),
-        ne(orders.status, "cancelled"),
-      ));
-
-      const affectedRows = (update as unknown as [{ affectedRows: number }, unknown])[0]?.affectedRows ?? 0;
-      const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
-      if (!order) return { transitioned: false, conflict: false, order: null };
-
-      if (affectedRows < 1) {
-        return {
-          transitioned: false,
-          conflict: order.status === "payment_conflict",
-          order,
-        };
-      }
-
-      const stock = await deductInventoryForOrderInTransaction(order.id, {
-        operatorId: payload.operator_id ?? null,
-        storeId: payload.store_id ?? order.store_id ?? null,
-        source: payload.source ?? "payment",
-      }, tx);
-
-      if (order.coupon_id) {
-        await consumeCouponInTransaction(order.coupon_id, tx);
-      }
-
-      const walletCents = parseMoneyToCents(String(order.wallet_amount ?? '0.00'));
-      if (parseMoneyToCents(String(order.total_amount)) > 0 || walletCents === 0) {
-        await recordOrderPayment({
-          orderId: order.id,
-          channel: order.source === "pos" ? "pos" : "storefront",
-          method: order.payment_method || "unknown",
-          label: order.payment_method || "Unknown",
-          amount: order.total_amount,
-          reference: null,
-          providerTransactionId: payload.payment_id,
-          status: "recorded",
-          recordedBy: payload.operator_id ?? null,
-        }, tx);
-      }
-      if (walletCents > 0) {
-        await recordOrderPayment(walletLedgerEntry(order.id, formatCents(walletCents), WALLET_METHOD, payload.operator_id ?? null), tx);
-      }
-
-      await accrueCommissionForPaidOrder(order, tx, await getProgramSettings(tx));
-
-      if (stock.deducted) {
-        await insertOrderTimeline({
-          order_id: order.id,
-          action: "stock_deducted",
-          description: `Inventory allocated for ${stock.items.length} item(s) (${payload.source ?? "payment"})`,
-          operator_id: payload.operator_id ?? null,
-        }, tx);
-      }
-
-      await insertOrderTimeline({
-        order_id: order.id,
-        action: "paid",
-        description: `支付确认(来源: ${payload.source ?? "payment"})`,
-        old_value: "unpaid",
-        new_value: "paid",
-        operator_id: payload.operator_id ?? null,
-      }, tx);
-
-      const [updated] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
-      // Only the transaction that performed the transition notifies, and it
-      // commits or rolls back together with the payment.
-      confirmationEmailId = await recordOrderPaidEvents(updated ?? order, tx);
-      return { transitioned: true, conflict: false, order: updated ?? order };
+      const finalized = await finalizeOrderPaidInTransaction(tx, orderId, payload);
+      confirmationEmailId = finalized.confirmationEmailId;
+      return finalized.result;
     });
-    await deliverQueuedEmailSafely(confirmationEmailId);
+    await afterPosTransactionCommit(() => deliverQueuedEmailSafely(confirmationEmailId));
 
     if (
       payload.external_payment_confirmed

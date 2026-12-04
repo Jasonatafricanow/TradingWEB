@@ -11,12 +11,16 @@ import type { DbTx } from "@/services/orders/order-pricing-service";
 export interface InventoryLedgerRow {
   id: string;
   storeId: string | null;
+  warehouseId?: string | null;
   stock: number;
 }
 
 export interface InventoryTransactionInput {
   productId: string;
   variantId: string | null;
+  inventoryId?: string | null;
+  storeId?: string | null;
+  warehouseId?: string | null;
   quantity: number;
   beforeStock: number;
   afterStock: number;
@@ -88,6 +92,7 @@ const databaseInventoryRepository: InventoryAllocationRepository = {
     const rows = await tx.select({
       id: inventory.id,
       storeId: inventory.store_id,
+      warehouseId: inventory.warehouse_id,
       stock: inventory.stock,
     }).from(inventory).where(condition).for("update");
     return rows;
@@ -100,6 +105,9 @@ const databaseInventoryRepository: InventoryAllocationRepository = {
       id: randomUUID(),
       product_id: input.productId,
       variant_id: input.variantId,
+      inventory_id: input.inventoryId ?? null,
+      store_id: input.storeId ?? null,
+      warehouse_id: input.warehouseId ?? null,
       type: input.type,
       quantity: input.quantity,
       before_stock: input.beforeStock,
@@ -143,14 +151,17 @@ export async function allocateInventory(
     }
     const beforeStock = available;
     let remaining = line.quantity;
+    const touchedRows: InventoryLedgerRow[] = [];
     for (const row of rows) {
       const taken = Math.min(row.stock, remaining);
       if (taken <= 0) continue;
       await repository.setInventoryRowStock(row.id, row.stock - taken, tx);
       await repository.saveAllocation({ orderId: input.referenceId, inventoryId: row.id, productId: line.productId, variantId: line.variantId, quantity: taken }, tx);
+      touchedRows.push(row);
       remaining -= taken;
     }
 
+    const primaryRow = touchedRows[0] ?? null;
     const allocation = {
       productId: line.productId,
       variantId: line.variantId,
@@ -160,6 +171,9 @@ export async function allocateInventory(
     };
     await repository.insertTransaction({
       ...allocation,
+      inventoryId: primaryRow?.id ?? null,
+      storeId: primaryRow?.storeId ?? input.storeId ?? null,
+      warehouseId: primaryRow?.warehouseId ?? null,
       note: input.note,
       operatorId: input.operatorId,
       referenceType: input.referenceType,
@@ -196,6 +210,7 @@ export async function restoreInventory(
     }
     const beforeStock = rows.reduce((sum, row) => sum + row.stock, 0);
     let remaining = line.quantity;
+    const touchedRows: InventoryLedgerRow[] = [];
     for (const allocation of allocations) {
       const returned = Math.min(remaining, allocation.quantity - allocation.restoredQuantity);
       if (returned <= 0) continue;
@@ -204,9 +219,11 @@ export async function restoreInventory(
       await repository.setInventoryRowStock(row.id, nextStock, tx);
       row.stock = nextStock;
       await repository.setRestoredQuantity(allocation.id, allocation.restoredQuantity + returned, tx);
+      touchedRows.push(row);
       remaining -= returned;
     }
 
+    const primaryRow = touchedRows[0] ?? null;
     const restoration = {
       productId: line.productId,
       variantId: line.variantId,
@@ -216,6 +233,9 @@ export async function restoreInventory(
     };
     await repository.insertTransaction({
       ...restoration,
+      inventoryId: primaryRow?.id ?? null,
+      storeId: primaryRow?.storeId ?? input.storeId ?? null,
+      warehouseId: primaryRow?.warehouseId ?? null,
       note: input.note,
       operatorId: input.operatorId,
       referenceType: input.referenceType,

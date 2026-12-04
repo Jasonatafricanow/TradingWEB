@@ -9,10 +9,15 @@ import {
   orderTimeline,
   posRefundItems,
   refunds,
+  walletCredits,
+  walletTransactions,
 } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 import type { DbTx } from '@/services/orders/order-pricing-service';
 import { formatCents, parseMoneyToCents } from '@/services/orders/order-money';
+import { AuthError } from '@/services/auth/auth-middleware';
+import { getProgramSettings } from '@/services/promotions/program-settings';
+import { reverseCommissionForRefund } from '@/services/promotions/commission-ledger';
 import { consumeApprovalToken } from './pos-approval-service';
 import { hashPosRequest, type PosRefundRequest, type PosReturnItemInput } from './pos-contracts';
 import { PosApiError } from './pos-errors';
@@ -31,22 +36,25 @@ import { logAction } from './audit-service';
 import { recordRefundRequestedEvent } from '@/services/notifications/order-notification-service';
 
 function withOrder(row: Record<string, unknown>) {
+  const orderSummary = {
+    order_no: row.order_no || null,
+    total_amount: row.total_amount || null,
+    wallet_amount: row.wallet_amount ?? '0.00',
+    currency: row.currency || 'USD',
+    payment_method: row.payment_method || null,
+    store_id: row.store_id || null,
+    source: row.source || null,
+  };
   return {
     ...row,
-    order: {
-      order_no: row.order_no || null,
-      total_amount: row.total_amount || null,
-    },
-    orders: {
-      order_no: row.order_no || null,
-      total_amount: row.total_amount || null,
-    },
+    order: orderSummary,
+    orders: orderSummary,
   };
 }
 
 /**
- * 列表查询参数：分页 + 状态 + 关键字搜索。
- * status: pending / approved / rejected / returned / completed
+ * 列表查询参数：分页 + 状态 + 关键字搜索 + 门店范围。
+ * status: pending / approved / rejected / returned / processing / completed
  * search: 命中 order_no 或 reason
  */
 export interface ListRefundsOptions {
@@ -54,6 +62,7 @@ export interface ListRefundsOptions {
   pageSize?: number;
   status?: string;
   search?: string;
+  storeId?: string | null;
 }
 
 // 用 src/lib/enums 的常量做白名单，避免拼错与硬编码字符串漂移。
@@ -74,6 +83,10 @@ export async function listRefunds(options: ListRefundsOptions = {}) {
 
     const where: string[] = [];
     const params: (string | number)[] = [];
+    if (options.storeId) {
+      where.push("o.store_id = ?");
+      params.push(options.storeId);
+    }
     if (options.status && REFUND_STATUS_WHITELIST.has(options.status)) {
       where.push("r.status = ?");
       params.push(options.status);
@@ -92,7 +105,7 @@ export async function listRefunds(options: ListRefundsOptions = {}) {
     const total = Number((countRows as Array<{ total: number | string }>)[0]?.total ?? 0);
 
     const [rows] = await db.$client.execute(
-      `SELECT r.*, o.order_no, o.total_amount FROM refunds r ` +
+      `SELECT r.*, o.order_no, o.total_amount, o.wallet_amount, o.currency, o.payment_method, o.store_id, o.source FROM refunds r ` +
       `LEFT JOIN orders o ON r.order_id = o.id${whereSql} ` +
       `ORDER BY r.created_at DESC LIMIT ? OFFSET ?`,
       [...params, pageSize, offset],
@@ -109,10 +122,25 @@ export async function listRefunds(options: ListRefundsOptions = {}) {
   }
 }
 
-export async function createRefund(input: { order_id: string; amount: string; reason: string; user_id?: string; evidence?: string; admin_note?: string; processed_by?: string }) {
+export async function createRefund(input: {
+  order_id: string;
+  amount: string;
+  reason: string;
+  user_id?: string;
+  evidence?: string;
+  admin_note?: string;
+  processed_by?: string;
+  allowedStoreId?: string | null;
+}) {
   return db.transaction(async tx => {
     const [order] = await tx.select().from(orders).where(eq(orders.id, input.order_id)).for('update').limit(1);
     if (!order) throw new PosApiError('ORDER_NOT_FOUND', 'Order not found', 404);
+    if (input.allowedStoreId && String(order.store_id || '') !== input.allowedStoreId) {
+      throw new AuthError('Access denied for this store order', 403);
+    }
+    if (order.source === 'pos') {
+      throw new PosApiError('WEB_ORDER_REQUIRED', 'Use POS return workflow for POS sales', 409);
+    }
     if (order.payment_status !== 'paid') throw new PosApiError('ORDER_NOT_PAID', 'Only paid orders can be refunded', 409);
     const amount = parseMoneyToCents(input.amount);
     if (amount <= 0) throw new PosApiError('INVALID_REFUND_AMOUNT', 'Refund must be positive', 400);
@@ -121,9 +149,14 @@ export async function createRefund(input: { order_id: string; amount: string; re
       inArray(refunds.status, [RefundStatus.Pending, RefundStatus.Approved, RefundStatus.Returned, RefundStatus.Completed, "processing"]),
     ));
     const totalReserved = reserved.reduce((sum, row) => sum + parseMoneyToCents(row.amount), 0);
-    if (totalReserved + amount > parseMoneyToCents(order.total_amount)) throw new PosApiError('REFUND_EXCEEDS_TOTAL', 'Refund exceeds remaining order amount', 409);
+    const refundableCapCents =
+      parseMoneyToCents(String(order.total_amount ?? '0.00')) +
+      parseMoneyToCents(String(order.wallet_amount ?? '0.00'));
+    if (totalReserved + amount > refundableCapCents) {
+      throw new PosApiError('REFUND_EXCEEDS_TOTAL', 'Refund exceeds remaining order amount', 409);
+    }
     const id = randomUUID();
-    await tx.insert(refunds).values({ id, order_id: input.order_id, user_id: input.user_id || null,
+    await tx.insert(refunds).values({ id, order_id: input.order_id, user_id: input.user_id || order.user_id || null,
       amount: formatCents(amount), reason: input.reason, status: RefundStatus.Pending,
       evidence: input.evidence || null, admin_note: input.admin_note || null,
       processed_by: input.processed_by || null, restocked: false });
@@ -142,31 +175,51 @@ function changedRows(result: unknown): number {
   return Number((result as unknown as [{ affectedRows?: number }])[0]?.affectedRows ?? 0);
 }
 
-/** Pending -> approved/rejected. Audits only when this call made the change. */
-async function decideRefund(refundId: string, next: typeof RefundStatus.Approved | typeof RefundStatus.Rejected, adminId?: string, adminNote?: string) {
+/** Pending -> approved/rejected. Throws 404/409 when missing or not pending, and persists admin_note for both decisions. */
+async function decideRefund(
+  refundId: string,
+  next: typeof RefundStatus.Approved | typeof RefundStatus.Rejected,
+  adminId?: string,
+  adminNote?: string,
+  allowedStoreId?: string | null,
+) {
   return db.transaction(async tx => {
+    const [existing] = await tx.select().from(refunds).where(eq(refunds.id, refundId)).for('update').limit(1);
+    if (!existing) throw new PosApiError('REFUND_NOT_FOUND', 'Refund not found', 404);
+    if (allowedStoreId) {
+      const [order] = await tx.select({ store_id: orders.store_id }).from(orders).where(eq(orders.id, existing.order_id)).limit(1);
+      if (!order || String(order.store_id || '') !== allowedStoreId) {
+        throw new AuthError('Access denied for this store refund', 403);
+      }
+    }
+    if (existing.status !== RefundStatus.Pending) {
+      throw new PosApiError('INVALID_REFUND_STATE', `Refund is already ${existing.status}`, 409);
+    }
     const result = await tx.update(refunds).set({
       status: next,
       processed_by: adminId || null,
       processed_at: new Date(),
-      ...(next === RefundStatus.Rejected ? { admin_note: adminNote || null } : {}),
+      ...(adminNote !== undefined ? { admin_note: adminNote || null } : {}),
     }).where(and(eq(refunds.id, refundId), eq(refunds.status, RefundStatus.Pending)));
+    if (changedRows(result) < 1) {
+      throw new PosApiError('INVALID_REFUND_STATE', 'Refund is no longer pending', 409);
+    }
     const [data] = await tx.select().from(refunds).where(eq(refunds.id, refundId)).limit(1);
-    if (changedRows(result) > 0 && data) {
+    if (data) {
       await logAction({ userId: adminId, action: next === RefundStatus.Approved ? 'refund.approve' : 'refund.reject',
         entityType: 'refund', entityId: refundId,
-        details: { order_id: data.order_id, amount: data.amount, admin_note: adminNote || null } }, tx);
+        details: { order_id: data.order_id, amount: data.amount, admin_note: adminNote ?? data.admin_note ?? null } }, tx);
     }
     return data;
   });
 }
 
-export async function approveRefund(refundId: string, adminId?: string) {
-  return decideRefund(refundId, RefundStatus.Approved, adminId);
+export async function approveRefund(refundId: string, adminId?: string, adminNote?: string, allowedStoreId?: string | null) {
+  return decideRefund(refundId, RefundStatus.Approved, adminId, adminNote, allowedStoreId);
 }
 
-export async function rejectRefund(refundId: string, adminNote?: string, adminId?: string) {
-  return decideRefund(refundId, RefundStatus.Rejected, adminId, adminNote);
+export async function rejectRefund(refundId: string, adminNote?: string, adminId?: string, allowedStoreId?: string | null) {
+  return decideRefund(refundId, RefundStatus.Rejected, adminId, adminNote, allowedStoreId);
 }
 
 function paypalRefundProvider() {
@@ -176,41 +229,149 @@ function paypalRefundProvider() {
   return new PayPalProvider(clientId, clientSecret, process.env.PAYPAL_SANDBOX !== 'false');
 }
 
-export async function completeRefund(refundId: string, transactionId?: string, actorId?: string | null) {
-  if (!transactionId) throw new PosApiError('REFUND_VERIFICATION_REQUIRED', 'A provider refund ID is required', 400);
-  const verified = await paypalRefundProvider().getRefundById(transactionId);
-  if (verified.id !== transactionId || verified.localRefundId !== refundId || verified.status !== 'COMPLETED') {
-    throw new PosApiError('REFUND_NOT_CONFIRMED', 'PayPal has not confirmed this refund', 409);
-  }
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+async function restorePartialWalletCredit(
+  order: typeof orders.$inferSelect,
+  refundId: string,
+  cents: number,
+  actorId: string | null,
+  tx: DbTx,
+): Promise<number> {
+  if (cents <= 0 || !order.user_id) return 0;
+  const dedupeKey = `restore_refund:${refundId}`;
+  const [existing] = await tx
+    .select({ id: walletTransactions.id })
+    .from(walletTransactions)
+    .where(eq(walletTransactions.dedupe_key, dedupeKey))
+    .limit(1);
+  if (existing) return 0;
+  const programs = await getProgramSettings(tx);
+  const now = new Date();
+  const amount = formatCents(cents);
+  const creditId = randomUUID();
+  await tx.insert(walletCredits).values({
+    id: creditId,
+    user_id: order.user_id,
+    amount,
+    remaining: amount,
+    source: 'restore',
+    note: `refund ${refundId}`,
+    order_id: order.id,
+    expires_at: new Date(now.getTime() + programs.wallet.restoreGraceDays * DAY_MS),
+    created_by: actorId,
+    created_at: now,
+  });
+  await tx.insert(walletTransactions).values({
+    id: randomUUID(),
+    user_id: order.user_id,
+    credit_id: creditId,
+    order_id: order.id,
+    type: 'restore',
+    amount,
+    note: `refund ${refundId}`,
+    dedupe_key: dedupeKey,
+    created_by: actorId,
+    created_at: now,
+  });
+  return cents;
+}
+
+export async function completeRefund(
+  refundId: string,
+  transactionId?: string,
+  actorId?: string | null,
+  options?: { allowedStoreId?: string | null; adminNote?: string },
+) {
   return db.transaction(async tx => {
     const [initial] = await tx.select().from(refunds).where(eq(refunds.id, refundId)).limit(1);
     if (!initial) throw new PosApiError('REFUND_NOT_FOUND', 'Refund not found', 404);
     const [order] = await tx.select().from(orders).where(eq(orders.id, initial.order_id)).for('update').limit(1);
     const [refund] = await tx.select().from(refunds).where(eq(refunds.id, refundId)).for('update').limit(1);
     if (!order || !refund || order.source === 'pos') throw new PosApiError('INVALID_REFUND_ORDER', 'Invalid online refund order', 409);
-    if (verified.currency !== (order.currency || 'USD') || parseMoneyToCents(verified.amount) !== parseMoneyToCents(refund.amount)) {
-      throw new PosApiError('REFUND_MISMATCH', 'Provider refund amount or currency mismatch', 409);
+    if (options?.allowedStoreId && String(order.store_id || '') !== options.allowedStoreId) {
+      throw new AuthError('Access denied for this store refund', 403);
     }
-    if (refund.status === RefundStatus.Completed) return refund;
-    if (refund.status !== 'processing') throw new PosApiError('INVALID_REFUND_STATE', 'Refund was not submitted to provider', 409);
-    const total = parseMoneyToCents(order.refunded_total || '0.00') + parseMoneyToCents(refund.amount);
-    if (total > parseMoneyToCents(order.total_amount)) throw new PosApiError('REFUND_EXCEEDS_TOTAL', 'Refund exceeds order total', 409);
-    const full = total === parseMoneyToCents(order.total_amount);
-    await tx.update(refunds).set({ status: RefundStatus.Completed, processed_at: new Date(),
-      admin_note: `${refund.admin_note || ''}\nPayPal refund: ${transactionId}`.trim() }).where(eq(refunds.id, refundId));
-    await tx.update(orders).set({ refunded_total: formatCents(total), financial_status: full ? 'refunded' : 'partially_refunded',
-      ...(full ? { payment_status: 'refunded' } : {}) }).where(eq(orders.id, order.id));
-    const effects = await applyRefundMoneyEffects(order, { key: refundId, cents: parseMoneyToCents(refund.amount), full }, tx);
+
+    const isPayPal = order.payment_method === 'paypal';
+    if (isPayPal) {
+      if (!transactionId) throw new PosApiError('REFUND_VERIFICATION_REQUIRED', 'A provider refund ID is required', 400);
+      const verified = await paypalRefundProvider().getRefundById(transactionId);
+      if (verified.id !== transactionId || verified.localRefundId !== refundId || verified.status !== 'COMPLETED') {
+        throw new PosApiError('REFUND_NOT_CONFIRMED', 'PayPal has not confirmed this refund', 409);
+      }
+      if (verified.currency !== (order.currency || 'USD') || parseMoneyToCents(verified.amount) !== parseMoneyToCents(refund.amount)) {
+        throw new PosApiError('REFUND_MISMATCH', 'Provider refund amount or currency mismatch', 409);
+      }
+      if (refund.status === RefundStatus.Completed) return refund;
+      if (refund.status !== 'processing') throw new PosApiError('INVALID_REFUND_STATE', 'Refund was not submitted to provider', 409);
+    } else {
+      if (refund.status === RefundStatus.Completed) return refund;
+      if (![RefundStatus.Approved, RefundStatus.Returned, 'processing'].includes(refund.status as typeof RefundStatus.Approved)) {
+        throw new PosApiError('INVALID_REFUND_STATE', 'Refund must be approved before completion', 409);
+      }
+    }
+
+    const externalCents = parseMoneyToCents(String(order.total_amount ?? '0.00'));
+    const walletCents = parseMoneyToCents(String(order.wallet_amount ?? '0.00'));
+    const isWalletOnly = externalCents === 0 && walletCents > 0;
+    const capCents = isPayPal ? externalCents : externalCents + walletCents;
+    const prevRefundedCents = parseMoneyToCents(order.refunded_total || '0.00');
+    const refundCents = parseMoneyToCents(refund.amount);
+    const total = prevRefundedCents + refundCents;
+    if (total > capCents) throw new PosApiError('REFUND_EXCEEDS_TOTAL', 'Refund exceeds order total', 409);
+    const full = total === capCents;
+
+    const noteParts = [refund.admin_note || ''];
+    if (isPayPal && transactionId) {
+      noteParts.push(`PayPal refund: ${transactionId}`);
+    } else {
+      if (transactionId) noteParts.push(`Refund ref: ${transactionId}`);
+      if (options?.adminNote) noteParts.push(options.adminNote);
+    }
+    const nextAdminNote = noteParts.filter(Boolean).join('\n').trim() || null;
+
+    await tx.update(refunds).set({
+      status: RefundStatus.Completed,
+      processed_by: actorId ?? refund.processed_by ?? null,
+      processed_at: new Date(),
+      admin_note: nextAdminNote,
+    }).where(eq(refunds.id, refundId));
+    await tx.update(orders).set({
+      refunded_total: formatCents(total),
+      financial_status: full ? 'refunded' : 'partially_refunded',
+      ...(full ? { payment_status: 'refunded' } : {}),
+    }).where(eq(orders.id, order.id));
+
+    let effects: { commission: { reversed: string; matured: boolean } | null; walletRestoredCents: number };
+    if (isWalletOnly && (!full || prevRefundedCents > 0)) {
+      // Partial or multi-step refund on a 100% wallet-paid order: restore exact refundCents without double-restoring full order lots.
+      const commission = await reverseCommissionForRefund({
+        order,
+        refundId,
+        refundCents,
+        full,
+      }, tx);
+      const walletRestoredCents = await restorePartialWalletCredit(order, refundId, refundCents, actorId ?? null, tx);
+      effects = { commission, walletRestoredCents };
+    } else {
+      effects = await applyRefundMoneyEffects(order, { key: refundId, cents: refundCents, full }, tx);
+    }
+
     await logAction({ userId: actorId ?? null, action: 'refund.complete', entityType: 'refund', entityId: refundId,
       details: { order_id: order.id, order_no: order.order_no, amount: refund.amount, currency: order.currency || 'USD',
-        provider_refund_id: transactionId, source: actorId ? 'admin' : 'provider_webhook', full,
+        provider_refund_id: transactionId ?? null, source: actorId ? 'admin' : 'provider_webhook', full,
         commission_reversed: effects.commission?.reversed ?? null, wallet_restored: formatCents(effects.walletRestoredCents) } }, tx);
     const [data] = await tx.select().from(refunds).where(eq(refunds.id, refundId)).limit(1);
     return data;
   });
 }
 
-export async function submitPayPalRefund(refundId: string, userId: string) {
+export async function submitPayPalRefund(
+  refundId: string,
+  userId: string,
+  options?: { allowedStoreId?: string | null },
+) {
   const provider = paypalRefundProvider();
   const prepared = await db.transaction(async tx => {
     const [initial] = await tx.select().from(refunds).where(eq(refunds.id, refundId)).limit(1);
@@ -218,6 +379,9 @@ export async function submitPayPalRefund(refundId: string, userId: string) {
     const [order] = await tx.select().from(orders).where(eq(orders.id, initial.order_id)).for('update').limit(1);
     const [refund] = await tx.select().from(refunds).where(eq(refunds.id, refundId)).for('update').limit(1);
     if (!order || !refund || order.source === 'pos' || order.payment_method !== 'paypal' || !order.payment_id) throw new PosApiError('PAYPAL_ORDER_REQUIRED', 'A captured PayPal order is required', 409);
+    if (options?.allowedStoreId && String(order.store_id || '') !== options.allowedStoreId) {
+      throw new AuthError('Access denied for this store refund', 403);
+    }
     if (![RefundStatus.Approved, RefundStatus.Returned].includes(refund.status as typeof RefundStatus.Approved)) throw new PosApiError('INVALID_REFUND_STATE', 'Refund must be approved and not already submitted', 409);
     if (parseMoneyToCents(refund.amount) <= 0 || parseMoneyToCents(refund.amount) + parseMoneyToCents(order.refunded_total || '0.00') > parseMoneyToCents(order.total_amount)) throw new PosApiError('REFUND_EXCEEDS_TOTAL', 'Invalid remaining refund amount', 409);
     await tx.update(refunds).set({ status: 'processing', processed_by: userId, processed_at: new Date() }).where(eq(refunds.id, refundId));
@@ -230,18 +394,21 @@ export async function submitPayPalRefund(refundId: string, userId: string) {
   const result = await provider.refund({ paymentId: prepared.order.payment_id!, amount: Number(prepared.refund.amount),
     currency: prepared.order.currency || 'USD', refundId, reason: prepared.refund.reason });
   if (!result.success || !result.refundId) throw new PosApiError('REFUND_PENDING_VERIFICATION', 'Refund requires provider reconciliation; do not resubmit', 409);
-  return completeRefund(refundId, result.refundId, userId);
+  return completeRefund(refundId, result.refundId, userId, options);
 }
 
-export async function getRefund(id: string) {
+export async function getRefund(id: string, allowedStoreId?: string | null) {
   try {
     const [rows] = await db.$client.execute(
-      'SELECT r.*, o.order_no, o.total_amount FROM refunds r ' +
+      'SELECT r.*, o.order_no, o.total_amount, o.wallet_amount, o.currency, o.payment_method, o.store_id, o.source FROM refunds r ' +
       'LEFT JOIN orders o ON r.order_id = o.id WHERE r.id = ? LIMIT 1',
       [id]
     );
     const row = (rows as Record<string, unknown>[])[0];
     if (!row) return null;
+    if (allowedStoreId && String(row.store_id || '') !== allowedStoreId) {
+      throw new AuthError('Access denied for this store refund', 403);
+    }
 
     // 前端读 selected.order.order_no（嵌套对象），所以把扁平 JOIN 字段封装为嵌套对象，
     // 同时保留 order_no / total_amount 在顶层保持向后兼容。
@@ -251,14 +418,28 @@ export async function getRefund(id: string) {
     throw error;
   }
 }
-export async function processRefund(id: string, action: string, adminNote?: string, userId?: string) {
-  if (action === RefundStatus.Approved) return approveRefund(id, userId);
-  if (action === RefundStatus.Rejected) return rejectRefund(id, adminNote, userId);
+export async function processRefund(
+  id: string,
+  action: string,
+  adminNote?: string,
+  userId?: string,
+  allowedStoreId?: string | null,
+) {
+  if (action === RefundStatus.Approved) return approveRefund(id, userId, adminNote, allowedStoreId);
+  if (action === RefundStatus.Rejected) return rejectRefund(id, adminNote, userId, allowedStoreId);
   throw new PosApiError("INVALID_REFUND_ACTION", "Invalid refund action", 400);
 }
-export async function confirmReturn(id: string, userId?: string) {
+export async function confirmReturn(id: string, userId?: string, allowedStoreId?: string | null) {
   // Receipt of goods does not prove provider repayment or inventory allocation.
   return db.transaction(async tx => {
+    const [existing] = await tx.select().from(refunds).where(eq(refunds.id, id)).for('update').limit(1);
+    if (!existing) throw new PosApiError('REFUND_NOT_FOUND', 'Refund not found', 404);
+    if (allowedStoreId) {
+      const [order] = await tx.select({ store_id: orders.store_id }).from(orders).where(eq(orders.id, existing.order_id)).limit(1);
+      if (!order || String(order.store_id || '') !== allowedStoreId) {
+        throw new AuthError('Access denied for this store refund', 403);
+      }
+    }
     const result = await tx.update(refunds).set({ status: RefundStatus.Returned, processed_by: userId || null, processed_at: new Date() })
       .where(and(eq(refunds.id, id), eq(refunds.status, RefundStatus.Approved)));
     const [data] = await tx.select().from(refunds).where(eq(refunds.id, id)).limit(1);
@@ -270,7 +451,12 @@ export async function confirmReturn(id: string, userId?: string) {
   });
 }
 
-export async function restockWebRefund(id: string, userId: string, returnItems: Array<{ order_item_id: string; quantity: number }>) {
+export async function restockWebRefund(
+  id: string,
+  userId: string,
+  returnItems: Array<{ order_item_id: string; quantity: number }>,
+  allowedStoreId?: string | null,
+) {
   if (!Array.isArray(returnItems) || returnItems.length === 0 || returnItems.length > 100
     || returnItems.some(line => !line.order_item_id || !Number.isInteger(line.quantity) || line.quantity <= 0)
     || new Set(returnItems.map(line => line.order_item_id)).size !== returnItems.length) {
@@ -282,6 +468,9 @@ export async function restockWebRefund(id: string, userId: string, returnItems: 
     const [order] = await tx.select().from(orders).where(eq(orders.id, initial.order_id)).for("update").limit(1);
     const [refund] = await tx.select().from(refunds).where(eq(refunds.id, id)).for("update").limit(1);
     if (!order || order.source === "pos") throw new PosApiError("WEB_ORDER_REQUIRED", "Use POS return workflow for POS sales", 409);
+    if (allowedStoreId && String(order.store_id || "") !== allowedStoreId) {
+      throw new AuthError("Access denied for this store refund", 403);
+    }
     if (!["approved", "returned", "processing", "completed"].includes(refund.status)) throw new PosApiError("INVALID_REFUND_STATE", "Return must be approved", 409);
     const previous = await tx.select().from(posRefundItems).where(eq(posRefundItems.refund_id, id));
     if (refund.restocked) {
@@ -428,6 +617,7 @@ export async function preparePosReturn(
   const order = await dependencies.lockOriginalOrder(input.orderId, tx);
   if (!order) throw new PosApiError('ORDER_NOT_FOUND', 'Original order not found', 404);
   if (order.source !== 'pos') throw new PosApiError('POS_ORDER_REQUIRED', 'Only POS orders can use this return workflow', 409);
+  if (order.status === 'cancelled') throw new PosApiError('ORDER_CANCELLED', 'Cancelled orders cannot be returned', 409);
   if (order.storeId !== input.storeId) throw new PosApiError('ORDER_STORE_MISMATCH', 'Original order belongs to another store', 409);
 
   const allItems = await dependencies.lockOriginalItems(order.id, tx);
@@ -558,6 +748,7 @@ const databasePosReturnDependencies: PosRefundDependencies = {
       has_refund: true,
       refunded_total: input.refundedTotal,
       financial_status: input.fullyRefunded ? 'refunded' : 'partially_refunded',
+      ...(input.fullyRefunded ? { payment_status: 'refunded' } : {}),
       updated_at: new Date(),
     }).where(eq(orders.id, input.orderId));
   },

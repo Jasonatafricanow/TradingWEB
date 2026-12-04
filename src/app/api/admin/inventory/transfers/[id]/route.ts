@@ -21,9 +21,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await requireStaffRole(request, ["admin", "manager", "operator"])
+    await requireStaffRole(request, ["admin", "operator"])
+    const user = await requireUser(request)
+    const storeScope = await resolveStaffStoreScope(user)
     const { id } = await params
-    const data = await getTransfer(id)
+    const data = await getTransfer(id, storeScope)
     if (!data) {
       return NextResponse.json({ error: "调拨记录不存在" }, { status: 404 })
     }
@@ -37,7 +39,7 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await requireStaffRole(request, ["admin", "manager"])
+    await requireStaffRole(request, ["admin", "operator"])
     const user = await requireUser(request)
     const { id } = await params
     const storeScope = await resolveStaffStoreScope(user)
@@ -52,7 +54,7 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await requireStaffRole(request, ["admin", "manager"])
+    await requireStaffRole(request, ["admin", "operator"])
     const user = await requireUser(request)
     const { id } = await params
     const body = await request.json()

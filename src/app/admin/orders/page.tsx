@@ -14,11 +14,16 @@ interface OrderItem {
 }
 interface Order {
   id: string; order_no: string; buyer_email: string | null;
-  total_amount: string; status: string; created_at: string;
+  total_amount: string; currency?: string | null; status: string; created_at: string;
   buyer_name: string | null; buyer_phone: string | null;
   buyer_address: string | null; payment_method: string | null;
   paid_at: string | null; completed_at: string | null;
   notes: string | null; items: OrderItem[];
+}
+
+function formatOrderCurrency(amount: string, currency?: string | null): string {
+  const code = (currency || "USD").toUpperCase();
+  return code === "USD" ? `$${amount}` : `${code} ${amount}`;
 }
 
 const STATUS_MAP: Record<string, string> = {
@@ -53,7 +58,7 @@ const ORDER_VIEW_TABS: { key: string; label: string }[] = [
 const orderColumns: ColumnDef<Order>[] = [
   { header: "Order #", accessor: (r) => <span className="font-mono text-xs font-medium">{r.order_no}</span> },
   { header: "Buyer", accessor: (r) => <span className="text-xs">{r.buyer_email || r.buyer_name || "—"}</span> },
-  { header: "Amount", accessor: (r) => <span className="font-mono text-sm font-medium">${r.total_amount}</span> },
+  { header: "Amount", accessor: (r) => <span className="font-mono text-sm font-medium">{formatOrderCurrency(r.total_amount, r.currency)}</span> },
   {
     header: "Status", accessor: (r) => (
       <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLORS[r.status] || "bg-gray-100 text-gray-700"}`}>

@@ -1,9 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, ne, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, ne, or } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { API_MESSAGES } from "@/lib/api-messages";
-import { NotFoundError, ValidationError } from "@/lib/errors";
-import { suppliers, warehouses } from "@/storage/database/shared/schema";
+import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
+import {
+  inventory,
+  posPurchaseOrders,
+  stockTransfers,
+  stores,
+  suppliers,
+  warehouses,
+} from "@/storage/database/shared/schema";
 import {
   mutateLocationInventoryWithTx,
   type LocationInventoryMutationHooks,
@@ -73,22 +80,74 @@ export async function updateWarehouse(
     if (!existing) throw new NotFoundError(API_MESSAGES.warehouseNotFound);
 
     const updates: Partial<typeof warehouses.$inferInsert> = {};
-    if (input.name !== undefined) updates.name = input.name.trim();
+    if (input.name !== undefined) {
+      const trimmed = input.name.trim();
+      if (!trimmed) throw new ValidationError("name is required");
+      updates.name = trimmed;
+    }
     if (input.location !== undefined) updates.location = input.location?.trim() || null;
     if (input.is_active !== undefined) updates.is_active = Boolean(input.is_active);
     if (input.type !== undefined) updates.type = input.type === "supplier" ? "supplier" : "warehouse";
+
+    const nextType = updates.type ?? existing.type;
+    const isDeactivating = updates.is_active === false && existing.is_active !== false;
+    const isConvertingToSupplier = nextType === "supplier" && existing.type !== "supplier";
+
+    if ((isDeactivating && existing.type !== "supplier") || isConvertingToSupplier) {
+      const [activeStore] = await tx
+        .select({ id: stores.id })
+        .from(stores)
+        .where(and(eq(stores.warehouse_id, id), eq(stores.status, "active")))
+        .limit(1);
+      if (activeStore) {
+        throw new ConflictError("该仓库仍关联活跃门店，请先解绑门店后再操作", "WAREHOUSE_IN_USE");
+      }
+
+      const [positiveStock] = await tx
+        .select({ id: inventory.id })
+        .from(inventory)
+        .where(and(eq(inventory.warehouse_id, id), gt(inventory.stock, 0)))
+        .limit(1);
+      if (positiveStock) {
+        throw new ConflictError("该仓库仍有剩余库存，请先调拨或清空库存后再操作", "WAREHOUSE_IN_USE");
+      }
+
+      const [openTransfer] = await tx
+        .select({ id: stockTransfers.id })
+        .from(stockTransfers)
+        .where(and(
+          or(eq(stockTransfers.from_warehouse_id, id), eq(stockTransfers.to_warehouse_id, id)),
+          inArray(stockTransfers.status, ["pending", "in_transit"]),
+        ))
+        .limit(1);
+      if (openTransfer) {
+        throw new ConflictError("该仓库存在未完成的调拨单，无法停用或变更类型", "WAREHOUSE_IN_USE");
+      }
+
+      const [openPo] = await tx
+        .select({ id: posPurchaseOrders.id })
+        .from(posPurchaseOrders)
+        .where(and(
+          eq(posPurchaseOrders.location_id, id),
+          inArray(posPurchaseOrders.status, ["draft", "ordered", "partially_received"]),
+        ))
+        .limit(1);
+      if (openPo) {
+        throw new ConflictError("该仓库存在未完成的采购单，无法停用或变更类型", "WAREHOUSE_IN_USE");
+      }
+    }
 
     if (Object.keys(updates).length > 0) {
       await tx.update(warehouses).set(updates).where(eq(warehouses.id, id));
     }
 
-    const nextType = updates.type ?? existing.type;
+    const [linked] = await tx
+      .select()
+      .from(suppliers)
+      .where(eq(suppliers.source_warehouse_id, id))
+      .limit(1);
+
     if (nextType === "supplier") {
-      const [linked] = await tx
-        .select()
-        .from(suppliers)
-        .where(eq(suppliers.source_warehouse_id, id))
-        .limit(1);
       if (!linked) {
         const code = `SUP-WH-${id.replace(/-/g, "").slice(0, 12).toUpperCase()}`;
         await tx.insert(suppliers).values({
@@ -99,12 +158,26 @@ export async function updateWarehouse(
           is_active: updates.is_active ?? existing.is_active,
           source_warehouse_id: id,
         });
-      } else if (updates.is_active !== undefined) {
-        await tx
-          .update(suppliers)
-          .set({ is_active: updates.is_active, updated_at: new Date() })
-          .where(eq(suppliers.id, linked.id));
+      } else {
+        const supplierUpdates: Partial<typeof suppliers.$inferInsert> = {};
+        if (updates.name !== undefined) supplierUpdates.name = updates.name;
+        if (updates.location !== undefined) supplierUpdates.address = updates.location;
+        if (updates.is_active !== undefined) supplierUpdates.is_active = updates.is_active;
+        else if (existing.type !== "supplier") supplierUpdates.is_active = updates.is_active ?? existing.is_active;
+        if (Object.keys(supplierUpdates).length > 0) {
+          supplierUpdates.updated_at = new Date();
+          await tx.update(suppliers).set(supplierUpdates).where(eq(suppliers.id, linked.id));
+        }
       }
+    } else if (linked) {
+      // Type switched from supplier to warehouse: deactivate linked supplier record and sync name/address
+      const supplierUpdates: Partial<typeof suppliers.$inferInsert> = {
+        is_active: false,
+        updated_at: new Date(),
+      };
+      if (updates.name !== undefined) supplierUpdates.name = updates.name;
+      if (updates.location !== undefined) supplierUpdates.address = updates.location;
+      await tx.update(suppliers).set(supplierUpdates).where(eq(suppliers.id, linked.id));
     }
 
     const [data] = await tx.select().from(warehouses).where(eq(warehouses.id, id)).limit(1);
