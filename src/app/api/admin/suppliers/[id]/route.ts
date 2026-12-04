@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { API_MESSAGES } from "@/lib/api-messages";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import { getSupplierDetail, updateSupplier } from "@/services/admin/supplier-service";
 
 export async function GET(
@@ -9,8 +10,10 @@ export async function GET(
 ) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { id } = await params;
-    const data = await getSupplierDetail(id);
+    const data = await getSupplierDetail(id, allowedStoreId);
     if (!data) {
       return NextResponse.json({ error: API_MESSAGES.supplierNotFound }, { status: 404 });
     }

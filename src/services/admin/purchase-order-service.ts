@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, isNull, like, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { API_MESSAGES } from "@/lib/api-messages";
-import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { logAction } from "@/services/admin/audit-service";
 import { listPurchaseOrderReceipts } from "@/services/admin/purchase-receipt-service";
 import type { DbTx } from "@/services/orders/order-pricing-service";
@@ -23,6 +23,16 @@ import {
 export interface PurchaseOrderActor {
   id?: string | null;
   staffId?: string | null;
+  allowedStoreId?: string | null;
+}
+
+function assertOrderStoreScope(
+  orderStoreId: string | null | undefined,
+  allowedStoreId?: string | null,
+) {
+  if (allowedStoreId && orderStoreId !== allowedStoreId) {
+    throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+  }
 }
 
 export interface PurchaseOrderLineInput {
@@ -99,6 +109,46 @@ async function resolveStaffIdWithTx(tx: DbTx, actor: PurchaseOrderActor): Promis
   throw new ValidationError(API_MESSAGES.poStaffCreatorRequired);
 }
 
+function normalizePoCurrencyCode(raw: unknown, fallback = "MZN"): string {
+  const cleaned = cleanText(raw);
+  return (cleaned || fallback).toUpperCase().slice(0, 8);
+}
+
+/**
+ * Validates that a supplier SKU quote is active, already effective at ordering time,
+ * and matches the purchase order's single currency.
+ */
+export function assertQuoteEligibleForImmediateOrder(
+  quote: {
+    is_active: boolean;
+    effective_from: Date | string;
+    currency?: string | null;
+  },
+  orderCurrency: string,
+  explicitLineCurrency?: string | null,
+  now: Date = new Date(),
+): string {
+  if (!quote.is_active) {
+    throw new ValidationError(API_MESSAGES.poQuoteInactive);
+  }
+  const effectiveMs = new Date(quote.effective_from).getTime();
+  if (Number.isFinite(effectiveMs) && effectiveMs > now.getTime()) {
+    throw new ValidationError(API_MESSAGES.poQuoteNotEffective);
+  }
+  const quoteCurrency = normalizePoCurrencyCode(quote.currency, "MZN");
+  const poCurrency = normalizePoCurrencyCode(orderCurrency, "MZN");
+  if (quoteCurrency !== poCurrency) {
+    throw new ValidationError(API_MESSAGES.poCurrencyMismatch);
+  }
+  if (explicitLineCurrency && explicitLineCurrency.trim()) {
+    const requested = normalizePoCurrencyCode(explicitLineCurrency, quoteCurrency);
+    if (requested !== quoteCurrency) {
+      throw new ValidationError(API_MESSAGES.poCurrencyMismatch);
+    }
+  }
+  return quoteCurrency;
+}
+
 async function resolveLocationAndStoreWithTx(
   tx: DbTx,
   locationId: string,
@@ -117,22 +167,26 @@ async function resolveLocationAndStoreWithTx(
     throw new ValidationError(API_MESSAGES.inventoryLocationNotFound);
   }
 
+  const owningStores = await tx
+    .select({ id: stores.id })
+    .from(stores)
+    .where(and(eq(stores.warehouse_id, wh.id), eq(stores.status, "active")));
+
   let resolvedStoreId: string | null = null;
   if (cleanText(explicitStoreId)) {
+    const requestedStoreId = cleanText(explicitStoreId)!;
     const [st] = await tx
       .select({ id: stores.id })
       .from(stores)
-      .where(and(eq(stores.id, cleanText(explicitStoreId)!), eq(stores.status, "active")))
+      .where(and(eq(stores.id, requestedStoreId), eq(stores.status, "active")))
       .limit(1);
     if (!st) throw new ValidationError(API_MESSAGES.inventoryLocationNotFound);
+    if (owningStores.length > 0 && !owningStores.some((s) => s.id === st.id)) {
+      throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+    }
     resolvedStoreId = st.id;
   } else {
-    const [linkedStore] = await tx
-      .select({ id: stores.id })
-      .from(stores)
-      .where(and(eq(stores.warehouse_id, wh.id), eq(stores.status, "active")))
-      .limit(1);
-    resolvedStoreId = linkedStore?.id ?? null;
+    resolvedStoreId = owningStores[0]?.id ?? null;
   }
 
   return { warehouse: wh, storeId: resolvedStoreId };
@@ -148,6 +202,8 @@ async function buildSnapshotLineItemsWithTx(
     throw new ValidationError(API_MESSAGES.poItemsRequired);
   }
 
+  const now = new Date();
+  const normalizedPoCurrency = normalizePoCurrencyCode(orderCurrency, "MZN");
   const normalized: Array<typeof posPurchaseOrderItems.$inferInsert> = [];
 
   for (const item of rawItems) {
@@ -206,12 +262,15 @@ async function buildSnapshotLineItemsWithTx(
       if (!Number.isInteger(purchaseQty) || purchaseQty <= 0) {
         throw new ValidationError("purchase_qty must be a positive integer");
       }
-      orderedQty = item.ordered_qty !== undefined && item.ordered_qty !== null && item.ordered_qty !== ""
-        ? Number(item.ordered_qty)
-        : purchaseQty * packSize;
+      orderedQty = purchaseQty * packSize;
+      if (item.ordered_qty !== undefined && item.ordered_qty !== null && item.ordered_qty !== ""
+        && Number(item.ordered_qty) !== orderedQty) {
+        throw new ValidationError("ordered_qty must equal purchase_qty × pack_size");
+      }
     } else if (item.ordered_qty !== undefined && item.ordered_qty !== null && item.ordered_qty !== "") {
       orderedQty = Number(item.ordered_qty);
-      purchaseQty = Math.max(1, Math.round(orderedQty / packSize));
+      // Packs needed to cover the units; pricing below is per unit so the total matches ordered_qty.
+      purchaseQty = Math.max(1, Math.ceil(orderedQty / packSize));
     } else {
       purchaseQty = quote?.moq ?? 1;
       orderedQty = purchaseQty * packSize;
@@ -221,9 +280,24 @@ async function buildSnapshotLineItemsWithTx(
       throw new ValidationError("ordered_qty must be a positive integer");
     }
 
-    const lineCurrency = (cleanText(item.currency) || quote?.currency || orderCurrency || "MZN")
-      .toUpperCase()
-      .slice(0, 8);
+    const explicitLineCurrency = cleanText(item.currency);
+    let lineCurrency: string;
+    if (quote) {
+      lineCurrency = assertQuoteEligibleForImmediateOrder(
+        quote,
+        normalizedPoCurrency,
+        explicitLineCurrency,
+        now,
+      );
+    } else {
+      if (
+        explicitLineCurrency &&
+        normalizePoCurrencyCode(explicitLineCurrency, normalizedPoCurrency) !== normalizedPoCurrency
+      ) {
+        throw new ValidationError(API_MESSAGES.poCurrencyMismatch);
+      }
+      lineCurrency = normalizedPoCurrency;
+    }
     const purchaseUnit = cleanText(item.purchase_unit) || quote?.purchase_unit || "unit";
     const supplierSku = cleanText(item.supplier_sku) ?? quote?.supplier_sku ?? null;
 
@@ -252,7 +326,8 @@ async function buildSnapshotLineItemsWithTx(
       }
       packPriceNum = refPackPrice;
       unitCostNum = refPackPrice / packSize;
-      lineTotalNum = purchaseQty * refPackPrice;
+      // Bill exactly the units ordered (equals purchaseQty × packPrice when ordered_qty is a whole number of packs).
+      lineTotalNum = orderedQty * refPackPrice / packSize;
     } else {
       const fallbackCost = Number(variantCost ?? product.cost_price ?? 0);
       unitCostNum = Number.isFinite(fallbackCost) && fallbackCost >= 0 ? fallbackCost : 0;
@@ -293,7 +368,7 @@ export async function createWebPurchaseOrder(
     .where(eq(posPurchaseOrders.idempotency_key, idempotencyKey))
     .limit(1);
   if (existingByKey) {
-    const detail = await getAdminPurchaseOrderDetail(existingByKey.id);
+    const detail = await getAdminPurchaseOrderDetail(existingByKey.id, actor.allowedStoreId ?? null);
     return { ...detail, deduplicated: true };
   }
 
@@ -313,6 +388,7 @@ export async function createWebPurchaseOrder(
     if (!supplier.is_active) throw new ValidationError(API_MESSAGES.supplierInactive);
 
     const { warehouse, storeId } = await resolveLocationAndStoreWithTx(tx, input.location_id, input.store_id);
+    assertOrderStoreScope(storeId, actor.allowedStoreId);
     const items = await buildSnapshotLineItemsWithTx(tx, supplier.id, currency, input.items);
 
     const newPoId = randomUUID();
@@ -361,7 +437,7 @@ export async function createWebPurchaseOrder(
     return newPoId;
   });
 
-  const detail = await getAdminPurchaseOrderDetail(poId);
+  const detail = await getAdminPurchaseOrderDetail(poId, actor.allowedStoreId ?? null);
   return { ...detail, deduplicated: false };
 }
 
@@ -379,6 +455,7 @@ export async function updateDraftPurchaseOrder(
       .for("update")
       .limit(1);
     if (!order) throw new NotFoundError(API_MESSAGES.poNotFound);
+    assertOrderStoreScope(order.store_id, actor.allowedStoreId);
     if (order.status !== "draft") throw new ConflictError(API_MESSAGES.poDraftOnly);
 
     let supplierId = order.supplier_id;
@@ -395,6 +472,7 @@ export async function updateDraftPurchaseOrder(
     let storeId = order.store_id;
     if (input.location_id) {
       const loc = await resolveLocationAndStoreWithTx(tx, input.location_id, input.store_id);
+      assertOrderStoreScope(loc.storeId, actor.allowedStoreId);
       locationId = loc.warehouse.id;
       storeId = loc.storeId;
     }
@@ -414,6 +492,18 @@ export async function updateDraftPurchaseOrder(
     if (input.payment_terms !== undefined) patch.payment_terms = cleanText(input.payment_terms);
     if (input.notes !== undefined) patch.notes = cleanText(input.notes);
 
+    if (!Array.isArray(input.items) && supplierId !== order.supplier_id) {
+      // Existing lines carry the old supplier's quotes, prices and SKUs; they must be re-entered.
+      const [quotedLine] = await tx
+        .select({ id: posPurchaseOrderItems.id })
+        .from(posPurchaseOrderItems)
+        .where(eq(posPurchaseOrderItems.purchase_order_id, poId))
+        .limit(1);
+      if (quotedLine) {
+        throw new ValidationError("Changing the supplier requires re-entering the order lines");
+      }
+    }
+
     await tx.update(posPurchaseOrders).set(patch).where(eq(posPurchaseOrders.id, poId));
 
     if (Array.isArray(input.items)) {
@@ -423,6 +513,37 @@ export async function updateDraftPurchaseOrder(
       await tx.insert(posPurchaseOrderItems).values(
         nextItems.map((item) => ({ ...item, purchase_order_id: poId })),
       );
+    } else if (nextCurrency !== normalizePoCurrencyCode(order.currency, "MZN")) {
+      const existingLines = await tx
+        .select({
+          id: posPurchaseOrderItems.id,
+          currency: posPurchaseOrderItems.currency,
+          supplier_product_id: posPurchaseOrderItems.supplier_product_id,
+        })
+        .from(posPurchaseOrderItems)
+        .where(eq(posPurchaseOrderItems.purchase_order_id, poId));
+      const quoteIds = Array.from(
+        new Set(existingLines.map((l) => l.supplier_product_id).filter((id): id is string => Boolean(id))),
+      );
+      if (quoteIds.length > 0) {
+        const quotedRows = await tx
+          .select()
+          .from(supplierProducts)
+          .where(inArray(supplierProducts.id, quoteIds));
+        const quoteMap = new Map(quotedRows.map((q) => [q.id, q]));
+        const nowCheck = new Date();
+        for (const line of existingLines) {
+          if (line.supplier_product_id) {
+            const q = quoteMap.get(line.supplier_product_id);
+            if (!q) throw new NotFoundError(API_MESSAGES.supplierSkuNotFound);
+            assertQuoteEligibleForImmediateOrder(q, nextCurrency, null, nowCheck);
+          }
+        }
+      }
+      await tx
+        .update(posPurchaseOrderItems)
+        .set({ currency: nextCurrency })
+        .where(eq(posPurchaseOrderItems.purchase_order_id, poId));
     }
 
     await logAction(
@@ -437,7 +558,7 @@ export async function updateDraftPurchaseOrder(
     );
   });
 
-  return getAdminPurchaseOrderDetail(poId);
+  return getAdminPurchaseOrderDetail(poId, actor.allowedStoreId ?? null);
 }
 
 export async function confirmPurchaseOrder(poId: string, actor: PurchaseOrderActor) {
@@ -450,6 +571,7 @@ export async function confirmPurchaseOrder(poId: string, actor: PurchaseOrderAct
       .for("update")
       .limit(1);
     if (!order) throw new NotFoundError(API_MESSAGES.poNotFound);
+    assertOrderStoreScope(order.store_id, actor.allowedStoreId);
     if (order.status !== "draft") throw new ConflictError(API_MESSAGES.poDraftOnly);
 
     if (order.supplier_id) {
@@ -461,12 +583,43 @@ export async function confirmPurchaseOrder(poId: string, actor: PurchaseOrderAct
     }
 
     const items = await tx
-      .select({ id: posPurchaseOrderItems.id })
+      .select({
+        id: posPurchaseOrderItems.id,
+        currency: posPurchaseOrderItems.currency,
+        supplier_product_id: posPurchaseOrderItems.supplier_product_id,
+      })
       .from(posPurchaseOrderItems)
       .where(eq(posPurchaseOrderItems.purchase_order_id, poId));
     if (items.length === 0) throw new ValidationError(API_MESSAGES.poItemsRequired);
 
     const now = new Date();
+    const orderCurrency = normalizePoCurrencyCode(order.currency, "MZN");
+    const quoteIds = Array.from(
+      new Set(items.map((i) => i.supplier_product_id).filter((id): id is string => Boolean(id))),
+    );
+    const quoteMap = new Map<string, typeof supplierProducts.$inferSelect>();
+    if (quoteIds.length > 0) {
+      const quotedRows = await tx
+        .select()
+        .from(supplierProducts)
+        .where(inArray(supplierProducts.id, quoteIds));
+      for (const q of quotedRows) {
+        quoteMap.set(q.id, q);
+      }
+    }
+    for (const item of items) {
+      const itemCurrency = normalizePoCurrencyCode(item.currency, orderCurrency);
+      if (itemCurrency !== orderCurrency) {
+        throw new ValidationError(API_MESSAGES.poCurrencyMismatch);
+      }
+      if (item.supplier_product_id) {
+        const quote = quoteMap.get(item.supplier_product_id);
+        if (!quote || quote.supplier_id !== order.supplier_id) {
+          throw new NotFoundError(API_MESSAGES.supplierSkuNotFound);
+        }
+        assertQuoteEligibleForImmediateOrder(quote, orderCurrency, itemCurrency, now);
+      }
+    }
     await tx
       .update(posPurchaseOrders)
       .set({
@@ -489,7 +642,7 @@ export async function confirmPurchaseOrder(poId: string, actor: PurchaseOrderAct
     );
   });
 
-  return getAdminPurchaseOrderDetail(poId);
+  return getAdminPurchaseOrderDetail(poId, actor.allowedStoreId ?? null);
 }
 
 export async function cancelPurchaseOrder(poId: string, reason: string | null, actor: PurchaseOrderActor) {
@@ -502,6 +655,7 @@ export async function cancelPurchaseOrder(poId: string, reason: string | null, a
       .for("update")
       .limit(1);
     if (!order) throw new NotFoundError(API_MESSAGES.poNotFound);
+    assertOrderStoreScope(order.store_id, actor.allowedStoreId);
     if (order.status !== "draft" && order.status !== "ordered") {
       throw new ConflictError(API_MESSAGES.poCannotCancel);
     }
@@ -544,7 +698,7 @@ export async function cancelPurchaseOrder(poId: string, reason: string | null, a
     );
   });
 
-  return getAdminPurchaseOrderDetail(poId);
+  return getAdminPurchaseOrderDetail(poId, actor.allowedStoreId ?? null);
 }
 
 export async function listAdminPurchaseOrders(filters: {
@@ -552,6 +706,7 @@ export async function listAdminPurchaseOrders(filters: {
   status?: string;
   supplierId?: string;
   locationId?: string;
+  allowedStoreId?: string | null;
   etaFrom?: string;
   etaTo?: string;
   overdueOnly?: boolean;
@@ -564,6 +719,9 @@ export async function listAdminPurchaseOrders(filters: {
     : 20;
 
   const conditions = [];
+  if (filters.allowedStoreId) {
+    conditions.push(eq(posPurchaseOrders.store_id, filters.allowedStoreId));
+  }
   const search = filters.search?.trim();
   if (search) {
     const pattern = `%${search}%`;
@@ -680,7 +838,7 @@ export async function listAdminPurchaseOrders(filters: {
   };
 }
 
-export async function getAdminPurchaseOrderDetail(poId: string) {
+export async function getAdminPurchaseOrderDetail(poId: string, allowedStoreId: string | null = null) {
   const [headerRow] = await db
     .select({
       po: posPurchaseOrders,
@@ -698,6 +856,7 @@ export async function getAdminPurchaseOrderDetail(poId: string) {
     .limit(1);
 
   if (!headerRow) throw new NotFoundError(API_MESSAGES.poNotFound);
+  assertOrderStoreScope(headerRow.po.store_id, allowedStoreId);
 
   const items = await db
     .select({
@@ -720,7 +879,7 @@ export async function getAdminPurchaseOrderDetail(poId: string) {
       .where(and(eq(auditLogs.entity_type, "purchase_order"), eq(auditLogs.entity_id, poId)))
       .orderBy(desc(auditLogs.created_at))
       .limit(50),
-    listPurchaseOrderReceipts(poId),
+    listPurchaseOrderReceipts(poId, allowedStoreId),
   ]);
 
   const totalOrderedQty = items.reduce((sum, r) => sum + Number(r.item.ordered_qty || 0), 0);
@@ -772,8 +931,12 @@ export async function getSkuInTransitSummary(filters: {
   productId?: string;
   variantId?: string | null;
   warehouseId?: string | null;
+  allowedStoreId?: string | null;
 } = {}) {
   const poConditions = [inArray(posPurchaseOrders.status, ["ordered", "partially_received"])];
+  if (filters.allowedStoreId) {
+    poConditions.push(eq(posPurchaseOrders.store_id, filters.allowedStoreId));
+  }
   if (filters.warehouseId) {
     poConditions.push(eq(posPurchaseOrders.location_id, filters.warehouseId));
   }
@@ -932,7 +1095,7 @@ export async function exportPurchaseOrdersCsv(options: { poId?: string } & Param
 
   const rows: string[][] = [];
   if (options.poId) {
-    const detail = await getAdminPurchaseOrderDetail(options.poId);
+    const detail = await getAdminPurchaseOrderDetail(options.poId, options.allowedStoreId ?? null);
     appendOrderRows(detail.order, detail.items);
   } else {
     let page = 1;

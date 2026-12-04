@@ -80,6 +80,9 @@ interface SupplierQuoteItem {
   unit_price: string;
   base_unit_cost: string;
   currency: string;
+  is_active?: boolean;
+  is_effective?: boolean;
+  effective_from?: string;
 }
 
 interface DraftPoLine {
@@ -93,6 +96,7 @@ interface DraftPoLine {
   pack_size: string;
   purchase_qty: string;
   pack_price: string;
+  currency?: string;
 }
 
 function createPoIdempotencyKey() {
@@ -218,21 +222,27 @@ export default function AdminPurchaseOrdersPage() {
               setSupplierQuotes(items);
               const target = items.find((q) => q.id === preQuote);
               if (target) {
-                setPoCurrency(target.currency || "MZN");
-                setLines([
-                  {
-                    product_id: target.product_id,
-                    variant_id: target.variant_id,
-                    skuOption: null,
-                    selectedLabel: [target.product_title, target.variant_title].filter(Boolean).join(" · "),
-                    supplier_product_id: target.id,
-                    supplier_sku: target.supplier_sku || "",
-                    purchase_unit: target.purchase_unit,
-                    pack_size: String(target.pack_size),
-                    purchase_qty: String(target.moq || 1),
-                    pack_price: target.unit_price,
-                  },
-                ]);
+                if (target.is_effective === false || target.is_active === false) {
+                  toast.error(t("po.quote_not_effective_hint"));
+                } else {
+                  const targetCurrency = (target.currency || "MZN").toUpperCase();
+                  setPoCurrency(targetCurrency);
+                  setLines([
+                    {
+                      product_id: target.product_id,
+                      variant_id: target.variant_id,
+                      skuOption: null,
+                      selectedLabel: [target.product_title, target.variant_title].filter(Boolean).join(" · "),
+                      supplier_product_id: target.id,
+                      supplier_sku: target.supplier_sku || "",
+                      purchase_unit: target.purchase_unit,
+                      pack_size: String(target.pack_size),
+                      purchase_qty: String(target.moq || 1),
+                      pack_price: target.unit_price,
+                      currency: targetCurrency,
+                    },
+                  ]);
+                }
               }
             })
             .catch(() => {});
@@ -255,7 +265,25 @@ export default function AdminPurchaseOrdersPage() {
   const applyQuoteToLine = (idx: number, quoteId: string) => {
     const q = supplierQuotes.find((item) => item.id === quoteId);
     if (!q) return;
-    setPoCurrency(q.currency || poCurrency);
+    if (q.is_effective === false || q.is_active === false) {
+      toast.error(t("po.quote_not_effective_hint"));
+      return;
+    }
+    const qCur = (q.currency || "MZN").trim().toUpperCase() || "MZN";
+    const conflictingOther = lines.some((line, i) => {
+      if (i === idx) return false;
+      if (!line.product_id && !line.supplier_product_id) return false;
+      const otherCur = (line.currency || poCurrency || "MZN").trim().toUpperCase();
+      return otherCur !== qCur;
+    });
+    if (conflictingOther) {
+      toast.error(t("po.currency_mismatch_split_hint"));
+      return;
+    }
+    const hasPopulatedOther = lines.some((line, i) => i !== idx && Boolean(line.product_id || line.supplier_product_id));
+    if (!hasPopulatedOther) {
+      setPoCurrency(qCur);
+    }
     setLines((prev) =>
       prev.map((line, i) =>
         i === idx
@@ -271,6 +299,7 @@ export default function AdminPurchaseOrdersPage() {
               pack_size: String(q.pack_size),
               purchase_qty: String(q.moq || 1),
               pack_price: q.unit_price,
+              currency: qCur,
             }
           : line,
       ),
@@ -293,6 +322,14 @@ export default function AdminPurchaseOrdersPage() {
       toast.error(t("po.add_line"));
       return;
     }
+    const headerCurrency = (poCurrency || "MZN").trim().toUpperCase() || "MZN";
+    const distinctLineCurrencies = Array.from(
+      new Set(validLines.map((l) => (l.currency || headerCurrency).trim().toUpperCase())),
+    );
+    if (distinctLineCurrencies.length > 1 || distinctLineCurrencies[0] !== headerCurrency) {
+      toast.error(t("po.currency_mismatch_split_hint"));
+      return;
+    }
     const idemKey = poIdemKey || createPoIdempotencyKey();
     if (!poIdemKey) setPoIdemKey(idemKey);
 
@@ -306,7 +343,7 @@ export default function AdminPurchaseOrdersPage() {
           status: targetStatus,
           expected_arrival_at: poEta || null,
           payment_terms: poPaymentTerms || null,
-          currency: poCurrency || "MZN",
+          currency: headerCurrency,
           notes: poNotes || null,
           idempotency_key: idemKey,
           items: validLines.map((l) => ({
@@ -318,7 +355,7 @@ export default function AdminPurchaseOrdersPage() {
             pack_size: Number(l.pack_size || 1),
             purchase_qty: Number(l.purchase_qty || 1),
             pack_price: l.pack_price !== "" ? Number(l.pack_price) : null,
-            currency: poCurrency || "MZN",
+            currency: (l.currency || headerCurrency).trim().toUpperCase(),
           })),
         }),
       });
@@ -505,16 +542,16 @@ export default function AdminPurchaseOrdersPage() {
       />
 
       <Dialog open={createOpen} onOpenChange={(o) => { if (!saving) setCreateOpen(o); }}>
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{t("po.create")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <Label>{t("po.supplier")} *</Label>
                 <Select value={poSupplierId} onValueChange={setPoSupplierId}>
-                  <SelectTrigger><SelectValue placeholder={t("products.supplier_select")} /></SelectTrigger>
+                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder={t("products.supplier_select")} /></SelectTrigger>
                   <SelectContent>
                     {suppliersList.map((s) => (
                       <SelectItem key={s.id} value={s.id}>{s.code} · {s.name}</SelectItem>
@@ -522,10 +559,10 @@ export default function AdminPurchaseOrdersPage() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <Label>{t("po.warehouse")} *</Label>
                 <Select value={poLocationId} onValueChange={setPoLocationId}>
-                  <SelectTrigger><SelectValue placeholder={t("warehouses.location_placeholder")} /></SelectTrigger>
+                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder={t("warehouses.location_placeholder")} /></SelectTrigger>
                   <SelectContent>
                     {warehousesList.map((w) => (
                       <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>
@@ -543,7 +580,11 @@ export default function AdminPurchaseOrdersPage() {
               </div>
               <div className="space-y-1">
                 <Label>{t("po.currency")}</Label>
-                <Input value={poCurrency} onChange={(e) => setPoCurrency(e.target.value)} />
+                <Input
+                  value={poCurrency}
+                  disabled={lines.some((l) => Boolean(l.supplier_product_id))}
+                  onChange={(e) => setPoCurrency(e.target.value.toUpperCase())}
+                />
               </div>
               <div className="space-y-1 sm:col-span-2">
                 <Label>{t("po.notes")}</Label>
@@ -589,15 +630,21 @@ export default function AdminPurchaseOrdersPage() {
                 return (
                   <div key={idx} className="space-y-2 rounded border bg-gray-50/40 p-2.5">
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-end">
-                      <div className="sm:col-span-6 space-y-1">
+                      <div className="sm:col-span-6 space-y-1 min-w-0">
                         <Label className="text-xs">{t("products.picker_select")}</Label>
                         <CatalogSkuPicker
                           value={line.skuOption}
                           selectedLabel={line.selectedLabel}
                           typeFilter="physical"
                           onSelect={(opt) => {
+                            const headerCur = (poCurrency || "MZN").trim().toUpperCase() || "MZN";
                             const matchedQuote = supplierQuotes.find(
-                              (q) => q.product_id === opt.product_id && (q.variant_id || null) === (opt.variant_id || null),
+                              (q) =>
+                                q.is_active !== false &&
+                                q.is_effective !== false &&
+                                (q.currency || "MZN").toUpperCase() === headerCur &&
+                                q.product_id === opt.product_id &&
+                                (q.variant_id || null) === (opt.variant_id || null),
                             );
                             setLines((prev) =>
                               prev.map((row, i) =>
@@ -614,6 +661,7 @@ export default function AdminPurchaseOrdersPage() {
                                       pack_size: String(matchedQuote?.pack_size ?? 1),
                                       purchase_qty: String(matchedQuote?.moq ?? 1),
                                       pack_price: matchedQuote?.unit_price ?? (opt.cost !== null ? String(opt.cost) : ""),
+                                      currency: matchedQuote?.currency ?? headerCur,
                                     }
                                   : row,
                               ),
@@ -622,16 +670,27 @@ export default function AdminPurchaseOrdersPage() {
                         />
                       </div>
                       {supplierQuotes.length > 0 && (
-                        <div className="sm:col-span-5 space-y-1">
+                        <div className="sm:col-span-5 space-y-1 min-w-0">
                           <Label className="text-xs">{t("po.use_quote")}</Label>
                           <Select value={line.supplier_product_id || ""} onValueChange={(qid) => applyQuoteToLine(idx, qid)}>
-                            <SelectTrigger className="h-9 text-xs"><SelectValue placeholder={t("po.use_quote")} /></SelectTrigger>
+                            <SelectTrigger className="h-9 w-full min-w-0 text-xs"><SelectValue placeholder={t("po.use_quote")} /></SelectTrigger>
                             <SelectContent>
-                              {supplierQuotes.map((q) => (
-                                <SelectItem key={q.id} value={q.id}>
-                                  {q.product_title}{q.variant_title ? ` · ${q.variant_title}` : ""} ({q.unit_price} {q.currency}/{q.purchase_unit})
-                                </SelectItem>
-                              ))}
+                              {supplierQuotes.map((q) => {
+                                const qCur = (q.currency || "MZN").trim().toUpperCase();
+                                const otherHasDifferentCurrency = lines.some(
+                                  (other, otherIdx) =>
+                                    otherIdx !== idx &&
+                                    Boolean(other.product_id || other.supplier_product_id) &&
+                                    (other.currency || poCurrency || "MZN").trim().toUpperCase() !== qCur,
+                                );
+                                const quoteUnavailable = q.is_effective === false || q.is_active === false;
+                                return (
+                                  <SelectItem key={q.id} value={q.id} disabled={quoteUnavailable || otherHasDifferentCurrency}>
+                                    {q.product_title}{q.variant_title ? ` · ${q.variant_title}` : ""} ({q.unit_price} {q.currency}/{q.purchase_unit})
+                                    {quoteUnavailable ? ` · ${t("suppliers.sourcing_scheduled_badge")}` : ""}
+                                  </SelectItem>
+                                );
+                              })}
                             </SelectContent>
                           </Select>
                         </div>

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { errorResponse, requireStaffRole, requireUser } from "@/services/auth/auth-middleware";
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import {
   cancelPurchaseOrder,
   confirmPurchaseOrder,
@@ -15,8 +16,10 @@ export async function GET(
 ) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { id } = await params;
-    const data = await getAdminPurchaseOrderDetail(id);
+    const data = await getAdminPurchaseOrderDetail(id, allowedStoreId);
     return NextResponse.json({ data });
   } catch (err) {
     return errorResponse(err);
@@ -30,6 +33,7 @@ export async function PUT(
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { id } = await params;
     const body = (await request.json()) as Record<string, unknown>;
 
@@ -47,7 +51,7 @@ export async function PUT(
         ...(body.notes !== undefined ? { notes: body.notes ? String(body.notes) : null } : {}),
         ...(Array.isArray(body.items) ? { items: body.items as PurchaseOrderLineInput[] } : {}),
       },
-      { id: user.id, staffId: user.staffId },
+      { id: user.id, staffId: user.staffId, allowedStoreId },
     );
 
     return NextResponse.json({ data });
@@ -63,19 +67,20 @@ export async function PATCH(
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { id } = await params;
     const body = (await request.json()) as Record<string, unknown>;
     const action = String(body.action || "").trim();
 
     if (action === "confirm") {
-      const data = await confirmPurchaseOrder(id, { id: user.id, staffId: user.staffId });
+      const data = await confirmPurchaseOrder(id, { id: user.id, staffId: user.staffId, allowedStoreId });
       return NextResponse.json({ data });
     }
     if (action === "cancel") {
       const data = await cancelPurchaseOrder(
         id,
         body.reason ? String(body.reason) : null,
-        { id: user.id, staffId: user.staffId },
+        { id: user.id, staffId: user.staffId, allowedStoreId },
       );
       return NextResponse.json({ data });
     }

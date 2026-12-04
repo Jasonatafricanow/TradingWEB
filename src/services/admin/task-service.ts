@@ -3,15 +3,16 @@ import {
   adminTasks,
   inventory,
   staff,
+  posPurchaseOrders,
   stores,
   supplierProducts,
   suppliers,
   warehouses,
 } from "@/storage/database/shared/schema";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { NotFoundError, ValidationError } from "@/lib/errors";
-import { TIMELINE_MESSAGES } from "@/lib/api-messages";
+import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { API_MESSAGES, TIMELINE_MESSAGES } from "@/lib/api-messages";
 import { logAction } from "@/services/admin/audit-service";
 import { createWebPurchaseOrder } from "@/services/admin/purchase-order-service";
 
@@ -56,11 +57,28 @@ export function buildTaskDedupeKey(input: {
 }
 
 /**
+ * Condition-driven task types: sync auto-resolves them when the condition clears and
+ * must reopen them when it recurs.
+ */
+const RECURRING_TASK_TYPES = new Set<AdminTaskType>(["missing_info", "low_stock", "overdue_po"]);
+
+/**
  * Inserts or updates an operational exception task without clobbering manual assignment/progress.
  */
 export async function upsertOpenAdminTask(executor: DbExecutor, input: UpsertTaskInput) {
   const dedupeKey = buildTaskDedupeKey(input);
   const now = new Date();
+  // A resolved row with resolved_by NULL means "condition cleared" (auto-resolved, or a manual
+  // resolution whose condition later cleared). If the condition is reported again, reopen it.
+  // MySQL evaluates ON DUPLICATE KEY UPDATE assignments left to right, so status must come last.
+  const reopenable = sql`(${adminTasks.status} = 'resolved' AND ${adminTasks.resolved_by} IS NULL)`;
+  const reopenSet = RECURRING_TASK_TYPES.has(input.task_type)
+    ? {
+        resolved_at: sql`IF(${reopenable}, NULL, ${adminTasks.resolved_at})`,
+        resolution_note: sql`IF(${reopenable}, NULL, ${adminTasks.resolution_note})`,
+        status: sql`IF(${reopenable}, 'open', ${adminTasks.status})`,
+      }
+    : {};
   await executor
     .insert(adminTasks)
     .values({
@@ -84,6 +102,7 @@ export async function upsertOpenAdminTask(executor: DbExecutor, input: UpsertTas
         store_id: input.store_id ?? null,
         warehouse_id: input.warehouse_id ?? null,
         updated_at: now,
+        ...reopenSet,
       },
     });
   return dedupeKey;
@@ -293,7 +312,68 @@ export async function syncOpenAdminTasks() {
         })
         .where(inArray(adminTasks.id, clearedIds));
     }
+
+    // Manually resolved tasks whose condition has now cleared become reopenable when it recurs.
+    // The manual resolver stays in the audit log (admin_task_update).
+    const manuallyResolvedRows = await db
+      .select({ id: adminTasks.id, dedupe_key: adminTasks.dedupe_key })
+      .from(adminTasks)
+      .where(
+        and(
+          eq(adminTasks.task_type, autoType),
+          eq(adminTasks.status, "resolved"),
+          sql`${adminTasks.resolved_by} IS NOT NULL`,
+        ),
+      );
+    const releasedIds = manuallyResolvedRows
+      .filter((r) => !activeKeys.has(r.dedupe_key))
+      .map((r) => r.id);
+    if (releasedIds.length > 0) {
+      await db
+        .update(adminTasks)
+        .set({ resolved_by: null, updated_at: new Date() })
+        .where(inArray(adminTasks.id, releasedIds));
+    }
   }
+}
+
+export function assertTaskStoreScope(
+  task: { store_id?: string | null; task_type?: string | null },
+  allowedStoreId?: string | null,
+) {
+  if (!allowedStoreId) return;
+  if (task.store_id === allowedStoreId) return;
+  if (task.store_id == null && task.task_type === "missing_info") return;
+  throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+}
+
+export function selectBestEffectiveQuoteForLowStock<
+  T extends {
+    variant_id?: string | null;
+    is_active: boolean;
+    is_preferred: boolean;
+    effective_from: Date | string;
+    unit_price: string | number;
+    pack_size?: number | null;
+  },
+>(quotes: T[], variantId: string | null | undefined, nowMs: number = Date.now()): T | null {
+  const effective = quotes
+    .filter((q) => {
+      if (!q.is_active) return false;
+      if (variantId && q.variant_id && q.variant_id !== variantId) return false;
+      const effMs = new Date(q.effective_from).getTime();
+      if (Number.isFinite(effMs) && effMs > nowMs) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (Boolean(a.is_preferred) !== Boolean(b.is_preferred)) {
+        return a.is_preferred ? -1 : 1;
+      }
+      const baseA = Number(a.unit_price) / Math.max(1, Number(a.pack_size || 1));
+      const baseB = Number(b.unit_price) / Math.max(1, Number(b.pack_size || 1));
+      return baseA - baseB;
+    });
+  return effective[0] ?? null;
 }
 
 export async function listAdminTasks(filters: {
@@ -303,6 +383,7 @@ export async function listAdminTasks(filters: {
   sync?: boolean;
   page?: number;
   pageSize?: number;
+  allowedStoreId?: string | null;
 } = {}) {
   if (filters.sync !== false) {
     await syncOpenAdminTasks();
@@ -312,7 +393,17 @@ export async function listAdminTasks(filters: {
   const pageSize = filters.pageSize && filters.pageSize > 0 ? Math.min(100, Math.floor(filters.pageSize)) : 50;
   const offset = (page - 1) * pageSize;
 
+  const scopeCondition = filters.allowedStoreId
+    ? or(
+        eq(adminTasks.store_id, filters.allowedStoreId),
+        and(isNull(adminTasks.store_id), eq(adminTasks.task_type, "missing_info")),
+      )
+    : undefined;
+
   const conditions = [];
+  if (scopeCondition) {
+    conditions.push(scopeCondition);
+  }
   if (filters.status && filters.status !== "all") {
     conditions.push(eq(adminTasks.status, filters.status));
   }
@@ -323,6 +414,13 @@ export async function listAdminTasks(filters: {
     conditions.push(eq(adminTasks.assignee_staff_id, filters.assignee_staff_id));
   }
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+  const staffWhere = filters.allowedStoreId
+    ? and(
+        eq(staff.is_active, true),
+        or(eq(staff.store_id, filters.allowedStoreId), isNull(staff.store_id)),
+      )
+    : eq(staff.is_active, true);
 
   const [rows, countRows, statusRows, staffRows] = await Promise.all([
     db
@@ -348,11 +446,12 @@ export async function listAdminTasks(filters: {
     db
       .select({ status: adminTasks.status, cnt: sql<number>`COUNT(*)` })
       .from(adminTasks)
+      .where(scopeCondition)
       .groupBy(adminTasks.status),
     db
       .select({ id: staff.id, name: staff.name, email: staff.email, role: staff.role })
       .from(staff)
-      .where(eq(staff.is_active, true)),
+      .where(staffWhere),
   ]);
 
   const counts = { open: 0, in_progress: 0, resolved: 0 };
@@ -387,7 +486,7 @@ export async function updateAdminTask(
     status?: string;
     resolution_note?: string | null;
   },
-  actor: { userId?: string | null; staffId?: string | null; ipAddress?: string | null },
+  actor: { userId?: string | null; staffId?: string | null; ipAddress?: string | null; allowedStoreId?: string | null },
 ) {
   return db.transaction(async (tx) => {
     const [current] = await tx
@@ -399,6 +498,7 @@ export async function updateAdminTask(
     if (!current) {
       throw new NotFoundError("Task not found");
     }
+    assertTaskStoreScope(current, actor.allowedStoreId);
 
     const nextSet: Partial<typeof adminTasks.$inferInsert> = {
       updated_at: new Date(),
@@ -408,12 +508,15 @@ export async function updateAdminTask(
       const nextAssignee = input.assignee_staff_id?.trim() || null;
       if (nextAssignee) {
         const [assigneeRow] = await tx
-          .select({ id: staff.id })
+          .select({ id: staff.id, store_id: staff.store_id })
           .from(staff)
           .where(eq(staff.id, nextAssignee))
           .limit(1);
         if (!assigneeRow) {
           throw new ValidationError("Assigned staff member does not exist");
+        }
+        if (actor.allowedStoreId && assigneeRow.store_id && assigneeRow.store_id !== actor.allowedStoreId) {
+          throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
         }
       }
       nextSet.assignee_staff_id = nextAssignee;
@@ -494,7 +597,7 @@ export async function updateAdminTask(
 
 export async function createDraftPoFromLowStockTask(
   taskId: string,
-  actor: { userId?: string | null; staffId?: string | null },
+  actor: { userId?: string | null; staffId?: string | null; allowedStoreId?: string | null },
 ) {
   const [task] = await db
     .select()
@@ -504,8 +607,26 @@ export async function createDraftPoFromLowStockTask(
   if (!task) {
     throw new NotFoundError("Task not found");
   }
+  assertTaskStoreScope(task, actor.allowedStoreId);
   if (task.task_type !== "low_stock" || task.source_type !== "inventory") {
     throw new ValidationError("Draft PO generation is only supported for low-stock tasks");
+  }
+
+  // Reuse the PO already generated from this task unless it was cancelled, so repeated
+  // clicks never create duplicate drafts.
+  const taskDetails = task.details && typeof task.details === "object"
+    ? (task.details as Record<string, unknown>)
+    : {};
+  const existingDraftId = typeof taskDetails.draft_po_id === "string" ? taskDetails.draft_po_id : null;
+  if (existingDraftId) {
+    const [existingPo] = await db
+      .select()
+      .from(posPurchaseOrders)
+      .where(eq(posPurchaseOrders.id, existingDraftId))
+      .limit(1);
+    if (existingPo && existingPo.status !== "cancelled") {
+      return { purchase_order: existingPo, deduplicated: true };
+    }
   }
 
   const [invRow] = await db
@@ -515,6 +636,9 @@ export async function createDraftPoFromLowStockTask(
     .limit(1);
   if (!invRow) {
     throw new NotFoundError("Inventory record not found");
+  }
+  if (actor.allowedStoreId && invRow.store_id !== actor.allowedStoreId) {
+    throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
   }
 
   const quoteRows = await db
@@ -532,22 +656,14 @@ export async function createDraftPoFromLowStockTask(
       ),
     );
 
-  const matchingQuotes = quoteRows
-    .filter((r) => !invRow.variant_id || !r.quote.variant_id || r.quote.variant_id === invRow.variant_id)
-    .sort((a, b) => {
-      if (Boolean(a.quote.is_preferred) !== Boolean(b.quote.is_preferred)) {
-        return a.quote.is_preferred ? -1 : 1;
-      }
-      const baseA = Number(a.quote.unit_price) / Math.max(1, Number(a.quote.pack_size || 1));
-      const baseB = Number(b.quote.unit_price) / Math.max(1, Number(b.quote.pack_size || 1));
-      return baseA - baseB;
-    });
-
-  if (matchingQuotes.length === 0) {
-    throw new ValidationError("No active supplier quote found for this low-stock SKU");
+  const chosen = selectBestEffectiveQuoteForLowStock(
+    quoteRows.map((r) => r.quote),
+    invRow.variant_id,
+  );
+  if (!chosen) {
+    throw new ValidationError("No active effective supplier quote found for this low-stock SKU");
   }
 
-  const chosen = matchingQuotes[0].quote;
   const neededUnits = Math.max(1, Number(invRow.low_stock_threshold || 5) * 2 - Number(invRow.stock || 0));
   const packSize = Math.max(1, Number(chosen.pack_size || 1));
   const moq = Math.max(1, Number(chosen.moq || 1));
@@ -555,12 +671,39 @@ export async function createDraftPoFromLowStockTask(
 
   let targetWarehouseId = invRow.warehouse_id ?? null;
   if (!targetWarehouseId) {
-    const [fallbackWh] = await db
+    const preferredStoreId = invRow.store_id ?? actor.allowedStoreId ?? null;
+    if (preferredStoreId) {
+      const [storeWh] = await db
+        .select({ warehouse_id: warehouses.id })
+        .from(stores)
+        .innerJoin(warehouses, eq(stores.warehouse_id, warehouses.id))
+        .where(
+          and(
+            eq(stores.id, preferredStoreId),
+            eq(warehouses.is_active, true),
+            ne(warehouses.type, "supplier"),
+          ),
+        )
+        .limit(1);
+      targetWarehouseId = storeWh?.warehouse_id ?? null;
+    }
+  }
+  if (!targetWarehouseId) {
+    const ownStoreId = invRow.store_id ?? actor.allowedStoreId ?? null;
+    const storeRows = await db
+      .select({ id: stores.id, warehouse_id: stores.warehouse_id })
+      .from(stores);
+    const foreignWarehouseIds = new Set(
+      storeRows
+        .filter((s) => s.warehouse_id && s.id !== ownStoreId)
+        .map((s) => s.warehouse_id as string),
+    );
+    const activeWhRows = await db
       .select({ id: warehouses.id })
       .from(warehouses)
-      .where(eq(warehouses.is_active, true))
-      .limit(1);
-    targetWarehouseId = fallbackWh?.id ?? null;
+      .where(and(eq(warehouses.is_active, true), ne(warehouses.type, "supplier")));
+    const safeWh = activeWhRows.find((w) => !foreignWarehouseIds.has(w.id));
+    targetWarehouseId = safeWh?.id ?? null;
   }
   if (!targetWarehouseId) {
     throw new ValidationError("No active destination warehouse found for draft purchase order");
@@ -574,6 +717,8 @@ export async function createDraftPoFromLowStockTask(
       status: "draft",
       currency: chosen.currency || "MZN",
       notes: `Auto-created from low-stock task ${task.id}`,
+      // Concurrent double-submits collapse onto one PO; a new key is used once the previous one is cancelled.
+      idempotency_key: `low-stock-po:${task.id}:${existingDraftId ?? "first"}`,
       items: [
         {
           product_id: invRow.product_id,
@@ -584,7 +729,11 @@ export async function createDraftPoFromLowStockTask(
         },
       ],
     },
-    { id: actor.userId ?? null, staffId: actor.staffId ?? null },
+    {
+      id: actor.userId ?? null,
+      staffId: actor.staffId ?? null,
+      allowedStoreId: actor.allowedStoreId ?? null,
+    },
   );
   if (!poResult || !poResult.order?.id) {
     throw new ValidationError("Failed to create draft purchase order from low-stock task");

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { errorResponse, requireStaffRole, requireUser } from "@/services/auth/auth-middleware";
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import {
   createWebPurchaseOrder,
   getSkuInTransitSummary,
@@ -11,6 +12,8 @@ import { ValidationError } from "@/lib/errors";
 export async function GET(request: Request) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { searchParams } = new URL(request.url);
 
     if (searchParams.get("summary") === "in_transit") {
@@ -18,6 +21,7 @@ export async function GET(request: Request) {
         productId: searchParams.get("product_id") || undefined,
         variantId: searchParams.has("variant_id") ? (searchParams.get("variant_id") || null) : undefined,
         warehouseId: searchParams.has("warehouse_id") ? (searchParams.get("warehouse_id") || null) : undefined,
+        allowedStoreId,
       });
       return NextResponse.json({ data });
     }
@@ -29,6 +33,7 @@ export async function GET(request: Request) {
       status: searchParams.get("status") || undefined,
       supplierId: searchParams.get("supplier_id") || undefined,
       locationId: searchParams.get("location_id") || undefined,
+      allowedStoreId,
       etaFrom: searchParams.get("eta_from") || undefined,
       etaTo: searchParams.get("eta_to") || undefined,
       overdueOnly: searchParams.get("view") === "overdue" || searchParams.get("overdue") === "1",
@@ -45,6 +50,7 @@ export async function POST(request: Request) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const body = (await request.json()) as Record<string, unknown>;
     if (!body.supplier_id) throw new ValidationError("supplier_id is required");
     if (!body.location_id) throw new ValidationError("location_id is required");
@@ -67,7 +73,7 @@ export async function POST(request: Request) {
         idempotency_key: idempotencyKey,
         items: (Array.isArray(body.items) ? body.items : []) as PurchaseOrderLineInput[],
       },
-      { id: user.id, staffId: user.staffId },
+      { id: user.id, staffId: user.staffId, allowedStoreId },
     );
 
     return NextResponse.json({ data: result }, { status: result.deduplicated ? 200 : 201 });
