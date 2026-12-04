@@ -4,16 +4,12 @@ import { parsePosJson, posApiErrorResponse } from "@/services/admin/pos-api-resp
 import { PosApiError } from "@/services/admin/pos-errors";
 import { transitionPickupFulfillment, type PickupFulfillmentStatus } from "@/services/admin/pos-order-query-service";
 import { requirePosOperatorSession } from "@/services/admin/pos-operator-session-service";
-import { requireUser } from "@/services/auth/auth-middleware";
+import { requirePosAccountUser } from "../../../_pos-account-auth";
 
-const POS_ACCOUNT_ROLES = new Set(["admin", "manager", "operator"]);
 const NEXT_PICKUP_STATES = new Set<PickupFulfillmentStatus>(["preparing", "ready", "picked_up"]);
 
 async function operator(request: NextRequest) {
-  const user = await requireUser(request);
-  if (!user.staffId || !user.role || !POS_ACCOUNT_ROLES.has(user.role)) {
-    throw new PosApiError("FORBIDDEN", "Insufficient permissions", 403);
-  }
+  const user = await requirePosAccountUser(request);
   return requirePosOperatorSession(request, user.id);
 }
 

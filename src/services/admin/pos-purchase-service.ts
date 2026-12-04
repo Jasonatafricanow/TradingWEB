@@ -10,11 +10,15 @@ import {
   inventoryTransactions,
   posPurchaseOrderItems,
   posPurchaseOrders,
+  posPurchaseReceiptItems,
+  posPurchaseReceipts,
   products,
   productVariants,
   stores,
   suppliers,
 } from "@/storage/database/shared/schema";
+import { formatCents, parseMoneyToCents } from "@/services/orders/order-money";
+import { parseStoreMetadata } from "./pos-store-config";
 import { enqueuePosAuditEvent, type EnqueuePosAuditEvent } from "./pos-audit-outbox-service";
 import { consumeApprovalToken } from "./pos-approval-service";
 import {
@@ -33,6 +37,7 @@ export interface PosPurchaseOrderRecord {
   supplierId?: string | null;
   storeId: string | null;
   locationId: string | null;
+  currency?: string;
   status: string;
   createdBy: string;
   receivedBy: string | null;
@@ -46,9 +51,12 @@ export interface PosPurchaseOrderItemRecord {
   purchaseOrderId: string;
   productId: string;
   variantId: string | null;
+  purchaseQty?: number;
   orderedQty: number;
   receivedQty: number;
   unitCost: string;
+  currency?: string;
+  lineTotal?: string | null;
   productTitle: string;
   variantTitle: string | null;
   sku: string | null;
@@ -62,7 +70,7 @@ interface PosPurchaseInventoryRecord {
 export interface PosPurchaseDependencies {
   transaction<T>(work: (tx: DbTx) => Promise<T>): Promise<T>;
   runIdempotent<T>(input: IdempotencyInput, work: () => Promise<T>, completion?: IdempotencyCompletion<T>): Promise<T>;
-  getStoreLocation(storeId: string, tx?: DbTx): Promise<{ storeId: string; warehouseId: string | null; active: boolean } | null>;
+  getStoreLocation(storeId: string, tx?: DbTx): Promise<{ storeId: string; warehouseId: string | null; active: boolean; currency?: string } | null>;
   validateActiveSupplier?(supplierId: string, tx: DbTx): Promise<{ id: string; name: string; active: boolean } | null>;
   validateProductVariant(productId: string, variantId: string | null, tx: DbTx): Promise<{
     productTitle: string; variantTitle: string | null; sku: string | null;
@@ -86,6 +94,26 @@ export interface PosPurchaseDependencies {
   }, tx: DbTx): Promise<void>;
   markItemsReceived(orderId: string, tx: DbTx): Promise<void>;
   markOrderReceived(orderId: string, receivedBy: string, receivedAt: Date, tx: DbTx): Promise<void>;
+  insertReceipt?(input: {
+    id: string;
+    purchaseOrderId: string;
+    receiptNumber: string;
+    warehouseId: string | null;
+    storeId: string | null;
+    idempotencyKey: string;
+    receivedBy: string;
+    approvedBy: string | null;
+    receivedAt: Date;
+    items: Array<{
+      id: string;
+      purchaseOrderItemId: string;
+      productId: string;
+      variantId: string | null;
+      acceptedQty: number;
+      unitCost: string;
+      inventoryTransactionId: string | null;
+    }>;
+  }, tx: DbTx): Promise<void>;
   consumeApprovalToken(token: string, operation: string, resourceHash: string, storeId: string, tx: DbTx): Promise<string>;
   enqueueAuditEvent: EnqueuePosAuditEvent;
   newId(): string;
@@ -101,6 +129,7 @@ function toOrder(row: typeof posPurchaseOrders.$inferSelect): PosPurchaseOrderRe
     supplierId: row.supplier_id ?? null,
     storeId: row.store_id,
     locationId: row.location_id,
+    currency: row.currency,
     status: row.status,
     createdBy: row.created_by,
     receivedBy: row.received_by,
@@ -170,10 +199,15 @@ const databasePurchaseDependencies: PosPurchaseDependencies = {
   runIdempotent,
   consumeApprovalToken,
   async getStoreLocation(storeId, tx) {
-    const query = (tx ?? db).select({ id: stores.id, warehouseId: stores.warehouse_id, status: stores.status })
+    const query = (tx ?? db).select({ id: stores.id, warehouseId: stores.warehouse_id, status: stores.status, metadata: stores.metadata })
       .from(stores).where(eq(stores.id, storeId));
     const [row] = tx ? await query.for("update").limit(1) : await query.limit(1);
-    return row ? { storeId: row.id, warehouseId: row.warehouseId, active: row.status === "active" } : null;
+    if (!row) return null;
+    const metadata = parseStoreMetadata(row.metadata);
+    const currency = typeof metadata.currency === "string" && metadata.currency.trim()
+      ? metadata.currency.trim().toUpperCase().slice(0, 8)
+      : "MZN";
+    return { storeId: row.id, warehouseId: row.warehouseId, active: row.status === "active", currency };
   },
   async validateActiveSupplier(supplierId, tx) {
     const [row] = await tx.select({ id: suppliers.id, name: suppliers.name, active: suppliers.is_active })
@@ -184,7 +218,14 @@ const databasePurchaseDependencies: PosPurchaseDependencies = {
     const [product] = await tx.select({ title: products.title, sku: products.barcode })
       .from(products).where(eq(products.id, productId)).limit(1);
     if (!product) return null;
-    if (variantId === null) return { productTitle: product.title, variantTitle: null, sku: product.sku ?? null };
+    if (variantId === null) {
+      const [anyVariant] = await tx.select({ id: productVariants.id })
+        .from(productVariants).where(eq(productVariants.product_id, productId)).limit(1);
+      if (anyVariant) {
+        throw new PosApiError("VARIANT_REQUIRED", "variant_id is required when the product has variants", 400);
+      }
+      return { productTitle: product.title, variantTitle: null, sku: product.sku ?? null };
+    }
     const [variant] = await tx.select({ title: productVariants.title, sku: productVariants.sku })
       .from(productVariants).where(and(
         eq(productVariants.id, variantId),
@@ -223,6 +264,7 @@ const databasePurchaseDependencies: PosPurchaseDependencies = {
       supplier_id: order.supplierId ?? null,
       store_id: order.storeId,
       location_id: order.locationId,
+      currency: order.currency ?? "MZN",
       status: order.status,
       created_by: order.createdBy,
       received_by: order.receivedBy,
@@ -237,6 +279,9 @@ const databasePurchaseDependencies: PosPurchaseDependencies = {
       purchase_order_id: item.purchaseOrderId,
       product_id: item.productId,
       variant_id: item.variantId,
+      purchase_qty: item.purchaseQty ?? item.orderedQty,
+      currency: item.currency ?? "MZN",
+      line_total: item.lineTotal ?? formatCents(parseMoneyToCents(item.unitCost) * item.orderedQty),
       ordered_qty: item.orderedQty,
       received_qty: item.receivedQty,
       unit_cost: item.unitCost,
@@ -310,6 +355,35 @@ const databasePurchaseDependencies: PosPurchaseDependencies = {
       received_by: receivedBy,
       received_at: receivedAt,
     }).where(and(eq(posPurchaseOrders.id, orderId), eq(posPurchaseOrders.status, "ordered")));
+  },
+  async insertReceipt(input, tx) {
+    await tx.insert(posPurchaseReceipts).values({
+      id: input.id,
+      purchase_order_id: input.purchaseOrderId,
+      receipt_number: input.receiptNumber,
+      warehouse_id: input.warehouseId,
+      store_id: input.storeId,
+      status: "completed",
+      idempotency_key: input.idempotencyKey,
+      received_by: input.receivedBy,
+      approved_by: input.approvedBy,
+      notes: "POS full receipt",
+      received_at: input.receivedAt,
+      created_at: input.receivedAt,
+    });
+    if (input.items.length > 0) {
+      await tx.insert(posPurchaseReceiptItems).values(input.items.map((item) => ({
+        id: item.id,
+        receipt_id: input.id,
+        purchase_order_item_id: item.purchaseOrderItemId,
+        product_id: item.productId,
+        variant_id: item.variantId,
+        accepted_qty: item.acceptedQty,
+        rejected_qty: 0,
+        unit_cost: item.unitCost,
+        inventory_transaction_id: item.inventoryTransactionId,
+      })));
+    }
   },
   enqueueAuditEvent: enqueuePosAuditEvent,
   newId: randomUUID,
@@ -405,7 +479,8 @@ export async function createPosPurchaseOrder(
     storeId: input.store_id,
     requestHash,
   }, () => dependencies.transaction(async (tx) => {
-    await requireStoreLocation(input.store_id, input.location_id, dependencies, tx);
+    const storeLocation = await requireStoreLocation(input.store_id, input.location_id, dependencies, tx);
+    const orderCurrency = storeLocation.currency ?? "MZN";
     let resolvedSupplierName = input.supplier;
     const resolvedSupplierId = input.supplier_id ?? null;
     if (resolvedSupplierId && dependencies.validateActiveSupplier) {
@@ -426,6 +501,7 @@ export async function createPosPurchaseOrder(
       supplierId: resolvedSupplierId,
       storeId: input.store_id,
       locationId: input.location_id,
+      currency: orderCurrency,
       status: "ordered",
       createdBy: input.operator.staffId,
       receivedBy: null,
@@ -439,14 +515,18 @@ export async function createPosPurchaseOrder(
       if (!product) {
         throw new PosApiError("PRODUCT_VARIANT_MISMATCH", "Product does not exist or variant does not belong to product", 400);
       }
+      const lineTotal = formatCents(parseMoneyToCents(item.unit_cost) * item.ordered_qty);
       items.push({
         id: dependencies.newId(),
         purchaseOrderId: order.id,
         productId: item.product_id,
         variantId: item.variant_id,
+        purchaseQty: item.ordered_qty,
         orderedQty: item.ordered_qty,
         receivedQty: 0,
         unitCost: item.unit_cost,
+        currency: orderCurrency,
+        lineTotal,
         ...product,
       });
     }
@@ -498,6 +578,14 @@ export async function receivePosPurchaseOrder(
     await requireStoreLocation(order.storeId, order.locationId, dependencies, tx);
     const items = await dependencies.lockItems(order.id, tx);
     if (items.length === 0) throw new PosApiError("PURCHASE_ORDER_EMPTY", "Purchase order has no items", 409);
+    const receiptItems: Array<{
+      purchaseOrderItemId: string;
+      productId: string;
+      variantId: string | null;
+      acceptedQty: number;
+      unitCost: string;
+      inventoryTransactionId: string;
+    }> = [];
     for (const item of items) {
       if (item.receivedQty !== 0) {
         throw new PosApiError("PARTIAL_RECEIPT_UNSUPPORTED", "Partial receipts are not supported", 409);
@@ -522,8 +610,9 @@ export async function receivePosPurchaseOrder(
       }
       const afterStock = inventoryRow.stock + item.orderedQty;
       await dependencies.updateInventory(inventoryRow.id, afterStock, tx);
+      const txId = dependencies.newId();
       await dependencies.insertInventoryTransaction({
-        id: dependencies.newId(),
+        id: txId,
         productId: item.productId,
         variantId: item.variantId,
         inventoryId: inventoryRow.id,
@@ -536,10 +625,37 @@ export async function receivePosPurchaseOrder(
         referenceType: "purchase_order",
         referenceId: order.id,
       }, tx);
+      receiptItems.push({
+        purchaseOrderItemId: item.id,
+        productId: item.productId,
+        variantId: item.variantId,
+        acceptedQty: item.orderedQty,
+        unitCost: item.unitCost,
+        inventoryTransactionId: txId,
+      });
     }
     const receivedAt = dependencies.now();
     await dependencies.markItemsReceived(order.id, tx);
     await dependencies.markOrderReceived(order.id, input.operator.staffId, receivedAt, tx);
+    if (dependencies.insertReceipt) {
+      const receiptId = dependencies.newId();
+      const dateStr = receivedAt.toISOString().slice(0, 10).replaceAll("-", "");
+      await dependencies.insertReceipt({
+        id: receiptId,
+        purchaseOrderId: order.id,
+        receiptNumber: `RCV-${dateStr}-${receiptId.replaceAll("-", "").slice(0, 8).toUpperCase()}`,
+        warehouseId: order.locationId,
+        storeId: order.storeId,
+        idempotencyKey: input.idempotency_key,
+        receivedBy: input.operator.staffId,
+        approvedBy,
+        receivedAt,
+        items: receiptItems.map((line) => ({
+          id: dependencies.newId(),
+          ...line,
+        })),
+      }, tx);
+    }
     const receivedOrder: PosPurchaseOrderRecord = {
       ...order,
       status: "received",

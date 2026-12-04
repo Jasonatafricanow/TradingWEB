@@ -2,6 +2,7 @@ import { asc, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { paymentMethods, stores } from "@/storage/database/shared/schema";
+import { parseStoreMetadata } from "./pos-store-config";
 
 export class PosBootstrapError extends Error {
   constructor(public readonly code: string, public readonly status: number) {
@@ -11,9 +12,7 @@ export class PosBootstrapError extends Error {
 }
 
 function metadataObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
+  return parseStoreMetadata(value);
 }
 
 export async function getPosBootstrap(storeId: string) {

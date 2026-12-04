@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
-import { listStaff } from "@/services/admin/staff-service"
+import { getStaffById } from "@/services/admin/staff-service"
 import { grantedSections } from "@/lib/admin-sections"
 import { loadManagerGrant } from "@/services/admin/role-permissions-service"
 
@@ -12,9 +12,7 @@ export async function GET(request: Request) {
   try {
     await requireStaffRole(request, ['admin', 'manager', 'operator', 'support']);
     const user = await requireUser(request);
-    const result = await listStaff();
-    const staffList = result.data || [];
-    const me = staffList.find((staffMember: Record<string, unknown>) => staffMember.email === user.email);
+    const me = user.staffId ? await getStaffById(user.staffId) : null;
     // Managers see exactly the sections an admin granted (role-permissions).
     const sections = user.role === 'manager' ? grantedSections(await loadManagerGrant()) : undefined;
     return NextResponse.json({

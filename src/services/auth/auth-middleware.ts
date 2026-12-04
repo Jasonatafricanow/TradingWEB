@@ -41,14 +41,28 @@ export async function requireUser(request: Request): Promise<AuthenticatedUser> 
 export async function requireStaffRole(request: Request, allowedRoles: string[]): Promise<void> {
   try {
     const user = await requireUser(request)
+    const hasStaffIdentity = Boolean(user.staffId) || (IS_DEMO_MODE && process.env.NODE_ENV !== "production")
+    if (user.role === "manager") {
+      // For section-governed admin API routes, manager access is strictly controlled
+      // by role-permissions grants, never bypassed by hardcoded "manager" in allowedRoles.
+      const { sectionForApiPath } = await import("@/lib/admin-sections")
+      const pathname = new URL(request.url).pathname
+      const section = sectionForApiPath(pathname)
+      if (section !== null) {
+        if (hasStaffIdentity && await managerGrantCovers(request)) {
+          return
+        }
+        throw new AuthError("Insufficient permissions", 403)
+      }
+      if (hasStaffIdentity && allowedRoles.includes("manager")) {
+        return
+      }
+      throw new AuthError("Insufficient permissions", 403)
+    }
     if (IS_DEMO_MODE && process.env.NODE_ENV !== "production" && user.role && allowedRoles.includes(user.role)) {
       return
     }
     if (user.staffId && user.role && allowedRoles.includes(user.role)) {
-      return
-    }
-    // Managers get the admin sections an admin granted them (role-permissions).
-    if (user.staffId && user.role === "manager" && await managerGrantCovers(request)) {
       return
     }
     throw new AuthError("Insufficient permissions", 403)
@@ -58,7 +72,7 @@ export async function requireStaffRole(request: Request, allowedRoles: string[])
   }
 }
 
-async function managerGrantCovers(request: Request): Promise<boolean> {
+export async function managerGrantCovers(request: Request): Promise<boolean> {
   const { managerMayUse } = await import("@/lib/admin-sections")
   const { loadManagerGrant } = await import("@/services/admin/role-permissions-service")
   const pathname = new URL(request.url).pathname

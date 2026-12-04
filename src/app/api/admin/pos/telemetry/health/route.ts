@@ -4,14 +4,13 @@ import { db } from "@/lib/db";
 import { posApiErrorResponse } from "@/services/admin/pos-api-response";
 import { PosApiError } from "@/services/admin/pos-errors";
 import { getPosTelemetryHealth } from "@/services/admin/pos-telemetry-service";
-import { requireUser } from "@/services/auth/auth-middleware";
+import { requirePosAccountUser } from "../../_pos-account-auth";
+
+const HEALTH_ROLES = new Set(["admin", "manager"]);
 
 export async function GET(request: NextRequest) {
   try {
-    const user = await requireUser(request);
-    if (!user.staffId || !user.role || !["admin", "manager"].includes(user.role)) {
-      throw new PosApiError("FORBIDDEN", "Manager permission required", 403);
-    }
+    const user = await requirePosAccountUser(request, HEALTH_ROLES);
     const storeId = request.nextUrl.searchParams.get("store_id")?.trim();
     if (!storeId) throw new PosApiError("TELEMETRY_STORE_REQUIRED", "store_id is required", 400);
     if (user.role !== "admin") {

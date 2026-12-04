@@ -2,6 +2,9 @@ import { db } from '@/lib/db';
 import { auditLogs } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 import { IS_DEMO_MODE } from '@/config/constants';
+import { API_MESSAGES } from '@/lib/api-messages';
+import { AppError, ForbiddenError } from '@/lib/errors';
+import { AuthError } from '@/services/auth/auth-middleware';
 
 // 模拟日志数据
 const MOCK_LOGS: any[] = [];
@@ -62,6 +65,14 @@ export async function logActionSafely(params: AuditEntry) {
   }
 }
 
+const GLOBAL_GOVERNANCE_ENTITY_TYPES = new Set([
+  'staff',
+  'role',
+  'site_settings',
+  'settings',
+  'store',
+]);
+
 export async function listAuditLogs(opts?: {
   search?: string
   action?: string
@@ -69,16 +80,25 @@ export async function listAuditLogs(opts?: {
   entityId?: string
   page?: number
   limit?: number
+  allowedStoreId?: string | null
 }) {
   const page = opts?.page || 1;
   const limit = opts?.limit || 50;
   const offset = (page - 1) * limit;
 
   try {
+    const allowedStoreId = opts?.allowedStoreId ?? null;
+    if (allowedStoreId && opts?.entityType && GLOBAL_GOVERNANCE_ENTITY_TYPES.has(opts.entityType)) {
+      throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+    }
+
     if (IS_DEMO_MODE) {
       ensureMockSeeded();
       let filtered = [...MOCK_LOGS];
 
+      if (allowedStoreId) {
+        filtered = filtered.filter((l) => !GLOBAL_GOVERNANCE_ENTITY_TYPES.has(String(l.entity_type || '')));
+      }
       if (opts?.search) {
         const q = opts.search.toLowerCase();
         filtered = filtered.filter((l) =>
@@ -105,9 +125,174 @@ export async function listAuditLogs(opts?: {
       return { data, total, page, limit, error: null };
     }
 
+    if (allowedStoreId && opts?.entityId) {
+      if (opts.entityType === 'purchase_order') {
+        const [poRows] = await db.$client.execute(
+          'SELECT store_id FROM pos_purchase_orders WHERE id = ? LIMIT 1',
+          [opts.entityId],
+        );
+        const row = (poRows as Array<{ store_id?: string | null }>)[0];
+        if (row && row.store_id !== allowedStoreId) {
+          throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+        }
+      } else if (opts.entityType === 'order') {
+        const [orderRows] = await db.$client.execute(
+          'SELECT store_id FROM orders WHERE id = ? LIMIT 1',
+          [opts.entityId],
+        );
+        const row = (orderRows as Array<{ store_id?: string | null }>)[0];
+        if (row && row.store_id !== allowedStoreId) {
+          throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+        }
+      } else if (opts.entityType === 'admin_task') {
+        const [taskRows] = await db.$client.execute(
+          'SELECT store_id, task_type FROM admin_tasks WHERE id = ? LIMIT 1',
+          [opts.entityId],
+        );
+        const row = (taskRows as Array<{ store_id?: string | null; task_type?: string | null }>)[0];
+        if (row && row.store_id !== allowedStoreId && !(row.store_id == null && row.task_type === 'missing_info')) {
+          throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+        }
+      } else if (opts.entityType === 'inventory') {
+        const [invRows] = await db.$client.execute(
+          'SELECT store_id FROM inventory WHERE id = ? LIMIT 1',
+          [opts.entityId],
+        );
+        const row = (invRows as Array<{ store_id?: string | null }>)[0];
+        if (row && row.store_id !== allowedStoreId) {
+          throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+        }
+      } else if (opts.entityType === 'shift') {
+        const [shiftRows] = await db.$client.execute(
+          'SELECT store_id FROM pos_shifts WHERE id = ? LIMIT 1',
+          [opts.entityId],
+        );
+        const row = (shiftRows as Array<{ store_id?: string | null }>)[0];
+        if (row && row.store_id !== allowedStoreId) {
+          throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+        }
+      } else if (opts.entityType === 'exchange') {
+        const [exchangeRows] = await db.$client.execute(
+          'SELECT store_id FROM pos_exchanges WHERE id = ? LIMIT 1',
+          [opts.entityId],
+        );
+        const row = (exchangeRows as Array<{ store_id?: string | null }>)[0];
+        if (row && row.store_id !== allowedStoreId) {
+          throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+        }
+      } else if (opts.entityType === 'refund') {
+        const [refundRows] = await db.$client.execute(
+          'SELECT o.store_id FROM refunds r INNER JOIN orders o ON o.id = r.order_id WHERE r.id = ? LIMIT 1',
+          [opts.entityId],
+        );
+        const row = (refundRows as Array<{ store_id?: string | null }>)[0];
+        if (row && row.store_id !== allowedStoreId) {
+          throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
+        }
+      }
+    }
+
     // Production mode
     const whereParts: string[] = [];
     const params: Array<string | number> = [];
+
+    if (allowedStoreId) {
+      whereParts.push(`(
+        (a.entity_type = 'purchase_order' AND EXISTS (
+          SELECT 1 FROM pos_purchase_orders po
+          WHERE po.id COLLATE utf8mb4_unicode_ci = a.entity_id COLLATE utf8mb4_unicode_ci
+            AND po.store_id COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+        ))
+        OR (a.entity_type = 'order' AND EXISTS (
+          SELECT 1 FROM orders o
+          WHERE o.id COLLATE utf8mb4_unicode_ci = a.entity_id COLLATE utf8mb4_unicode_ci
+            AND o.store_id COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+        ))
+        OR (a.entity_type = 'admin_task' AND EXISTS (
+          SELECT 1 FROM admin_tasks t
+          WHERE t.id COLLATE utf8mb4_unicode_ci = a.entity_id COLLATE utf8mb4_unicode_ci
+            AND (t.store_id COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci OR (t.store_id IS NULL AND t.task_type = 'missing_info'))
+        ))
+        OR (a.entity_type = 'inventory' AND EXISTS (
+          SELECT 1 FROM inventory inv
+          WHERE inv.id COLLATE utf8mb4_unicode_ci = a.entity_id COLLATE utf8mb4_unicode_ci
+            AND inv.store_id COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+        ))
+        OR (a.entity_type = 'purchase_receipt' AND EXISTS (
+          SELECT 1 FROM pos_purchase_receipts pr
+          INNER JOIN pos_purchase_orders po ON po.id COLLATE utf8mb4_unicode_ci = pr.purchase_order_id COLLATE utf8mb4_unicode_ci
+          WHERE pr.id COLLATE utf8mb4_unicode_ci = a.entity_id COLLATE utf8mb4_unicode_ci
+            AND po.store_id COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+        ))
+        OR (a.entity_type = 'supplier' AND a.action LIKE 'supplier_invoice.%' AND EXISTS (
+          SELECT 1 FROM pos_purchase_orders po
+          WHERE po.id COLLATE utf8mb4_unicode_ci = JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.purchase_order_id')) COLLATE utf8mb4_unicode_ci
+            AND po.store_id COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+        ))
+        OR (a.entity_type = 'supplier_invoice' AND EXISTS (
+          SELECT 1 FROM supplier_invoices si
+          INNER JOIN pos_purchase_orders po ON po.id COLLATE utf8mb4_unicode_ci = si.purchase_order_id COLLATE utf8mb4_unicode_ci
+          WHERE si.id COLLATE utf8mb4_unicode_ci = a.entity_id COLLATE utf8mb4_unicode_ci
+            AND po.store_id COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+        ))
+        OR (a.entity_type = 'shift' AND (
+          JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.store_id')) COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+          OR EXISTS (
+            SELECT 1 FROM pos_shifts sh
+            WHERE sh.id COLLATE utf8mb4_unicode_ci = a.entity_id COLLATE utf8mb4_unicode_ci
+              AND sh.store_id COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+          )
+        ))
+        OR (a.entity_type = 'exchange' AND (
+          JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.store_id')) COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+          OR EXISTS (
+            SELECT 1 FROM pos_exchanges ex
+            WHERE ex.id COLLATE utf8mb4_unicode_ci = a.entity_id COLLATE utf8mb4_unicode_ci
+              AND ex.store_id COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+          )
+        ))
+        OR (a.entity_type = 'refund' AND (
+          JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.store_id')) COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+          OR EXISTS (
+            SELECT 1 FROM refunds r
+            INNER JOIN orders o ON o.id COLLATE utf8mb4_unicode_ci = r.order_id COLLATE utf8mb4_unicode_ci
+            WHERE r.id COLLATE utf8mb4_unicode_ci = a.entity_id COLLATE utf8mb4_unicode_ci
+              AND o.store_id COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+          )
+        ))
+        OR (a.entity_type = 'inventory_adjustment' AND (
+          JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.store_id')) COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+        ))
+        OR (a.entity_type = 'pos_telemetry' AND (
+          JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.store_id')) COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci
+        ))
+        OR (
+          COALESCE(a.entity_type, '') NOT IN (
+            'purchase_order', 'order', 'admin_task', 'inventory', 'purchase_receipt', 'supplier_invoice',
+            'shift', 'exchange', 'refund', 'inventory_adjustment', 'pos_telemetry',
+            'staff', 'role', 'site_settings', 'settings', 'store'
+          )
+          AND NOT (a.entity_type = 'supplier' AND a.action LIKE 'supplier_invoice.%')
+        )
+      )`);
+      params.push(
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+        allowedStoreId,
+      );
+    }
 
     if (opts?.search) {
       const q = `%${opts.search}%`;
@@ -184,6 +369,9 @@ export async function listAuditLogs(opts?: {
 
     return { data, total, page, limit, error: null };
   } catch (error) {
+    if (error instanceof AppError || error instanceof AuthError) {
+      throw error;
+    }
     // Fallback to demo mock on DB error
     if (IS_DEMO_MODE) {
       ensureMockSeeded();

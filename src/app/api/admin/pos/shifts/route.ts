@@ -4,16 +4,11 @@ import { parsePosJson, posApiErrorResponse } from "@/services/admin/pos-api-resp
 import { PosApiError } from "@/services/admin/pos-errors";
 import { requirePosOperatorSession } from "@/services/admin/pos-operator-session-service";
 import { openShift } from "@/services/admin/pos-shift-service";
-import { requireUser } from "@/services/auth/auth-middleware";
-
-const POS_ACCOUNT_ROLES = new Set(["admin", "manager", "operator"]);
+import { requirePosAccountUser } from "../_pos-account-auth";
 
 export async function POST(request: NextRequest) {
   try {
-    const user = await requireUser(request);
-    if (!user.staffId || !user.role || !POS_ACCOUNT_ROLES.has(user.role)) {
-      throw new PosApiError("FORBIDDEN", "Insufficient permissions", 403);
-    }
+    const user = await requirePosAccountUser(request);
     const operator = await requirePosOperatorSession(request, user.id);
     const body = await parsePosJson(request);
     if (typeof body.opening_float !== "string") {

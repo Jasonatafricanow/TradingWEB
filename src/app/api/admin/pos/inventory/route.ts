@@ -2,18 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { listPosInventory } from "@/services/admin/inventory-service";
 import { posApiErrorResponse } from "@/services/admin/pos-api-response";
-import { PosApiError } from "@/services/admin/pos-errors";
 import { requirePosOperatorSession } from "@/services/admin/pos-operator-session-service";
-import { requireUser } from "@/services/auth/auth-middleware";
-
-const POS_ACCOUNT_ROLES = new Set(["admin", "manager", "operator"]);
+import { requirePosAccountUser } from "../_pos-account-auth";
 
 export async function GET(request: NextRequest) {
   try {
-    const user = await requireUser(request);
-    if (!user.staffId || !user.role || !POS_ACCOUNT_ROLES.has(user.role)) {
-      throw new PosApiError("FORBIDDEN", "Insufficient permissions", 403);
-    }
+    const user = await requirePosAccountUser(request);
     const operator = await requirePosOperatorSession(request, user.id);
     return NextResponse.json({ data: await listPosInventory({ operator }) });
   } catch (error) {

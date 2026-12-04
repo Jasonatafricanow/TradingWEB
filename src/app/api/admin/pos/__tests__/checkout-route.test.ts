@@ -6,12 +6,16 @@ const mocks = vi.hoisted(() => ({
   requireUser: vi.fn(),
   requirePosOperatorSession: vi.fn(),
   posCheckout: vi.fn(),
+  loadManagerGrant: vi.fn(),
 }));
 
 vi.mock("@/services/auth/auth-middleware", () => ({
   requireUser: mocks.requireUser,
   requireStaffRole: vi.fn(),
   errorResponse: (error: unknown) => Response.json({ error: String(error) }, { status: 500 }),
+}));
+vi.mock("@/services/admin/role-permissions-service", () => ({
+  loadManagerGrant: mocks.loadManagerGrant,
 }));
 vi.mock("@/services/admin/pos-operator-session-service", () => ({
   requirePosOperatorSession: mocks.requirePosOperatorSession,
@@ -68,6 +72,7 @@ beforeEach(() => {
     permissions: ["checkout"],
   });
   mocks.posCheckout.mockResolvedValue({ id: "order-1", source: "pos", total: "10.00" });
+  mocks.loadManagerGrant.mockResolvedValue({ all: false, sections: ["pos"] });
 });
 
 describe("POST /api/admin/pos/checkout", () => {
@@ -133,7 +138,7 @@ describe("POST /api/admin/pos/checkout", () => {
     }));
   });
 
-  it("allows a manager account to operate the POS", async () => {
+  it("allows a manager account granted pos to operate the POS", async () => {
     mocks.requireUser.mockResolvedValueOnce({
       id: "user-1",
       email: "manager@example.test",
@@ -143,5 +148,19 @@ describe("POST /api/admin/pos/checkout", () => {
     const { POST } = await import("../checkout/route");
     const response = await POST(request() as never);
     expect(response.status).toBe(201);
+  });
+
+  it("blocks a manager account whose pos grant was revoked", async () => {
+    mocks.requireUser.mockResolvedValueOnce({
+      id: "user-1",
+      email: "manager@example.test",
+      role: "manager",
+      staffId: "staff-1",
+    });
+    mocks.loadManagerGrant.mockResolvedValueOnce({ all: false, sections: ["orders"] });
+    const { POST } = await import("../checkout/route");
+    const response = await POST(request() as never);
+    expect(response.status).toBe(403);
+    expect(mocks.posCheckout).not.toHaveBeenCalled();
   });
 });

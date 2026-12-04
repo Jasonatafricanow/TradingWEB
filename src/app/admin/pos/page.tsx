@@ -205,9 +205,10 @@ export default function PosPage() {
       throw new Error(json.error?.message || "结账失败，请核对服务端报价和支付金额");
     }
     const order = json.data as PosOrderDto;
+    const forwardedPhone = request.note?.trim() || customerPhone.trim() || null;
     setReceipt({ order_no: order.order_no, created_at: order.created_at, store: { id: storeId, name: stores.find(store => store.id === storeId)?.name || storeId },
       items: order.items.map(item => ({ title: item.name, sku: item.sku, quantity: item.quantity, unit_price: item.unit_price, subtotal: (Number(item.unit_price) * item.quantity).toFixed(2) })),
-      subtotal: order.subtotal, discount_amount: order.discount_total, total_amount: order.total, currency: request.currency, payment_method: request.payments[0].label, customer_phone: null });
+      subtotal: order.subtotal, discount_amount: order.discount_total, total_amount: order.total, currency: request.currency, payment_method: request.payments[0].label, customer_phone: forwardedPhone });
     pendingRequest.current = null; setApprovalHash(null); setCart([]); setCustomerPhone(""); setDiscount("");
     toast.success(`订单 ${order.order_no} 已完成`);
   };
@@ -217,7 +218,8 @@ export default function PosPage() {
     if (!cart.length || total <= 0 || discountNum > subtotal) { toast.error(t("pos.check_cart_total")); return; }
     setCheckingOut(true);
     try {
-      const payload = { store_id: storeId, staff_id: operatorId, customer_id: null, currency: bootstrap.currency, note: null,
+      const normalizedPhone = customerPhone.trim() || null;
+      const payload = { store_id: storeId, staff_id: operatorId, customer_id: null, currency: bootstrap.currency, note: normalizedPhone,
         fulfillment: { method: "in_store" as const }, items: cart.map(line => ({ product_id: line.product_id, variant_id: line.variant_id, quantity: line.quantity, line_discount: "0.00" })),
         order_discount: discountNum.toFixed(2), pricing_preview: { subtotal: subtotal.toFixed(2), discount: discountNum.toFixed(2), tax: tax.toFixed(2), total: total.toFixed(2) }, pricing_version: bootstrap.pricing_version,
         payments: [{ method: paymentMethod, label: bootstrap.payment_methods.find(method => method.code === paymentMethod)?.label || paymentMethod, amount: total.toFixed(2), reference: null }] };

@@ -13,7 +13,7 @@ export const GRANTABLE_SECTIONS = [
   "customers", "memberships", "wallets",
   "coupons", "affiliates", "notifications", "promotions",
   "stores", "warehouses", "suppliers", "purchase-orders", "inventory", "shipments", "shipping-templates",
-  "media", "email-templates", "imports", "redirects", "seed",
+  "media", "email-templates", "imports", "redirects",
   "staff", "audit-logs", "settings", "version",
 ] as const;
 
@@ -53,7 +53,6 @@ const API_SEGMENT_SECTION: Record<string, AdminSection> = {
   reviews: "reviews",
   sales: "sales",
   search: "dashboard",
-  seed: "seed",
   settings: "settings",
   shipments: "shipments",
   "shipping-templates": "shipping-templates",
