@@ -5,11 +5,14 @@ import {
   productVariants,
   products,
 } from "@/storage/database/shared/schema";
-import { eq, or } from "drizzle-orm";
+import { eq, inArray, or } from "drizzle-orm";
 import { API_MESSAGES } from "@/lib/api-messages";
 import { NotFoundError, ValidationError } from "@/lib/errors";
+import { isAllowedImageUrl } from "@/lib/image-url";
 import { logAction } from "@/services/admin/audit-service";
 import { deleteMediaStorageObject } from "@/services/media/media-storage";
+
+type DbLike = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export interface MediaReferenceItem {
   entity_type: "product_cover" | "product_gallery" | "product_variant";
@@ -42,21 +45,24 @@ function normalizeMatchCandidates(url: string, filename?: string | null): string
   return Array.from(candidates).filter(Boolean);
 }
 
-export async function findMediaReferences(input: {
-  url: string;
-  filename?: string | null;
-}): Promise<MediaReferenceItem[]> {
+export async function findMediaReferences(
+  input: {
+    url: string;
+    filename?: string | null;
+  },
+  dbLike: DbLike = db,
+): Promise<MediaReferenceItem[]> {
   const candidates = normalizeMatchCandidates(input.url, input.filename);
   if (candidates.length === 0) return [];
   const candidateSet = new Set(candidates);
   const refs: MediaReferenceItem[] = [];
 
   const [productRows, galleryRows, variantRows] = await Promise.all([
-    db
+    dbLike
       .select({ id: products.id, title: products.title, image_key: products.image_key })
       .from(products)
       .where(or(...candidates.map((c) => eq(products.image_key, c)))),
-    db
+    dbLike
       .select({
         id: productImages.id,
         product_id: productImages.product_id,
@@ -74,7 +80,7 @@ export async function findMediaReferences(input: {
           ]),
         ),
       ),
-    db
+    dbLike
       .select({
         id: productVariants.id,
         product_id: productVariants.product_id,
@@ -141,34 +147,47 @@ export async function attachMediaUsageCounts<
     return rows.map((row) => ({ ...row, usage_count: 0 }));
   }
 
-  const [coverCounts, galleryCounts, variantCounts] = await Promise.all([
-    db.$client.execute(
-      "SELECT image_key AS val, COUNT(*) AS cnt FROM products WHERE image_key IS NOT NULL GROUP BY image_key",
-    ),
-    db.$client.execute(
-      "SELECT src AS val, COUNT(*) AS cnt FROM product_images WHERE src IS NOT NULL GROUP BY src",
-    ),
-    db.$client.execute(
-      "SELECT image AS val, COUNT(*) AS cnt FROM product_variants WHERE image IS NOT NULL GROUP BY image",
-    ),
+  const allUrlList = Array.from(allUrls);
+  const [coverRows, galleryRows, variantRows] = await Promise.all([
+    db
+      .select({ id: products.id, image_key: products.image_key })
+      .from(products)
+      .where(inArray(products.image_key, allUrlList)),
+    db
+      .select({
+        id: productImages.id,
+        src: productImages.src,
+        original_url: productImages.original_url,
+      })
+      .from(productImages)
+      .where(
+        or(
+          inArray(productImages.src, allUrlList),
+          inArray(productImages.original_url, allUrlList),
+        ),
+      ),
+    db
+      .select({ id: productVariants.id, image: productVariants.image })
+      .from(productVariants)
+      .where(inArray(productVariants.image, allUrlList)),
   ]);
 
-  const countsMap = new Map<string, number>();
-  const addRows = (raw: unknown) => {
-    for (const entry of (raw as Array<{ val?: string; cnt?: number | string }>) || []) {
-      const val = String(entry.val || "").trim();
-      if (!val || !allUrls.has(val)) continue;
-      countsMap.set(val, (countsMap.get(val) || 0) + Number(entry.cnt || 0));
-    }
-  };
-  addRows(coverCounts[0]);
-  addRows(galleryCounts[0]);
-  addRows(variantCounts[0]);
-
   return rows.map((row, idx) => {
+    const candidateSet = new Set(urlGroups[idx]);
     let usage = 0;
-    for (const key of urlGroups[idx]) {
-      usage += countsMap.get(key) || 0;
+    for (const cover of coverRows) {
+      if (cover.image_key && candidateSet.has(cover.image_key)) usage += 1;
+    }
+    for (const gallery of galleryRows) {
+      if (
+        (gallery.src && candidateSet.has(gallery.src)) ||
+        (gallery.original_url && candidateSet.has(gallery.original_url))
+      ) {
+        usage += 1;
+      }
+    }
+    for (const variant of variantRows) {
+      if (variant.image && candidateSet.has(variant.image)) usage += 1;
     }
     return { ...row, usage_count: usage };
   });
@@ -206,6 +225,9 @@ export async function replaceAndOptionalDeleteMedia(input: {
 
   if (!nextUrl) {
     throw new ValidationError(API_MESSAGES.mediaReplacementNotFound);
+  }
+  if (!isAllowedImageUrl(nextUrl, true)) {
+    throw new ValidationError(API_MESSAGES.invalidImageUrl);
   }
 
   const candidates = normalizeMatchCandidates(source.url, source.filename);

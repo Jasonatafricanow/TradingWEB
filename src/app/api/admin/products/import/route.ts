@@ -9,7 +9,7 @@ import { eq, inArray } from "drizzle-orm";
 import { API_MESSAGES, IMPORT_MESSAGES } from "@/lib/api-messages";
 import { logActionSafely } from "@/services/admin/audit-service";
 
-const PRODUCT_STATUSES = new Set(["active", "inactive"]);
+const PRODUCT_STATUSES = new Set(["active", "inactive", "sold"]);
 // Plain decimal only: "1.234,56" would otherwise parse as 1.234 and silently misprice.
 const DECIMAL_PATTERN = /^\d+(\.\d{1,4})?$/;
 
@@ -165,32 +165,79 @@ function parseVariants(raw: string, fallbackPrice: number): ParsedVariant[] {
   });
 }
 
-function mapRawImportRow(rawRow: Record<string, unknown>): ImportProduct {
+const IMPORT_FIELD_ALIASES = {
+  product_id: ["product_id", "Product_ID", "Product ID", "id"],
+  title: ["title", "Title"],
+  title_en: ["title_en", "Title_EN", "Title EN"],
+  title_pt: ["title_pt", "Title_PT", "Title PT"],
+  description: ["description", "Description"],
+  description_en: ["description_en", "Description_EN", "Description EN"],
+  description_pt: ["description_pt", "Description_PT", "Description PT"],
+  price: ["price", "Price"],
+  compare_at_price: ["compare_at_price", "Compare_At_Price", "Compare At Price", "Compare-at Price"],
+  cost_price: ["cost_price", "Cost_Price", "Cost Price"],
+  category: ["category", "Category"],
+  status: ["status", "Status"],
+  type: ["type", "Type"],
+  delivery_method: ["delivery_method", "Delivery_Method", "Delivery Method"],
+  duration: ["duration", "Duration"],
+  barcode: ["barcode", "Barcode", "Variant Barcode"],
+  vendor: ["vendor", "Vendor"],
+  collection: ["collection", "Collection"],
+  tags: ["tags", "Tags"],
+  meta_title: ["meta_title", "Meta_Title", "Meta Title"],
+  meta_title_pt: ["meta_title_pt", "Meta_Title_PT", "Meta Title PT"],
+  meta_description: ["meta_description", "Meta_Description", "Meta Description"],
+  meta_description_pt: ["meta_description_pt", "Meta_Description_PT", "Meta Description PT"],
+  variants: ["variants", "Variants"],
+} as const;
+
+type ImportFieldKey = keyof typeof IMPORT_FIELD_ALIASES;
+
+function hasImportColumn(rawRow: Record<string, unknown>, field: ImportFieldKey): boolean {
+  return IMPORT_FIELD_ALIASES[field].some(
+    (key) => Object.prototype.hasOwnProperty.call(rawRow, key) && rawRow[key] !== undefined,
+  );
+}
+
+function mapRawImportRow(rawRow: Record<string, unknown>): {
+  row: ImportProduct;
+  presentColumns: Set<ImportFieldKey>;
+} {
+  const presentColumns = new Set<ImportFieldKey>();
+  for (const field of Object.keys(IMPORT_FIELD_ALIASES) as ImportFieldKey[]) {
+    if (hasImportColumn(rawRow, field)) {
+      presentColumns.add(field);
+    }
+  }
   return {
-    product_id: pickString(rawRow, "product_id", "Product_ID", "Product ID", "id") || undefined,
-    title: pickString(rawRow, "title", "Title"),
-    title_en: pickString(rawRow, "title_en", "Title_EN", "Title EN"),
-    title_pt: pickString(rawRow, "title_pt", "Title_PT", "Title PT"),
-    description: pickString(rawRow, "description", "Description"),
-    description_en: pickString(rawRow, "description_en", "Description_EN", "Description EN"),
-    description_pt: pickString(rawRow, "description_pt", "Description_PT", "Description PT"),
-    price: pickString(rawRow, "price", "Price"),
-    compare_at_price: pickString(rawRow, "compare_at_price", "Compare_At_Price", "Compare At Price", "Compare-at Price"),
-    cost_price: pickString(rawRow, "cost_price", "Cost_Price", "Cost Price"),
-    category: pickString(rawRow, "category", "Category"),
-    status: pickString(rawRow, "status", "Status").toLowerCase(),
-    type: pickString(rawRow, "type", "Type").toLowerCase(),
-    delivery_method: pickString(rawRow, "delivery_method", "Delivery_Method", "Delivery Method"),
-    duration: pickString(rawRow, "duration", "Duration"),
-    barcode: pickString(rawRow, "barcode", "Barcode", "Variant Barcode"),
-    vendor: pickString(rawRow, "vendor", "Vendor"),
-    collection: pickString(rawRow, "collection", "Collection"),
-    tags: pickString(rawRow, "tags", "Tags"),
-    meta_title: pickString(rawRow, "meta_title", "Meta_Title", "Meta Title"),
-    meta_title_pt: pickString(rawRow, "meta_title_pt", "Meta_Title_PT", "Meta Title PT"),
-    meta_description: pickString(rawRow, "meta_description", "Meta_Description", "Meta Description"),
-    meta_description_pt: pickString(rawRow, "meta_description_pt", "Meta_Description_PT", "Meta Description PT"),
-    variants: pickString(rawRow, "variants", "Variants"),
+    presentColumns,
+    row: {
+      product_id: pickString(rawRow, ...IMPORT_FIELD_ALIASES.product_id) || undefined,
+      title: pickString(rawRow, ...IMPORT_FIELD_ALIASES.title),
+      title_en: pickString(rawRow, ...IMPORT_FIELD_ALIASES.title_en),
+      title_pt: pickString(rawRow, ...IMPORT_FIELD_ALIASES.title_pt),
+      description: pickString(rawRow, ...IMPORT_FIELD_ALIASES.description),
+      description_en: pickString(rawRow, ...IMPORT_FIELD_ALIASES.description_en),
+      description_pt: pickString(rawRow, ...IMPORT_FIELD_ALIASES.description_pt),
+      price: pickString(rawRow, ...IMPORT_FIELD_ALIASES.price),
+      compare_at_price: pickString(rawRow, ...IMPORT_FIELD_ALIASES.compare_at_price),
+      cost_price: pickString(rawRow, ...IMPORT_FIELD_ALIASES.cost_price),
+      category: pickString(rawRow, ...IMPORT_FIELD_ALIASES.category),
+      status: pickString(rawRow, ...IMPORT_FIELD_ALIASES.status).toLowerCase(),
+      type: pickString(rawRow, ...IMPORT_FIELD_ALIASES.type).toLowerCase(),
+      delivery_method: pickString(rawRow, ...IMPORT_FIELD_ALIASES.delivery_method),
+      duration: pickString(rawRow, ...IMPORT_FIELD_ALIASES.duration),
+      barcode: pickString(rawRow, ...IMPORT_FIELD_ALIASES.barcode),
+      vendor: pickString(rawRow, ...IMPORT_FIELD_ALIASES.vendor),
+      collection: pickString(rawRow, ...IMPORT_FIELD_ALIASES.collection),
+      tags: pickString(rawRow, ...IMPORT_FIELD_ALIASES.tags),
+      meta_title: pickString(rawRow, ...IMPORT_FIELD_ALIASES.meta_title),
+      meta_title_pt: pickString(rawRow, ...IMPORT_FIELD_ALIASES.meta_title_pt),
+      meta_description: pickString(rawRow, ...IMPORT_FIELD_ALIASES.meta_description),
+      meta_description_pt: pickString(rawRow, ...IMPORT_FIELD_ALIASES.meta_description_pt),
+      variants: pickString(rawRow, ...IMPORT_FIELD_ALIASES.variants),
+    },
   };
 }
 
@@ -274,6 +321,7 @@ function summarizeProductDiff(
   ] as const;
 
   for (const field of compareFields) {
+    if (!(field in nextPayload)) continue;
     const prevRaw = existing[field];
     const nextRaw = nextPayload[field];
     const prevStr = prevRaw === null || prevRaw === undefined ? "" : String(prevRaw);
@@ -338,7 +386,7 @@ export async function POST(request: NextRequest) {
 
     for (let i = 0; i < importProducts.length; i++) {
       const rawRow = importProducts[i] as unknown as Record<string, unknown>;
-      const row = mapRawImportRow(rawRow);
+      const { row, presentColumns } = mapRawImportRow(rawRow);
       try {
         if (!row.title || !row.title.trim()) {
           throw new Error("Title is required");
@@ -380,7 +428,11 @@ export async function POST(request: NextRequest) {
           warnings.push({ row: i + 1, warning: IMPORT_MESSAGES.variantStockIgnored });
         }
 
-        const normalizedFields = normalizeProductPayload({
+        const now = new Date();
+        const resolvedCreateStatus = row.status || "active";
+        const createPublishStatus = resolvedCreateStatus === "active" ? "published" : "draft";
+
+        const fullCreateFields = normalizeProductPayload({
           title: row.title.trim(),
           title_en: row.title_en?.trim() || null,
           title_pt: row.title_pt?.trim() || null,
@@ -392,7 +444,9 @@ export async function POST(request: NextRequest) {
           cost_price: row.cost_price,
           category_id: categoryId || "",
           type: row.type || "service",
-          status: row.status || "active",
+          status: resolvedCreateStatus,
+          publish_status: createPublishStatus,
+          published_at: createPublishStatus === "published" ? now : null,
           delivery_method: row.delivery_method || null,
           duration: row.duration || null,
           barcode: row.barcode,
@@ -432,6 +486,69 @@ export async function POST(request: NextRequest) {
             }
             seenTargetProductIds.add(existingProduct.id);
           }
+          // Enforce barcode uniqueness on upsert too (excluding the matched product itself)
+          if (barcode) {
+            const [barcodeOwner] = await db
+              .select({ id: products.id })
+              .from(products)
+              .where(eq(products.barcode, barcode))
+              .limit(1);
+            if (barcodeOwner && (!existingProduct || barcodeOwner.id !== existingProduct.id)) {
+              throw new Error(IMPORT_MESSAGES.duplicateBarcode(barcode));
+            }
+          }
+        }
+
+        // In upsert mode, only update columns actually present in the CSV headers
+        // so omitted optional / PT columns are NEVER wiped to NULL.
+        let upsertUpdateFields: Record<string, unknown> = fullCreateFields;
+        if (existingProduct) {
+          const rawUpdate: Record<string, unknown> = {
+            title: row.title.trim(),
+            price: parsedPrice.toFixed(2),
+            category_id: categoryId || "",
+          };
+          const optionalUpsertMap: Array<[ImportFieldKey, string, unknown]> = [
+            ["title_en", "title_en", row.title_en?.trim() || null],
+            ["title_pt", "title_pt", row.title_pt?.trim() || null],
+            ["description", "description", row.description || null],
+            ["description_en", "description_en", row.description_en || null],
+            ["description_pt", "description_pt", row.description_pt || null],
+            ["compare_at_price", "compare_at_price", row.compare_at_price],
+            ["cost_price", "cost_price", row.cost_price],
+            ["delivery_method", "delivery_method", row.delivery_method || null],
+            ["duration", "duration", row.duration || null],
+            ["barcode", "barcode", row.barcode],
+            ["vendor", "vendor", row.vendor],
+            ["collection", "collection", row.collection],
+            ["tags", "tags", row.tags],
+            ["meta_title", "meta_title", row.meta_title?.trim() || null],
+            ["meta_title_pt", "meta_title_pt", row.meta_title_pt?.trim() || null],
+            ["meta_description", "meta_description", row.meta_description?.trim() || null],
+            ["meta_description_pt", "meta_description_pt", row.meta_description_pt?.trim() || null],
+          ];
+          for (const [csvKey, dbKey, value] of optionalUpsertMap) {
+            if (presentColumns.has(csvKey)) {
+              rawUpdate[dbKey] = value;
+            }
+          }
+          if (presentColumns.has("type") && row.type) {
+            rawUpdate.type = row.type;
+          }
+          if (presentColumns.has("status") && row.status) {
+            rawUpdate.status = row.status;
+            if (row.status === "active") {
+              rawUpdate.publish_status = "published";
+              rawUpdate.published_at = existingProduct.published_at ?? now;
+              rawUpdate.scheduled_publish_at = null;
+              rawUpdate.archived_at = null;
+            } else {
+              rawUpdate.publish_status =
+                existingProduct.publish_status === "archived" ? "archived" : "draft";
+              rawUpdate.scheduled_publish_at = null;
+            }
+          }
+          upsertUpdateFields = normalizeProductPayload(rawUpdate);
         }
 
         if (barcode) {
@@ -456,7 +573,7 @@ export async function POST(request: NextRequest) {
               product_id: existingProduct.id,
               title: row.title.trim(),
               matched_by: matchedBy,
-              changes: summarizeProductDiff(existingProduct, normalizedFields, variantItems.length),
+              changes: summarizeProductDiff(existingProduct, upsertUpdateFields, variantItems.length),
               variant_count: variantItems.length,
             });
           } else {
@@ -482,7 +599,7 @@ export async function POST(request: NextRequest) {
             await tx
               .update(products)
               .set({
-                ...(normalizedFields as Partial<typeof products.$inferInsert>),
+                ...(upsertUpdateFields as Partial<typeof products.$inferInsert>),
                 updated_at: new Date(),
               })
               .where(eq(products.id, targetProductId));
@@ -567,9 +684,9 @@ export async function POST(request: NextRequest) {
           // Product and variants commit together so a bad variant cannot leave a half-imported product.
           await db.transaction(async (tx) => {
             await tx.insert(products).values({
-              ...normalizedFields,
+              ...fullCreateFields,
               id: productId,
-              price: parsedPrice.toString(),
+              price: parsedPrice.toFixed(2),
               seller_id: "admin",
               created_at: new Date(),
               updated_at: new Date(),

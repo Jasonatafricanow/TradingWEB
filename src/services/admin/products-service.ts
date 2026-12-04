@@ -1,10 +1,20 @@
 import { db } from '@/lib/db';
 import { eq, and, isNull, inArray, sql } from 'drizzle-orm';
-import { products, inventory, productImages, productVariants } from '@/storage/database/shared/schema';
+import {
+  externalSourceMappings,
+  inventory,
+  orderItems,
+  posPurchaseOrderItems,
+  posPurchaseReceiptItems,
+  productImages,
+  products,
+  productVariants,
+  transferItems,
+} from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 import { IS_DEMO_MODE } from '@/config/constants';
 import { DEMO_PRODUCTS as CATALOG_PRODUCTS } from '@/lib/demo/catalog';
-import { AppError } from '@/lib/errors';
+import { AppError, ConflictError } from '@/lib/errors';
 import { API_MESSAGES } from '@/lib/api-messages';
 import {
   evaluateProductPublishReadiness,
@@ -27,6 +37,8 @@ export interface AdminProductFilters {
   type?: string;
   status?: string;
   view?: string;
+  categoryId?: string;
+  supplierId?: string;
   granularity?: ProductSearchGranularity;
   page?: number;
   pageSize?: number;
@@ -413,6 +425,20 @@ export function buildAdminCatalogWhere(
     where.push("p.status = ?");
     params.push(options.status);
   }
+  const categoryId = options.categoryId?.trim();
+  if (categoryId && categoryId !== "all") {
+    where.push("p.category_id = ?");
+    params.push(categoryId);
+  }
+  const supplierId = options.supplierId?.trim();
+  if (supplierId && supplierId !== "all") {
+    if (includeVariantExists) {
+      where.push("EXISTS (SELECT 1 FROM supplier_products sp_f WHERE sp_f.product_id = p.id AND sp_f.supplier_id = ?)");
+    } else {
+      where.push("EXISTS (SELECT 1 FROM supplier_products sp_f WHERE sp_f.product_id = p.id AND sp_f.supplier_id = ? AND (sp_f.variant_id IS NULL OR pv.id IS NULL OR sp_f.variant_id = pv.id))");
+    }
+    params.push(supplierId);
+  }
   const viewCondition = getViewCondition(options.view, viewConditions);
   if (viewCondition) {
     where.push(viewCondition);
@@ -682,6 +708,14 @@ export async function updateProduct(id: string, input: Record<string, unknown>) 
   }
 }
 
+function chunkIds(ids: string[], size = 500): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) {
+    chunks.push(ids.slice(i, i + size));
+  }
+  return chunks;
+}
+
 function uniqueProductIds(ids: string[]) {
   return Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
 }
@@ -727,88 +761,105 @@ export async function bulkUpdateProductsStatus(ids: string[], status: string) {
     }
 
     const now = new Date();
-    if (status === "active") {
-      const [targetProducts, variantRows, imageCounts] = await Promise.all([
-        db.select().from(products).where(inArray(products.id, uniqueIds)),
-        db
-          .select({
-            product_id: productVariants.product_id,
-            cost: productVariants.cost,
-            price: productVariants.price,
-          })
-          .from(productVariants)
-          .where(inArray(productVariants.product_id, uniqueIds)),
-        db
-          .select({
-            product_id: productImages.product_id,
-            cnt: sql<number>`COUNT(*)`,
-          })
-          .from(productImages)
-          .where(inArray(productImages.product_id, uniqueIds))
-          .groupBy(productImages.product_id),
-      ]);
+    const idChunks = chunkIds(uniqueIds, 500);
 
-      const variantsByProduct = new Map<string, Array<{ cost?: unknown; price?: unknown }>>();
-      for (const row of variantRows) {
-        const bucket = variantsByProduct.get(row.product_id) ?? [];
-        bucket.push({ cost: row.cost, price: row.price });
-        variantsByProduct.set(row.product_id, bucket);
-      }
-      const galleryByProduct = new Map<string, number>(
-        imageCounts.map((row) => [row.product_id, Number(row.cnt || 0)]),
-      );
+    return await db.transaction(async (tx) => {
+      if (status === "active") {
+        const targetProducts: Array<typeof products.$inferSelect> = [];
+        const variantRows: Array<{ product_id: string; cost: string | null; price: string | null }> = [];
+        const imageCounts: Array<{ product_id: string; cnt: number }> = [];
 
-      const blocked: Array<{ id: string; title: string; missing: string[] }> = [];
-      for (const p of targetProducts) {
-        const readiness = evaluateProductPublishReadiness({
-          product: p,
-          variants: variantsByProduct.get(p.id) ?? [],
-          galleryCount: galleryByProduct.get(p.id) ?? 0,
-        });
-        if (!readiness.ready) {
-          blocked.push({ id: p.id, title: p.title, missing: readiness.missing });
+        for (const chunk of idChunks) {
+          const [chunkProducts, chunkVariants, chunkImages] = await Promise.all([
+            tx.select().from(products).where(inArray(products.id, chunk)),
+            tx
+              .select({
+                product_id: productVariants.product_id,
+                cost: productVariants.cost,
+                price: productVariants.price,
+              })
+              .from(productVariants)
+              .where(inArray(productVariants.product_id, chunk)),
+            tx
+              .select({
+                product_id: productImages.product_id,
+                cnt: sql<number>`COUNT(*)`,
+              })
+              .from(productImages)
+              .where(inArray(productImages.product_id, chunk))
+              .groupBy(productImages.product_id),
+          ]);
+          targetProducts.push(...chunkProducts);
+          variantRows.push(...chunkVariants);
+          imageCounts.push(...chunkImages);
         }
-      }
 
-      if (blocked.length > 0) {
-        const summary = blocked
-          .slice(0, 5)
-          .map((b) => `${b.title || b.id} (${b.missing.join(", ")})`)
-          .join("; ");
-        throw new AppError(
-          `${API_MESSAGES.productNotReadyToPublish}: ${summary}`,
-          400,
-          "PUBLISH_READINESS_FAILED",
-          { details: { blocked } },
+        const variantsByProduct = new Map<string, Array<{ cost?: unknown; price?: unknown }>>();
+        for (const row of variantRows) {
+          const bucket = variantsByProduct.get(row.product_id) ?? [];
+          bucket.push({ cost: row.cost, price: row.price });
+          variantsByProduct.set(row.product_id, bucket);
+        }
+        const galleryByProduct = new Map<string, number>(
+          imageCounts.map((row) => [row.product_id, Number(row.cnt || 0)]),
         );
+
+        const blocked: Array<{ id: string; title: string; missing: string[] }> = [];
+        for (const p of targetProducts) {
+          const readiness = evaluateProductPublishReadiness({
+            product: p,
+            variants: variantsByProduct.get(p.id) ?? [],
+            galleryCount: galleryByProduct.get(p.id) ?? 0,
+          });
+          if (!readiness.ready) {
+            blocked.push({ id: p.id, title: p.title, missing: readiness.missing });
+          }
+        }
+
+        if (blocked.length > 0) {
+          const summary = blocked
+            .slice(0, 5)
+            .map((b) => `${b.title || b.id} (${b.missing.join(", ")})`)
+            .join("; ");
+          throw new AppError(
+            `${API_MESSAGES.productNotReadyToPublish}: ${summary}`,
+            400,
+            "PUBLISH_READINESS_FAILED",
+            { details: { blocked } },
+          );
+        }
+
+        for (const chunk of idChunks) {
+          await tx
+            .update(products)
+            .set({
+              status: "active",
+              publish_status: "published",
+              published_at: sql`COALESCE(${products.published_at}, ${now})`,
+              scheduled_publish_at: null,
+              archived_at: null,
+              updated_at: now,
+            } as unknown as Partial<typeof products.$inferInsert>)
+            .where(inArray(products.id, chunk));
+        }
+
+        return { updated: targetProducts.length };
       }
 
-      await db
-        .update(products)
-        .set({
-          status: "active",
-          publish_status: "published",
-          published_at: sql`COALESCE(${products.published_at}, ${now})`,
-          scheduled_publish_at: null,
-          archived_at: null,
-          updated_at: now,
-        } as unknown as Partial<typeof products.$inferInsert>)
-        .where(inArray(products.id, uniqueIds));
+      for (const chunk of idChunks) {
+        await tx
+          .update(products)
+          .set({
+            status,
+            publish_status: sql`CASE WHEN ${products.publish_status} = 'archived' THEN 'archived' ELSE 'draft' END`,
+            scheduled_publish_at: null,
+            updated_at: now,
+          } as unknown as Partial<typeof products.$inferInsert>)
+          .where(inArray(products.id, chunk));
+      }
 
-      return { updated: targetProducts.length };
-    }
-
-    await db
-      .update(products)
-      .set({
-        status,
-        publish_status: sql`CASE WHEN ${products.publish_status} = 'archived' THEN 'archived' ELSE 'draft' END`,
-        scheduled_publish_at: null,
-        updated_at: now,
-      } as unknown as Partial<typeof products.$inferInsert>)
-      .where(inArray(products.id, uniqueIds));
-
-    return { updated: uniqueIds.length };
+      return { updated: uniqueIds.length };
+    });
   } catch (error) {
     throw error;
   }
@@ -847,20 +898,25 @@ export async function bulkUpdateProductsCatalog(ids: string[], input: BulkCatalo
     }
 
     await db.transaction(async (tx) => {
+      const idChunks = chunkIds(uniqueIds, 500);
       if (hasCommonUpdate) {
-        await tx.update(products).set(commonUpdate).where(inArray(products.id, uniqueIds));
+        for (const chunk of idChunks) {
+          await tx.update(products).set(commonUpdate).where(inArray(products.id, chunk));
+        }
       }
 
       if (input.tags) {
-        const rows = await tx
-          .select({ id: products.id, tags: products.tags })
-          .from(products)
-          .where(inArray(products.id, uniqueIds));
+        for (const chunk of idChunks) {
+          const rows = await tx
+            .select({ id: products.id, tags: products.tags })
+            .from(products)
+            .where(inArray(products.id, chunk));
 
-        for (const row of rows) {
-          await tx.update(products)
-            .set({ tags: mergeTags(row.tags, input.tags), updated_at: new Date() } as Partial<typeof products.$inferInsert>)
-            .where(eq(products.id, row.id));
+          for (const row of rows) {
+            await tx.update(products)
+              .set({ tags: mergeTags(row.tags, input.tags), updated_at: new Date() } as Partial<typeof products.$inferInsert>)
+              .where(eq(products.id, row.id));
+          }
         }
       }
     });
@@ -871,6 +927,123 @@ export async function bulkUpdateProductsCatalog(ids: string[], input: BulkCatalo
   }
 }
 
+type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function assertProductsDeletableAndCleanupWithTx(tx: DbTransaction, ids: string[]) {
+  if (ids.length === 0) return;
+
+  for (const chunk of chunkIds(ids, 500)) {
+    const [orderRef, transferRef, poRef, receiptRef, stockRef] = await Promise.all([
+      tx
+        .select({ product_id: orderItems.product_id })
+        .from(orderItems)
+        .where(inArray(orderItems.product_id, chunk))
+        .limit(1),
+      tx
+        .select({ product_id: transferItems.product_id })
+        .from(transferItems)
+        .where(inArray(transferItems.product_id, chunk))
+        .limit(1),
+      tx
+        .select({ product_id: posPurchaseOrderItems.product_id })
+        .from(posPurchaseOrderItems)
+        .where(inArray(posPurchaseOrderItems.product_id, chunk))
+        .limit(1),
+      tx
+        .select({ product_id: posPurchaseReceiptItems.product_id })
+        .from(posPurchaseReceiptItems)
+        .where(inArray(posPurchaseReceiptItems.product_id, chunk))
+        .limit(1),
+      tx
+        .select({ product_id: inventory.product_id })
+        .from(inventory)
+        .where(and(inArray(inventory.product_id, chunk), sql`${inventory.stock} <> 0`))
+        .limit(1),
+    ]);
+
+    if (orderRef.length > 0) {
+      throw new ConflictError(
+        "Cannot delete product(s) referenced by existing orders. Archive them instead.",
+        "PRODUCT_IN_USE",
+        { product_id: orderRef[0].product_id, reference: "order_items" },
+      );
+    }
+    if (transferRef.length > 0) {
+      throw new ConflictError(
+        "Cannot delete product(s) referenced by stock transfers. Archive them instead.",
+        "PRODUCT_IN_USE",
+        { product_id: transferRef[0].product_id, reference: "transfer_items" },
+      );
+    }
+    if (poRef.length > 0 || receiptRef.length > 0) {
+      throw new ConflictError(
+        "Cannot delete product(s) referenced by purchase orders or receipts. Archive them instead.",
+        "PRODUCT_IN_USE",
+        {
+          product_id: poRef[0]?.product_id ?? receiptRef[0]?.product_id,
+          reference: poRef.length > 0 ? "pos_purchase_order_items" : "pos_purchase_receipt_items",
+        },
+      );
+    }
+    if (stockRef.length > 0) {
+      throw new ConflictError(
+        "Cannot delete product(s) with non-zero inventory stock. Adjust stock to 0 or archive instead.",
+        "PRODUCT_HAS_STOCK",
+        { product_id: stockRef[0].product_id, reference: "inventory" },
+      );
+    }
+  }
+
+  for (const chunk of chunkIds(ids, 500)) {
+    const [variantRows, imageRows] = await Promise.all([
+      tx
+        .select({ id: productVariants.id })
+        .from(productVariants)
+        .where(inArray(productVariants.product_id, chunk)),
+      tx
+        .select({ id: productImages.id })
+        .from(productImages)
+        .where(inArray(productImages.product_id, chunk)),
+    ]);
+
+    const variantIds = variantRows.map((row) => row.id);
+    const imageIds = imageRows.map((row) => row.id);
+
+    await tx
+      .delete(externalSourceMappings)
+      .where(
+        and(
+          eq(externalSourceMappings.local_table, "products"),
+          inArray(externalSourceMappings.local_id, chunk),
+        ),
+      );
+
+    for (const vChunk of chunkIds(variantIds, 500)) {
+      await tx
+        .delete(externalSourceMappings)
+        .where(
+          and(
+            eq(externalSourceMappings.local_table, "product_variants"),
+            inArray(externalSourceMappings.local_id, vChunk),
+          ),
+        );
+    }
+
+    for (const imgChunk of chunkIds(imageIds, 500)) {
+      await tx
+        .delete(externalSourceMappings)
+        .where(
+          and(
+            eq(externalSourceMappings.local_table, "product_images"),
+            inArray(externalSourceMappings.local_id, imgChunk),
+          ),
+        );
+    }
+
+    await tx.delete(products).where(inArray(products.id, chunk));
+  }
+}
+
 export async function deleteProduct(id: string) {
   try {
     if (IS_DEMO_MODE) {
@@ -878,7 +1051,9 @@ export async function deleteProduct(id: string) {
       if (idx !== -1) MOCK_PRODUCTS.splice(idx, 1);
       return;
     }
-    await db.delete(products).where(eq(products.id, id));
+    await db.transaction(async (tx) => {
+      await assertProductsDeletableAndCleanupWithTx(tx, [id]);
+    });
   } catch (error) {
     throw error;
   }
@@ -897,7 +1072,9 @@ export async function bulkDeleteProducts(ids: string[]) {
       return { deleted: uniqueIds.length };
     }
 
-    await db.delete(products).where(inArray(products.id, uniqueIds));
+    await db.transaction(async (tx) => {
+      await assertProductsDeletableAndCleanupWithTx(tx, uniqueIds);
+    });
     return { deleted: uniqueIds.length };
   } catch (error) {
     throw error;

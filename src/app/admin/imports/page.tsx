@@ -79,6 +79,12 @@ const JOB_TYPE_LABELS: Record<string, string> = {
 const DEFAULT_EXPECTED_JOBS: ImportJobType[] = ["products", "customers", "discounts", "orders", "redirects"]
 const SESSION_STATUSES = ["all", "open", "running", "completed", "failed"] as const
 const IMPORT_SOURCES = ["all", "shopify", "woo", "magento", "excel"] as const
+const IMPORT_SOURCE_NAMES: Record<string, string> = {
+  shopify: "Shopify",
+  woo: "WooCommerce",
+  magento: "Magento",
+  excel: "Excel",
+}
 
 const JOB_OPTIONS: Array<{ value: ImportJobType; label: string; description: string }> = [
   { value: "products", label: "商品", description: "商品、变体、图片、库存和 SEO" },
@@ -143,11 +149,20 @@ export default function AdminImportsPage() {
       if (statusFilter !== "all") params.set("status", statusFilter)
       if (sourceFilter !== "all") params.set("source", sourceFilter)
       const res = await apiFetch(`/api/admin/import/sessions?${params.toString()}`)
-      const json = (await res.json()) as ListResponse
+      const json = (await res.json().catch(() => ({}))) as ListResponse & { error?: unknown }
+      if (!res.ok) {
+        const message =
+          typeof json.error === "string"
+            ? json.error
+            : typeof (json.error as { message?: unknown } | undefined)?.message === "string"
+              ? String((json.error as { message: string }).message)
+              : "加载导入会话失败"
+        throw new Error(message)
+      }
       setSessions(json.data ?? [])
       setTotal(json.total ?? 0)
-    } catch {
-      toast.error("加载导入会话失败")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载导入会话失败")
     } finally {
       setLoading(false)
     }
@@ -262,10 +277,9 @@ export default function AdminImportsPage() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="shopify">Shopify</SelectItem>
-                    <SelectItem value="woo">WooCommerce</SelectItem>
-                    <SelectItem value="magento">Magento</SelectItem>
-                    <SelectItem value="excel">Excel</SelectItem>
+                    {IMPORT_SOURCES.filter((src) => src !== "all").map((src) => (
+                      <SelectItem key={src} value={src}>{IMPORT_SOURCE_NAMES[src]}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -369,9 +383,9 @@ export default function AdminImportsPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部来源</SelectItem>
-                <SelectItem value="shopify">Shopify</SelectItem>
-                <SelectItem value="woo">WooCommerce</SelectItem>
-                <SelectItem value="magento">Magento</SelectItem>
+                {IMPORT_SOURCES.filter((src) => src !== "all").map((src) => (
+                  <SelectItem key={src} value={src}>{IMPORT_SOURCE_NAMES[src]}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>

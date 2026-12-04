@@ -1,8 +1,14 @@
 ﻿import { db } from '@/lib/db';
-import { inventory, productVariants } from '@/storage/database/shared/schema';
-import { eq, and, asc, notInArray, sql } from 'drizzle-orm';
+import {
+  externalSourceMappings,
+  inventory,
+  posPurchaseOrderItems,
+  posPurchaseReceiptItems,
+  productVariants,
+} from '@/storage/database/shared/schema';
+import { eq, and, asc, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
-import { ValidationError } from '@/lib/errors';
+import { ConflictError, ValidationError } from '@/lib/errors';
 
 export interface VariantInput {
   title?: string | null;
@@ -86,6 +92,15 @@ function normalizedVariantValues(
   };
 }
 
+/** Strips internal cost before returning variant rows to public callers. */
+export function sanitizePublicVariant<T extends Record<string, unknown>>(
+  variant: T,
+): Omit<T, "cost"> {
+  const copy = { ...variant };
+  delete copy.cost;
+  return copy as Omit<T, "cost">;
+}
+
 /**
  * Get all active variants for a product, sorted by position
  */
@@ -109,6 +124,17 @@ export async function getVariants(productId: string) {
   } catch (error) {
     return { data: [], error };
   }
+}
+
+export async function getPublicVariants(productId: string) {
+  const result = await getVariants(productId);
+  if (result.error) return result;
+  return {
+    data: (result.data || []).map((variant) =>
+      sanitizePublicVariant(variant as unknown as Record<string, unknown>),
+    ),
+    error: null,
+  };
 }
 
 /**
@@ -201,10 +227,98 @@ export async function bulkSaveVariants(
 }
 
 /**
- * Delete a variant
+ * Delete a variant safely inside a transaction (checking stock and PO references).
  */
 export async function deleteVariant(id: string) {
-  await db.delete(productVariants).where(eq(productVariants.id, id));
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: productVariants.id, product_id: productVariants.product_id })
+      .from(productVariants)
+      .where(eq(productVariants.id, id))
+      .limit(1);
+    if (!existing) return;
+    await deleteVariantsSafelyWithTx(existing.product_id, [existing.id], tx);
+  });
+}
+
+/**
+ * Safely delete specific variants for a product inside a transaction:
+ * - Rejects deletion with 409 ConflictError if any variant has non-zero stock
+ *   or is referenced by purchase order items / purchase receipt items.
+ * - Cleans up zero-stock inventory rows and external_source_mappings so no orphans remain.
+ */
+export async function deleteVariantsSafelyWithTx(
+  productId: string,
+  variantIds: string[],
+  tx: DbTransaction,
+) {
+  const uniqueIds = Array.from(new Set(variantIds.map((id) => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+
+  const stockRows = await tx
+    .select({ variant_id: inventory.variant_id, stock: inventory.stock })
+    .from(inventory)
+    .where(
+      and(
+        eq(inventory.product_id, productId),
+        inArray(inventory.variant_id, uniqueIds),
+        sql`${inventory.stock} <> 0`,
+      ),
+    );
+  if (stockRows.length > 0) {
+    const blockedIds = Array.from(
+      new Set(stockRows.map((row) => row.variant_id).filter((id): id is string => Boolean(id))),
+    );
+    throw new ConflictError(
+      "Cannot delete variant(s) with non-zero inventory stock. Adjust stock to 0 first.",
+      "VARIANT_HAS_STOCK",
+      { variant_ids: blockedIds },
+    );
+  }
+
+  const poRows = await tx
+    .select({ variant_id: posPurchaseOrderItems.variant_id })
+    .from(posPurchaseOrderItems)
+    .where(inArray(posPurchaseOrderItems.variant_id, uniqueIds))
+    .limit(1);
+  if (poRows.length > 0) {
+    throw new ConflictError(
+      "Cannot delete variant(s) referenced by purchase orders.",
+      "VARIANT_IN_USE",
+      { variant_ids: uniqueIds, reference: "pos_purchase_order_items" },
+    );
+  }
+
+  const receiptRows = await tx
+    .select({ variant_id: posPurchaseReceiptItems.variant_id })
+    .from(posPurchaseReceiptItems)
+    .where(inArray(posPurchaseReceiptItems.variant_id, uniqueIds))
+    .limit(1);
+  if (receiptRows.length > 0) {
+    throw new ConflictError(
+      "Cannot delete variant(s) referenced by purchase receipts.",
+      "VARIANT_IN_USE",
+      { variant_ids: uniqueIds, reference: "pos_purchase_receipt_items" },
+    );
+  }
+
+  // Clean up zero-stock inventory rows and external source mappings for removed variants
+  await tx
+    .delete(inventory)
+    .where(and(eq(inventory.product_id, productId), inArray(inventory.variant_id, uniqueIds)));
+
+  await tx
+    .delete(externalSourceMappings)
+    .where(
+      and(
+        eq(externalSourceMappings.local_table, "product_variants"),
+        inArray(externalSourceMappings.local_id, uniqueIds),
+      ),
+    );
+
+  await tx
+    .delete(productVariants)
+    .where(and(eq(productVariants.product_id, productId), inArray(productVariants.id, uniqueIds)));
 }
 
 /**
@@ -241,12 +355,18 @@ export async function bulkSaveVariantsWithTx(
     variants.map((v) => v.id).filter((id): id is string => !!id)
   );
 
-  // 2. 删除本次未传入的旧 variant（被用户移除的）
+  // 2. 删除本次未传入的旧 variant（被用户移除的），删除前校验库存与采购单外键引用
   if (variants.length > 0) {
-    const deleteCondition = incomingIds.size > 0
-      ? and(eq(productVariants.product_id, productId), notInArray(productVariants.id, [...incomingIds]))
-      : eq(productVariants.product_id, productId);
-    await tx.delete(productVariants).where(deleteCondition);
+    const existingRows = await tx
+      .select({ id: productVariants.id })
+      .from(productVariants)
+      .where(eq(productVariants.product_id, productId));
+    const removedIds = existingRows
+      .map((row) => row.id)
+      .filter((id) => !incomingIds.has(id));
+    if (removedIds.length > 0) {
+      await deleteVariantsSafelyWithTx(productId, removedIds, tx);
+    }
   }
 
   const explicitDefaultIndex = variants.findIndex((v) => v.is_default === true);

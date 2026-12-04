@@ -118,6 +118,26 @@ export async function listProductTypes(args?: { active?: boolean }) {
 export async function createProductType(input: ProductTypeInput) {
   const existing = await getProductTypeByCode(input.code);
   if (existing) {
+    if (existing.deleted_at) {
+      await db
+        .update(productTypes)
+        .set({
+          label: input.label,
+          label_en: input.label_en || null,
+          description: input.description || null,
+          sort_order: toNumber(input.sort_order),
+          is_active: input.is_active ?? true,
+          deleted_at: null,
+          updated_at: new Date(),
+        })
+        .where(eq(productTypes.id, existing.id));
+      const [restored] = await db
+        .select()
+        .from(productTypes)
+        .where(eq(productTypes.id, existing.id))
+        .limit(1);
+      return restored;
+    }
     throw new Error(`code "${input.code}" already exists`);
   }
 

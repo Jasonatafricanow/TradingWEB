@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -33,7 +33,7 @@ const TEMPLATE_COLUMNS = [
 ];
 
 const VALID_STATUSES = ["active", "inactive", "sold"];
-const VALID_TYPES = ["service", "virtual", "physical"];
+const DEFAULT_VALID_TYPES = ["service", "virtual", "physical"];
 
 function escapeCsvValue(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
@@ -65,6 +65,7 @@ interface ImportResult {
 
 export default function AdminProductsImportPage() {
   const { t, locale } = useI18n();
+  const [validTypes, setValidTypes] = useState<string[]>(DEFAULT_VALID_TYPES);
   const [file, setFile] = useState<File | null>(null);
   const [parsedData, setParsedData] = useState<Record<string, string>[] | null>(null);
   const [rowErrors, setRowErrors] = useState<{ row: number; error: string }[]>([]);
@@ -78,7 +79,7 @@ export default function AdminProductsImportPage() {
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const validateRow = (row: Record<string, string>): string | null => {
+  const validateRow = useCallback((row: Record<string, string>, allowedTypes: string[]): string | null => {
     if (!row.Title || !row.Title.trim()) return "Title is required";
     if (!row.Price || row.Price.trim() === "" || isNaN(parseFloat(row.Price))) return "Price is required and must be a number";
     if (row.Compare_At_Price && row.Compare_At_Price.trim() && isNaN(parseFloat(row.Compare_At_Price))) return "Compare_At_Price must be a number";
@@ -94,11 +95,62 @@ export default function AdminProductsImportPage() {
     if (row.Status && row.Status.trim() && !VALID_STATUSES.includes(row.Status.trim().toLowerCase())) {
       return `Invalid status: "${row.Status}". Valid values: ${VALID_STATUSES.join(", ")}`;
     }
-    if (row.Type && row.Type.trim() && !VALID_TYPES.includes(row.Type.trim().toLowerCase())) {
-      return `Invalid type: "${row.Type}". Valid values: ${VALID_TYPES.join(", ")}`;
+    if (row.Type && row.Type.trim() && !allowedTypes.includes(row.Type.trim().toLowerCase())) {
+      return `Invalid type: "${row.Type}". Valid values: ${allowedTypes.join(", ")}`;
     }
     return null;
-  };
+  }, []);
+
+  const revalidateRows = useCallback((rows: Record<string, string>[], allowedTypes: string[]) => {
+    const errors: { row: number; error: string }[] = [];
+    let valid = 0;
+    let errCount = 0;
+
+    rows.forEach((row, i) => {
+      const error = validateRow(row, allowedTypes);
+      if (error) {
+        errors.push({ row: i + 1, error });
+        errCount++;
+      } else {
+        valid++;
+      }
+    });
+
+    setRowErrors(errors);
+    setValidCount(valid);
+    setErrorCount(errCount);
+  }, [validateRow]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const { apiFetch } = await import("@/lib/client-api");
+        const res = await apiFetch("/api/admin/product-types?active=true");
+        if (!res.ok) return;
+        const json = await res.json().catch(() => ({}));
+        const codes = Array.isArray(json.data)
+          ? (json.data as Array<{ code?: string }>)
+              .map((item) => String(item.code || "").trim().toLowerCase())
+              .filter(Boolean)
+          : [];
+        if (active && codes.length > 0) {
+          setValidTypes(codes);
+        }
+      } catch {
+        // Keep built-in fallback types
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (parsedData) {
+      revalidateRows(parsedData, validTypes);
+    }
+  }, [parsedData, validTypes, revalidateRows]);
 
   const handleFile = useCallback((selectedFile: File | null) => {
     if (!selectedFile) return;
@@ -119,24 +171,8 @@ export default function AdminProductsImportPage() {
         skipEmptyLines: true,
         complete: (results) => {
           const rows = results.data as Record<string, string>[];
-          const errors: { row: number; error: string }[] = [];
-          let valid = 0;
-          let errCount = 0;
-
-          rows.forEach((row, i) => {
-            const error = validateRow(row);
-            if (error) {
-              errors.push({ row: i + 1, error });
-              errCount++;
-            } else {
-              valid++;
-            }
-          });
-
           setParsedData(rows);
-          setRowErrors(errors);
-          setValidCount(valid);
-          setErrorCount(errCount);
+          revalidateRows(rows, validTypes);
         },
         error: () => {
           alert("Failed to parse CSV file");
@@ -144,7 +180,7 @@ export default function AdminProductsImportPage() {
       });
     };
     reader.readAsText(selectedFile);
-  }, []);
+  }, [revalidateRows, validTypes]);
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -245,7 +281,17 @@ export default function AdminProductsImportPage() {
           dry_run: dryRun,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
+        const errMsg =
+          typeof data.error === "string"
+            ? data.error
+            : typeof data.error?.message === "string"
+              ? data.error.message
+              : t("products.quote_action_failed");
+        alert(errMsg);
+        return;
+      }
       if (dryRun) {
         setDryRunResult(data);
       } else {

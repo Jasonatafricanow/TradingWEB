@@ -8,7 +8,7 @@ import {
   replaceAndOptionalDeleteMedia,
 } from "@/services/media/media-usage-service";
 import { API_MESSAGES } from "@/lib/api-messages";
-import { logActionSafely } from "@/services/admin/audit-service";
+import { logAction } from "@/services/admin/audit-service";
 
 export const runtime = "nodejs";
 
@@ -133,25 +133,50 @@ export async function DELETE(request: NextRequest) {
     const db = await getDb();
     const mediaTable = await getMediaTable();
 
-    const [record] = await db
-      .select()
-      .from(mediaTable)
-      .where(eq(mediaTable.id, id))
-      .limit(1);
+    const txResult = await db.transaction(async (tx) => {
+      const [record] = await tx
+        .select()
+        .from(mediaTable)
+        .where(eq(mediaTable.id, id))
+        .for("update")
+        .limit(1);
 
-    if (!record) {
+      if (!record) {
+        return { kind: "not_found" as const };
+      }
+
+      const references = await findMediaReferences({ url: record.url, filename: record.filename }, tx);
+      if (references.length > 0) {
+        return { kind: "in_use" as const, record, references };
+      }
+
+      await tx.delete(mediaTable).where(eq(mediaTable.id, id));
+      await logAction(
+        {
+          userId: user.id,
+          action: "media_delete",
+          entityType: "media",
+          entityId: id,
+          details: { url: record.url, filename: record.filename },
+        },
+        tx,
+      );
+
+      return { kind: "deleted" as const, record };
+    });
+
+    if (txResult.kind === "not_found") {
       return NextResponse.json({ error: "Media not found" }, { status: 404 });
     }
 
-    const references = await findMediaReferences({ url: record.url, filename: record.filename });
-    if (references.length > 0) {
+    if (txResult.kind === "in_use") {
       if (!replaceWithMediaId && !replaceWithUrl) {
         return NextResponse.json(
           {
             error: API_MESSAGES.mediaInUse,
             code: "MEDIA_IN_USE",
-            usage_count: references.length,
-            references,
+            usage_count: txResult.references.length,
+            references: txResult.references,
           },
           { status: 409 },
         );
@@ -167,14 +192,12 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ success: true, ...replaced });
     }
 
-    await deleteMediaStorageObject({ filename: record.filename, url: record.url });
-    await db.delete(mediaTable).where(eq(mediaTable.id, id));
-    await logActionSafely({
-      userId: user.id,
-      action: "media_delete",
-      entityType: "media",
-      entityId: id,
-      details: { url: record.url, filename: record.filename },
+    // Only delete storage object AFTER DB reference check + row deletion committed
+    await deleteMediaStorageObject({
+      filename: txResult.record.filename,
+      url: txResult.record.url,
+    }).catch((err) => {
+      console.error("[DELETE /api/admin/media] Storage cleanup failed after DB delete:", err);
     });
 
     return NextResponse.json({ success: true, replaced_count: 0 });

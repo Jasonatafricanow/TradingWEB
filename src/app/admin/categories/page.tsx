@@ -150,6 +150,14 @@ export default function AdminCategoriesPage() {
   };
 
   const handleSave = async () => {
+    if (!formData.name.trim()) {
+      toast.error(t("admin.category_name"));
+      return;
+    }
+    if (!formData.type.trim()) {
+      toast.error(t("admin.category_type"));
+      return;
+    }
     setSaving(true);
     try {
       const url = editingCategory
@@ -160,18 +168,22 @@ export default function AdminCategoriesPage() {
       const { apiFetch } = await import("@/lib/client-api");
       const res = await apiFetch(url, {
         method,
-        body: JSON.stringify(formData),
+        body: JSON.stringify({
+          ...formData,
+          name: formData.name.trim(),
+          type: formData.type.trim(),
+        }),
       });
 
       if (res.ok) {
         setDialogOpen(false);
         fetchCategories();
       } else {
-        const data = await res.json();
-        alert(getErrorMessage(data.error, "Save failed"));
+        const data = await res.json().catch(() => ({}));
+        toast.error(getErrorMessage(data.error, "Save failed"));
       }
     } catch {
-      alert("Network error");
+      toast.error("Network error");
     } finally {
       setSaving(false);
     }

@@ -22,7 +22,12 @@ export async function GET(
     if (result.error) {
       return NextResponse.json({ error: API_MESSAGES.variantsLoadFailed, data: [] }, { status: 500 });
     }
-    return NextResponse.json(result);
+    const sanitized = (result.data || []).map((variant) => {
+      const copy = { ...(variant as Record<string, unknown>) };
+      delete copy.cost;
+      return copy;
+    });
+    return NextResponse.json({ ...result, data: sanitized });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error';
     return NextResponse.json({ error: message, data: [] }, { status: 500 });

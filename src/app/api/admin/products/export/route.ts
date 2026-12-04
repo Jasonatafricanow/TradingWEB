@@ -11,14 +11,15 @@ export async function GET(request: NextRequest) {
     await requireStaffRole(request, ["admin", "operator"]);
 
     const url = new URL(request.url);
-    const categoryFilter = url.searchParams.get("category");
+    const categoryFilter = url.searchParams.get("category_id") || url.searchParams.get("category");
+    const supplierFilter = url.searchParams.get("supplier_id") || url.searchParams.get("supplier");
     const statusFilter = url.searchParams.get("status");
     const typeFilter = url.searchParams.get("type");
     const viewFilter = url.searchParams.get("view");
     const searchFilter = url.searchParams.get("search");
     const idsParam = url.searchParams.get("ids");
     const explicitIds = idsParam
-      ? Array.from(new Set(idsParam.split(",").map((id) => id.trim()).filter(Boolean))).slice(0, 2000)
+      ? Array.from(new Set(idsParam.split(",").map((id) => id.trim()).filter(Boolean)))
       : [];
 
     const { whereSql: catalogWhereSql, params: catalogParams } = buildAdminCatalogWhere(
@@ -27,6 +28,8 @@ export async function GET(request: NextRequest) {
         type: typeFilter || undefined,
         status: statusFilter || undefined,
         view: viewFilter || undefined,
+        categoryId: categoryFilter || undefined,
+        supplierId: supplierFilter || undefined,
       },
       true,
       PRODUCT_VIEW_CONDITIONS,
@@ -37,10 +40,6 @@ export async function GET(request: NextRequest) {
     if (catalogWhereSql) {
       extraClauses.push(catalogWhereSql.replace(/^ WHERE /, ""));
       extraParams.push(...catalogParams);
-    }
-    if (categoryFilter && categoryFilter !== "all") {
-      extraClauses.push("p.category_id = ?");
-      extraParams.push(categoryFilter);
     }
     if (explicitIds.length > 0) {
       extraClauses.push(`p.id IN (${explicitIds.map(() => "?").join(", ")})`);

@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useI18n } from "@/contexts/i18n-context";
-import { translate } from "@/i18n";
+import { translate, type Locale } from "@/i18n";
 import { apiFetch } from "@/lib/client-api";
 import { formatMoney } from "@/lib/format";
 import { PageHeader, DataTable, FilterBar, ConfirmDialog, EntityTimelineCard, type ColumnDef } from "../_components";
@@ -24,6 +24,7 @@ import {
 import Link from "next/link";
 import { toast } from "sonner";
 import { DeliveryMethodPicker } from "@/components/delivery-method-picker";
+import { API_MESSAGES } from "@/lib/api-messages";
 import type { ApiProductType } from "@/config/product-types";
 import {
   DEFAULT_FORM,
@@ -183,7 +184,7 @@ const PRODUCT_VIEWS: Array<{ key: ProductViewKey; label?: string; labelKey?: str
   { key: "needs_pt", label: "Missing PT", tone: "text-orange-700" },
   { key: "missing_cost", label: "No cost", tone: "text-purple-700" },
   { key: "variant_out_of_stock", labelKey: "products.view_variant_out_of_stock", tone: "text-red-700" },
-  { key: "out_of_stock", labelKey: "products.view_whole_out_of_stock", tone: "text-red-800" },
+  { key: "whole_out_of_stock", labelKey: "products.view_whole_out_of_stock", tone: "text-red-800" },
 ];
 
 const DEFAULT_VIEW_COUNTS: ProductViewCounts = {
@@ -256,6 +257,8 @@ interface SavedViewItem {
     type?: string;
     status?: string;
     view?: string;
+    category_id?: string;
+    supplier_id?: string;
     granularity?: CatalogGranularity;
   };
 }
@@ -290,7 +293,8 @@ type BulkRuleMode = "none" | "set" | "increase_percent" | "decrease_percent" | "
 function buildProductColumns(
   typeLabel: (code: string) => string,
   selection: ProductSelectionControls,
-  t: (key: string, params?: Record<string, string | number>) => string,
+  t: (key: string) => string,
+  locale: Locale,
   granularity: CatalogGranularity,
 ): ColumnDef<Product>[] {
   const selectColumn: ColumnDef<Product> = {
@@ -484,7 +488,7 @@ function buildProductColumns(
           </Badge>
           {oosVariants > 0 && (r.variant_count ?? 0) > 1 && totalStock > 0 && (
             <div className="text-[11px] text-amber-700">
-              {t("products.variant_oos_badge", { count: oosVariants })}
+              {translate(locale, "products.variant_oos_badge", { count: oosVariants })}
             </div>
           )}
         </div>
@@ -553,6 +557,8 @@ export default function AdminProductsPage() {
   const [viewCounts, setViewCounts] = useState<ProductViewCounts>(DEFAULT_VIEW_COUNTS);
   const [typeFilter, setTypeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [supplierFilter, setSupplierFilter] = useState("all");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const pageSize = 20;
@@ -580,6 +586,14 @@ export default function AdminProductsPage() {
     }
     if (parsed.status) {
       setStatusFilter(parsed.status);
+      filterChanged = true;
+    }
+    if (parsed.category_id) {
+      setCategoryFilter(parsed.category_id);
+      filterChanged = true;
+    }
+    if (parsed.supplier_id) {
+      setSupplierFilter(parsed.supplier_id);
       filterChanged = true;
     }
     if (filterChanged) {
@@ -689,6 +703,8 @@ export default function AdminProductsPage() {
     currency: string;
     is_preferred: boolean;
     is_lowest_price: boolean;
+    is_effective?: boolean;
+    effective_from?: string;
   }>>([]);
   const [activeSupplierList, setActiveSupplierList] = useState<Array<{ id: string; code: string; name: string }>>([]);
   const [quoteDraft, setQuoteDraft] = useState({
@@ -785,6 +801,8 @@ export default function AdminProductsPage() {
       }
       if (typeFilter !== "all") params.set("type", typeFilter);
       if (statusFilter !== "all") params.set("status", statusFilter);
+      if (categoryFilter !== "all") params.set("category_id", categoryFilter);
+      if (supplierFilter !== "all") params.set("supplier_id", supplierFilter);
       params.set("granularity", granularity);
       params.set("page", String(page));
       params.set("pageSize", String(pageSize));
@@ -799,7 +817,7 @@ export default function AdminProductsPage() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to load products");
     } finally { setLoading(false); }
-  }, [search, productView, typeFilter, statusFilter, page, granularity]);
+  }, [search, productView, typeFilter, statusFilter, categoryFilter, supplierFilter, page, granularity]);
 
   const fetchCategories = useCallback(async () => {
     try {
@@ -847,11 +865,21 @@ export default function AdminProductsPage() {
   useEffect(() => { fetchProductTypes(); }, [fetchProductTypes]);
   useEffect(() => { fetchSavedViews(); }, [fetchSavedViews]);
   useEffect(() => {
+    apiFetch("/api/admin/suppliers?status=active")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json && Array.isArray(json.data)) {
+          setActiveSupplierList(json.data);
+        }
+      })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
     setSelectedIds(new Set());
     setSelectedProductByRow(new Map());
     setSelectAllMatching(false);
     setExcludedMatchingIds(new Set());
-  }, [search, productView, typeFilter, statusFilter, granularity]);
+  }, [search, productView, typeFilter, statusFilter, categoryFilter, supplierFilter, granularity]);
 
   const productTypeOptions = productTypes.length > 0 ? productTypes : [
     { id: "fallback-service", code: "service", label: "咨询服务" },
@@ -884,6 +912,8 @@ export default function AdminProductsPage() {
             type: typeFilter !== "all" ? typeFilter : undefined,
             status: statusFilter !== "all" ? statusFilter : undefined,
             view: productView !== "all" ? productView : undefined,
+            category_id: categoryFilter !== "all" ? categoryFilter : undefined,
+            supplier_id: supplierFilter !== "all" ? supplierFilter : undefined,
             granularity,
           },
         }),
@@ -909,6 +939,8 @@ export default function AdminProductsPage() {
     setProductView(nextView);
     setTypeFilter(item.filters.type || "all");
     setStatusFilter(item.filters.status || "all");
+    setCategoryFilter(item.filters.category_id || "all");
+    setSupplierFilter(item.filters.supplier_id || "all");
     setSearch(item.filters.search || "");
     setPage(1);
   };
@@ -1008,6 +1040,8 @@ export default function AdminProductsPage() {
           type: typeFilter !== "all" ? typeFilter : undefined,
           status: statusFilter !== "all" ? statusFilter : undefined,
           view: mappedView !== "all" ? mappedView : undefined,
+          category_id: categoryFilter !== "all" ? categoryFilter : undefined,
+          supplier_id: supplierFilter !== "all" ? supplierFilter : undefined,
           granularity,
         },
       };
@@ -1053,7 +1087,7 @@ export default function AdminProductsPage() {
     isSelected: isRowSelected,
     onToggleOne: toggleProductSelection,
     onToggleVisible: toggleVisibleSelection,
-  }, t, granularity);
+  }, t, locale, granularity);
 
   // ── 一键上下架 ──
   const toggleStatus = async (p: Product) => {
@@ -1259,7 +1293,7 @@ export default function AdminProductsPage() {
     setVariantsLoadState("loading");
     setVariantsLoadError(null);
     try {
-      const res = await apiFetch(`/api/products/${productId}/variants`);
+      const res = await apiFetch(`/api/admin/products/${productId}/variants`);
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) {
         throw new Error(extractApiErrorMessage(json, t("products.load_failed_generic")));
@@ -1555,9 +1589,26 @@ export default function AdminProductsPage() {
       return;
     }
     // price 在有变体时可为空（后端自动取最低价）
-    if (!form.price && (!hasVariants || variants.length === 0) && variantsLoadState === "loaded") {
-      toast.error("请填写价格（Price）或添加规格变体");
-      return;
+    if ((!hasVariants || variants.length === 0) && variantsLoadState === "loaded") {
+      if (!form.price.trim()) {
+        toast.error("请填写价格（Price）或添加规格变体");
+        return;
+      }
+      const parsedPrice = Number(form.price);
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        toast.error(API_MESSAGES.supplierSkuInvalidPrice);
+        return;
+      }
+    } else if (hasVariants && variants.length > 0 && variantsLoadState === "loaded") {
+      const invalidVariant = variants.find((v) => {
+        const trimmed = v.price.trim();
+        const num = trimmed ? Number(trimmed) : NaN;
+        return !Number.isFinite(num) || num < 0;
+      });
+      if (invalidVariant) {
+        toast.error(API_MESSAGES.supplierSkuInvalidPrice);
+        return;
+      }
     }
 
     setSaving(true);
@@ -1582,6 +1633,7 @@ export default function AdminProductsPage() {
               warehouse_id: row.warehouse_id || null,
               store_id: row.store_id || null,
               target_stock: targetNum,
+              expected_stock: row.stock,
               note: draft.note.trim() || null,
               idempotency_key: draft.idemKey,
             });
@@ -1602,11 +1654,20 @@ export default function AdminProductsPage() {
             toast.error(t("inventory.variant_required_hint"));
             return;
           }
+          const newAdjustVariant = newAdjustVariantId === "__default__" ? null : newAdjustVariantId;
+          const existingLocRow = locationInventoryRows.find(
+            (row) =>
+              (row.variant_id || null) === newAdjustVariant &&
+              (row.warehouse_id || null) === (loc.warehouse_id || null) &&
+              (row.store_id || null) === (loc.store_id || null),
+          );
           pendingStockAdjustments.push({
-            variant_id: newAdjustVariantId === "__default__" ? null : newAdjustVariantId,
+            variant_id: newAdjustVariant,
             warehouse_id: loc.warehouse_id,
             store_id: loc.store_id,
             target_stock: targetNum,
+            // No row yet means the server creates it at 0.
+            expected_stock: existingLocRow ? existingLocRow.stock : 0,
             note: newAdjustNote.trim() || null,
             idempotency_key: newAdjustIdemKey || createClientIdempotencyKey(),
           });
@@ -1646,6 +1707,10 @@ export default function AdminProductsPage() {
             if (conflict) {
               setConflictState(conflict);
               return;
+            }
+            if ((json as { error?: { code?: string } }).error?.code === "INVENTORY_CONFLICT") {
+              // Stock moved since the editor loaded it: show the current figures before retrying.
+              await loadProductLocationInventory(editTarget.id);
             }
           }
           if (!res.ok || json.error) {
@@ -1771,8 +1836,16 @@ export default function AdminProductsPage() {
         setEditTarget(json.data as Product);
         setForm(createdForm);
         setInitialForm(createdForm);
-        setInitialVariants(variants);
-        setInitialHasVariants(hasVariants && variants.length > 0);
+        if (Array.isArray(json.variants)) {
+          const syncedVariants = mapApiVariantsToForm(json.variants as Array<Record<string, unknown>>);
+          setVariants(syncedVariants);
+          setInitialVariants(syncedVariants);
+          setHasVariants(syncedVariants.length > 0);
+          setInitialHasVariants(syncedVariants.length > 0);
+        } else {
+          setInitialVariants(variants);
+          setInitialHasVariants(hasVariants && variants.length > 0);
+        }
         setVariantsLoadState("loaded");
         setImagesLoadState("loaded");
         savedBasicOrVariantsThisAttempt = true;
@@ -1834,11 +1907,15 @@ export default function AdminProductsPage() {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {PRODUCT_VIEWS.map((view) => {
-            const active = productView === view.key;
-            const countKey = granularity === "sku" && view.key === "out_of_stock"
-              ? "whole_out_of_stock"
-              : view.key;
+            const mappedCurrentView = mapCatalogViewForQuery(granularity, productView);
+            const mappedTabView = mapCatalogViewForQuery(granularity, view.key);
+            const active =
+              productView === view.key ||
+              (view.key === "whole_out_of_stock" && granularity === "product" && productView === "out_of_stock") ||
+              (view.key === "variant_out_of_stock" && granularity === "sku" && productView === "out_of_stock");
+            const countKey = (mappedTabView in viewCounts ? mappedTabView : view.key) as ProductViewKey;
             const count = viewCounts[countKey] ?? 0;
+            void mappedCurrentView;
             return (
               <Button
                 key={view.key}
@@ -1947,6 +2024,22 @@ export default function AdminProductsPage() {
               { label: "Sold", value: "sold" },
             ],
             onChange: (v) => { setStatusFilter(v); setPage(1); },
+          },
+          {
+            key: "category_id", label: t("products.filter_category_label"), value: categoryFilter,
+            options: [
+              { label: t("products.filter_all_categories"), value: "all" },
+              ...categories.map((cat) => ({ label: cat.name, value: cat.id })),
+            ],
+            onChange: (v) => { setCategoryFilter(v); setPage(1); },
+          },
+          {
+            key: "supplier_id", label: t("products.filter_supplier_label"), value: supplierFilter,
+            options: [
+              { label: t("products.filter_all_suppliers"), value: "all" },
+              ...activeSupplierList.map((s) => ({ label: `${s.code} · ${s.name}`, value: s.id })),
+            ],
+            onChange: (v) => { setSupplierFilter(v); setPage(1); },
           },
         ]}
         actions={
@@ -2437,16 +2530,16 @@ export default function AdminProductsPage() {
                   <p className="text-xs text-muted-foreground">启用多规格后，价格由规格变体决定，此处自动展示最低价</p>
                 </>
               ) : (
-                <Input type="number" step="0.01" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
+                <Input type="number" min="0" step="0.01" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
               )}
             </div>
             <div className="space-y-2">
               <Label>Cost Price</Label>
-              <Input type="number" step="0.01" value={form.cost_price} onChange={(e) => setForm({ ...form, cost_price: e.target.value })} />
+              <Input type="number" min="0" step="0.01" value={form.cost_price} onChange={(e) => setForm({ ...form, cost_price: e.target.value })} />
             </div>
             <div className="space-y-2">
               <Label>Compare-at Price</Label>
-              <Input type="number" step="0.01" value={form.compare_at_price} onChange={(e) => setForm({ ...form, compare_at_price: e.target.value })} />
+              <Input type="number" min="0" step="0.01" value={form.compare_at_price} onChange={(e) => setForm({ ...form, compare_at_price: e.target.value })} />
             </div>
             <div className="space-y-2">
               <Label>Category</Label>
@@ -2651,15 +2744,15 @@ export default function AdminProductsPage() {
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                       <div className="flex gap-1">
-                        <Input type="number" step="0.01" placeholder="Price" value={variantBulkPrice} onChange={(e) => setVariantBulkPrice(e.target.value)} />
+                        <Input type="number" min="0" step="0.01" placeholder="Price" value={variantBulkPrice} onChange={(e) => setVariantBulkPrice(e.target.value)} />
                         <Button type="button" variant="outline" size="sm" disabled={!variantBulkPrice} onClick={() => applyVariantBulkValue("price", variantBulkPrice)}>Apply</Button>
                       </div>
                       <div className="flex gap-1">
-                        <Input type="number" step="0.01" placeholder="Compare-at" value={variantBulkCompareAt} onChange={(e) => setVariantBulkCompareAt(e.target.value)} />
+                        <Input type="number" min="0" step="0.01" placeholder="Compare-at" value={variantBulkCompareAt} onChange={(e) => setVariantBulkCompareAt(e.target.value)} />
                         <Button type="button" variant="outline" size="sm" onClick={() => applyVariantBulkValue("compare_at_price", variantBulkCompareAt)}>Apply</Button>
                       </div>
                       <div className="flex gap-1">
-                        <Input type="number" step="0.01" placeholder="Cost" value={variantBulkCost} onChange={(e) => setVariantBulkCost(e.target.value)} />
+                        <Input type="number" min="0" step="0.01" placeholder="Cost" value={variantBulkCost} onChange={(e) => setVariantBulkCost(e.target.value)} />
                         <Button type="button" variant="outline" size="sm" onClick={() => applyVariantBulkValue("cost", variantBulkCost)}>Apply</Button>
                       </div>
                       {!editTarget && (
@@ -2718,7 +2811,7 @@ export default function AdminProductsPage() {
                         </div>
                         <div className="space-y-1">
                           <Label className="text-xs text-muted-foreground">价格</Label>
-                          <Input type="number" step="0.01" value={v.price} onChange={(e) => {
+                          <Input type="number" min="0" step="0.01" value={v.price} onChange={(e) => {
                             const next = [...variants]; next[i] = { ...v, price: e.target.value }; setVariants(next);
                           }} />
                         </div>
@@ -2747,11 +2840,11 @@ export default function AdminProductsPage() {
                       </div>
                       <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
                         <Input placeholder="Barcode" value={v.barcode} onChange={(e) => updateVariantAt(i, { barcode: e.target.value })} />
-                        <Input type="number" step="0.01" placeholder="Compare-at price" value={v.compare_at_price} onChange={(e) => updateVariantAt(i, { compare_at_price: e.target.value })} />
-                        <Input type="number" step="0.01" placeholder="Cost" value={v.cost} onChange={(e) => updateVariantAt(i, { cost: e.target.value })} />
+                        <Input type="number" min="0" step="0.01" placeholder="Compare-at price" value={v.compare_at_price} onChange={(e) => updateVariantAt(i, { compare_at_price: e.target.value })} />
+                        <Input type="number" min="0" step="0.01" placeholder="Cost" value={v.cost} onChange={(e) => updateVariantAt(i, { cost: e.target.value })} />
                       </div>
                       <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_90px_160px]">
-                        <Input type="number" step="0.01" placeholder="Weight" value={v.weight} onChange={(e) => updateVariantAt(i, { weight: e.target.value })} />
+                        <Input type="number" min="0" step="0.01" placeholder="Weight" value={v.weight} onChange={(e) => updateVariantAt(i, { weight: e.target.value })} />
                         <Input placeholder="kg" value={v.weight_unit} onChange={(e) => updateVariantAt(i, { weight_unit: e.target.value })} />
                         <label className="flex items-center gap-2 rounded-md border bg-white px-3 py-2 text-xs text-muted-foreground">
                           <input
@@ -2920,7 +3013,17 @@ export default function AdminProductsPage() {
                           <div className="font-medium flex items-center gap-1.5">
                             <span>{q.supplier_name} ({q.supplier_code})</span>
                             {q.is_preferred && <Badge className="text-[10px]">{t("suppliers.sourcing_preferred")}</Badge>}
-                            {q.is_lowest_price && <Badge variant="secondary" className="text-[10px] text-green-700 bg-green-50">{t("suppliers.sourcing_lowest_badge")}</Badge>}
+                            {q.is_lowest_price && (
+                              <Badge variant="secondary" className="text-[10px] text-green-700 bg-green-50">
+                                {t("suppliers.sourcing_lowest_badge")} ({q.currency})
+                              </Badge>
+                            )}
+                            {q.is_effective === false && (
+                              <Badge variant="outline" className="text-[10px] text-amber-700 border-amber-300 bg-amber-50">
+                                {t("suppliers.sourcing_scheduled_badge")}
+                                {q.effective_from ? ` ${new Date(q.effective_from).toISOString().slice(0, 10)}` : ""}
+                              </Badge>
+                            )}
                           </div>
                           <div className="text-muted-foreground font-mono">
                             {q.variant_sku || q.variant_title || "—"} · {q.purchase_unit}×{q.pack_size} = {q.unit_price} {q.currency}

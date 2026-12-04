@@ -7,6 +7,54 @@ import { DEMO_PRODUCTS as CATALOG_PRODUCTS, demoProduct } from '@/lib/demo/catal
 import { maybePublishDueProducts } from '@/services/admin/product-lifecycle-service';
 import { resolveUrlRedirect } from '@/services/admin/redirect-service';
 
+const PUBLIC_PRODUCT_SELECT_COLUMNS = [
+  'p.id',
+  'p.title',
+  'p.title_en',
+  'p.title_ja',
+  'p.title_es',
+  'p.title_pt',
+  'p.description',
+  'p.description_en',
+  'p.description_ja',
+  'p.description_es',
+  'p.description_pt',
+  'p.slug',
+  'p.price',
+  'p.compare_at_price',
+  'p.category_id',
+  'p.type',
+  'p.image_key',
+  'p.status',
+  'p.barcode',
+  'p.vendor',
+  'p.collection',
+  'p.tags',
+  'p.duration',
+  'p.delivery_method',
+  'p.attribute_unit',
+  'p.meta_title',
+  'p.meta_title_pt',
+  'p.meta_description',
+  'p.meta_description_pt',
+  'p.publish_status',
+  'p.scheduled_publish_at',
+  'p.published_at',
+  'p.archived_at',
+  'p.created_at',
+  'p.updated_at',
+].join(', ');
+
+/** Strips internal cost and seller identifiers before sending product data to public callers. */
+export function sanitizePublicProduct<T extends Record<string, unknown>>(
+  row: T,
+): Omit<T, 'cost_price' | 'seller_id'> {
+  const copy = { ...row };
+  delete copy.cost_price;
+  delete copy.seller_id;
+  return copy as Omit<T, 'cost_price' | 'seller_id'>;
+}
+
 export async function listActiveProducts(options?: { type?: string; category?: string; limit?: number; sort?: string }) {
   const limit = options?.limit && Number.isFinite(options.limit)
     ? Math.min(100, Math.max(1, Math.floor(options.limit)))
@@ -24,7 +72,10 @@ export async function listActiveProducts(options?: { type?: string; category?: s
     }
     const total = data.length;
     if (limit) data = data.slice(0, limit);
-    return { data, total };
+    return {
+      data: data.map((p) => sanitizePublicProduct(p as unknown as Record<string, unknown>)),
+      total,
+    };
   }
 
   // ═══════ PRODUCTION MODE ═══════
@@ -52,7 +103,7 @@ export async function listActiveProducts(options?: { type?: string; category?: s
   const params = [...whereParams, ...(sqlLimit ? [String(sqlLimit)] : [])];
 
   const [rows] = await db.$client.execute(
-    `SELECT p.*, c.name as category_name, c.name_en as category_name_en,
+    `SELECT ${PUBLIC_PRODUCT_SELECT_COLUMNS}, c.name as category_name, c.name_en as category_name_en,
             c.name_es as category_name_es, c.name_ja as category_name_ja,
             COALESCE(pv.min_price, p.price) as price_min,
             COALESCE(pv.max_price, p.price) as price_max,
@@ -92,7 +143,10 @@ export async function listActiveProducts(options?: { type?: string; category?: s
   );
   const total = Number((countRows as Array<{ total: number | string }>)[0]?.total ?? data.length);
 
-  return { data: data as unknown[], total };
+  return {
+    data: data.map((row) => sanitizePublicProduct(row as Record<string, unknown>)) as unknown[],
+    total,
+  };
 }
 
 const FEATURED_POOL = 200;
@@ -125,7 +179,7 @@ export async function resolveStorefrontProduct(idOrSlug: string): Promise<Storef
     if (!demo) return { kind: "not_found" };
     return {
       kind: "ok",
-      product: demo as unknown as Record<string, unknown>,
+      product: sanitizePublicProduct(demo as unknown as Record<string, unknown>),
       canonicalPath: `/products/${lookup}`,
     };
   }
@@ -134,7 +188,7 @@ export async function resolveStorefrontProduct(idOrSlug: string): Promise<Storef
   const { db } = await import('@/lib/db');
 
   const [rows] = await db.$client.execute(
-    `SELECT p.*, c.name as category_name, c.name_en as category_name_en,
+    `SELECT ${PUBLIC_PRODUCT_SELECT_COLUMNS}, c.name as category_name, c.name_en as category_name_en,
             c.name_es as category_name_es, c.name_ja as category_name_ja
      FROM products p
      LEFT JOIN categories c ON p.category_id = c.id
@@ -151,7 +205,7 @@ export async function resolveStorefrontProduct(idOrSlug: string): Promise<Storef
       const slug = row.slug ? String(row.slug) : String(row.id);
       return {
         kind: "ok",
-        product: row,
+        product: sanitizePublicProduct(row),
         canonicalPath: `/products/${slug}`,
       };
     }
