@@ -90,10 +90,12 @@ interface SupplierSkuQuoteRow {
   lead_time_days: number | null;
   is_preferred: boolean;
   is_active: boolean;
+  is_effective?: boolean;
   effective_from: string;
 }
 
-interface ReconciliationSummary {
+interface ReconciliationCurrencySummary {
+  currency: string;
   total_ordered_value: string;
   total_po_accepted_value: string;
   total_billed_value: string;
@@ -103,6 +105,10 @@ interface ReconciliationSummary {
   total_damaged_qty: number;
   invoice_count: number;
   pending_review_count: number;
+}
+
+interface ReconciliationSummary extends ReconciliationCurrencySummary {
+  mixed_currency?: boolean;
 }
 
 interface ReconciliationInvoiceRow {
@@ -123,6 +129,7 @@ interface ReconciliationInvoiceRow {
     rejection_reason: string | null;
   }>;
   resolution_note: string | null;
+  invoice_date?: string;
   created_at: string;
 }
 
@@ -142,7 +149,10 @@ export default function AdminSupplierDetailPage() {
   const [detail, setDetail] = useState<SupplierDetailPayload | null>(null);
   const [skuQuotes, setSkuQuotes] = useState<SupplierSkuQuoteRow[]>([]);
   const [reconSummary, setReconSummary] = useState<ReconciliationSummary | null>(null);
+  const [reconCurrencySummaries, setReconCurrencySummaries] = useState<ReconciliationCurrencySummary[]>([]);
   const [reconInvoices, setReconInvoices] = useState<ReconciliationInvoiceRow[]>([]);
+  const [reconFrom, setReconFrom] = useState("");
+  const [reconTo, setReconTo] = useState("");
   const [loading, setLoading] = useState(true);
   const [editOpen, setEditOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -151,6 +161,7 @@ export default function AdminSupplierDetailPage() {
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [invoicePoId, setInvoicePoId] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [invoicePoLines, setInvoicePoLines] = useState<PoLineForInvoice[]>([]);
   const [invoiceLineInputs, setInvoiceLineInputs] = useState<Record<string, { qty: string; price: string }>>({});
   const [invoiceSaving, setInvoiceSaving] = useState(false);
@@ -182,10 +193,15 @@ export default function AdminSupplierDetailPage() {
     if (!id) return;
     setLoading(true);
     try {
+      const reconParams = new URLSearchParams();
+      if (reconFrom) reconParams.set("from", reconFrom);
+      if (reconTo) reconParams.set("to", reconTo);
+      const reconQuery = reconParams.toString() ? `?${reconParams.toString()}` : "";
+
       const [res, skusRes, reconRes] = await Promise.all([
         apiFetch(`/api/admin/suppliers/${id}`),
         apiFetch(`/api/admin/suppliers/${id}/skus`),
-        apiFetch(`/api/admin/suppliers/${id}/reconciliation`),
+        apiFetch(`/api/admin/suppliers/${id}/reconciliation${reconQuery}`),
       ]);
       const json = await res.json().catch(() => ({}));
       const skusJson = await skusRes.json().catch(() => ({}));
@@ -196,6 +212,11 @@ export default function AdminSupplierDetailPage() {
       setDetail(json.data as SupplierDetailPayload);
       setSkuQuotes((skusJson.data?.items || []) as SupplierSkuQuoteRow[]);
       setReconSummary((reconJson.data?.summary || null) as ReconciliationSummary | null);
+      setReconCurrencySummaries(
+        Array.isArray(reconJson.data?.currency_summaries)
+          ? (reconJson.data.currency_summaries as ReconciliationCurrencySummary[])
+          : [],
+      );
       setReconInvoices((reconJson.data?.invoices || []) as ReconciliationInvoiceRow[]);
       const s = (json.data as SupplierDetailPayload).supplier;
       setForm({
@@ -211,7 +232,7 @@ export default function AdminSupplierDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [id, t]);
+  }, [id, reconFrom, reconTo, t]);
 
   const loadPoLinesForInvoice = async (poId: string) => {
     setInvoicePoId(poId);
@@ -253,6 +274,7 @@ export default function AdminSupplierDetailPage() {
           supplier_id: id,
           purchase_order_id: invoicePoId,
           invoice_number: invoiceNumber.trim(),
+          invoice_date: invoiceDate || undefined,
           items,
         }),
       });
@@ -261,6 +283,7 @@ export default function AdminSupplierDetailPage() {
       toast.success(t("recon.invoice_saved"));
       setInvoiceOpen(false);
       setInvoiceNumber("");
+      setInvoiceDate(new Date().toISOString().slice(0, 10));
       setInvoicePoId("");
       setInvoicePoLines([]);
       await load();
@@ -514,7 +537,12 @@ export default function AdminSupplierDetailPage() {
                       {q.moq} {q.lead_time_days ? translate(locale, "suppliers.sourcing_lead_days", { days: q.lead_time_days }) : ""}
                     </TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {q.is_effective === false && (
+                          <Badge variant="outline" className="text-[11px] border-amber-300 text-amber-700">
+                            {t("suppliers.sourcing_scheduled_badge")}
+                          </Badge>
+                        )}
                         {q.is_preferred ? (
                           <Badge className="text-[11px]">{t("suppliers.sourcing_preferred")}</Badge>
                         ) : (
@@ -522,11 +550,24 @@ export default function AdminSupplierDetailPage() {
                             <Star className="h-3.5 w-3.5 mr-1" /> {t("suppliers.sourcing_set_preferred")}
                           </Button>
                         )}
-                        <Link href={`/admin/purchase-orders?supplier_id=${encodeURIComponent(supplier.id)}&quote_id=${encodeURIComponent(q.id)}`}>
-                          <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs">
+                        {q.is_effective === false || !q.is_active ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            disabled
+                            title={t("po.quote_not_effective_hint")}
+                          >
                             {t("suppliers.sourcing_create_po")}
                           </Button>
-                        </Link>
+                        ) : (
+                          <Link href={`/admin/purchase-orders?supplier_id=${encodeURIComponent(supplier.id)}&quote_id=${encodeURIComponent(q.id)}`}>
+                            <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs">
+                              {t("suppliers.sourcing_create_po")}
+                            </Button>
+                          </Link>
+                        )}
                         <Button type="button" size="sm" variant="ghost" className="h-7 w-7 p-0 text-red-500" onClick={() => deleteQuote(q.id)}>
                           <Trash className="h-3.5 w-3.5" />
                         </Button>
@@ -645,15 +686,48 @@ export default function AdminSupplierDetailPage() {
       <Card>
         <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
           <CardTitle className="text-base">{t("recon.title")}</CardTitle>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 text-xs">
+              <span className="text-muted-foreground">{t("recon.date_from")}</span>
+              <Input
+                type="date"
+                value={reconFrom}
+                onChange={(e) => setReconFrom(e.target.value)}
+                className="h-8 w-36 text-xs"
+              />
+              <span className="text-muted-foreground">{t("recon.date_to")}</span>
+              <Input
+                type="date"
+                value={reconTo}
+                onChange={(e) => setReconTo(e.target.value)}
+                className="h-8 w-36 text-xs"
+              />
+              {(reconFrom || reconTo) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 px-2 text-xs"
+                  onClick={() => {
+                    setReconFrom("");
+                    setReconTo("");
+                  }}
+                >
+                  {t("recon.clear_dates")}
+                </Button>
+              )}
+            </div>
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={async () => {
                 try {
+                  const params = new URLSearchParams({ supplier_id: supplier.id });
+                  if (reconFrom) params.set("from", reconFrom);
+                  if (reconTo) params.set("to", reconTo);
                   await downloadAuthenticatedFile(
-                    `/api/admin/supplier-invoices/export?supplier_id=${encodeURIComponent(supplier.id)}`,
+                    `/api/admin/supplier-invoices/export?${params.toString()}`,
                     `supplier-reconciliation-${supplier.code || supplier.id}.csv`,
                   );
                 } catch (err) {
@@ -667,6 +741,7 @@ export default function AdminSupplierDetailPage() {
               type="button"
               size="sm"
               onClick={() => {
+                setInvoiceDate(new Date().toISOString().slice(0, 10));
                 setInvoiceOpen(true);
                 const firstPo = detail.purchaseOrders[0]?.id;
                 if (firstPo) loadPoLinesForInvoice(firstPo);
@@ -678,39 +753,45 @@ export default function AdminSupplierDetailPage() {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          {reconSummary && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
-              <div className="rounded-lg border p-3">
-                <div className="text-muted-foreground">{t("recon.summary_billed")}</div>
-                <div className="mt-1 font-mono text-base font-semibold">
-                  {reconSummary.total_billed_value} {t("recon.currency_mzn")}
+          {(reconCurrencySummaries.length > 0 ? reconCurrencySummaries : reconSummary && !reconSummary.mixed_currency ? [reconSummary] : []).map((group) => (
+            <div key={group.currency || "MZN"} className="space-y-1.5">
+              {reconCurrencySummaries.length > 1 && (
+                <div className="text-xs font-semibold text-muted-foreground">{group.currency}</div>
+              )}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">{t("recon.summary_billed")}</div>
+                  <div className="mt-1 font-mono text-base font-semibold">
+                    {group.total_billed_value} {group.currency || t("recon.currency_mzn")}
+                  </div>
                 </div>
-              </div>
-              <div className="rounded-lg border p-3">
-                <div className="text-muted-foreground">{t("recon.summary_accepted")}</div>
-                <div className="mt-1 font-mono text-base font-semibold text-emerald-700">
-                  {reconSummary.total_po_accepted_value} {t("recon.currency_mzn")}
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">{t("recon.summary_accepted")}</div>
+                  <div className="mt-1 font-mono text-base font-semibold text-emerald-700">
+                    {group.total_po_accepted_value} {group.currency || t("recon.currency_mzn")}
+                  </div>
                 </div>
-              </div>
-              <div className={`rounded-lg border p-3 ${Number(reconSummary.pending_variance_amount) !== 0 ? "border-amber-300 bg-amber-50/50" : ""}`}>
-                <div className="text-muted-foreground">{t("recon.summary_pending_variance")}</div>
-                <div className="mt-1 font-mono text-base font-semibold text-amber-700">
-                  {reconSummary.pending_variance_amount} {t("recon.currency_mzn")}
+                <div className={`rounded-lg border p-3 ${Number(group.pending_variance_amount) !== 0 ? "border-amber-300 bg-amber-50/50" : ""}`}>
+                  <div className="text-muted-foreground">{t("recon.summary_pending_variance")}</div>
+                  <div className="mt-1 font-mono text-base font-semibold text-amber-700">
+                    {group.pending_variance_amount} {group.currency || t("recon.currency_mzn")}
+                  </div>
                 </div>
-              </div>
-              <div className="rounded-lg border p-3">
-                <div className="text-muted-foreground">{t("recon.summary_resolved_variance")}</div>
-                <div className="mt-1 font-mono text-base font-semibold">
-                  {reconSummary.resolved_variance_amount} {t("recon.currency_mzn")}
+                <div className="rounded-lg border p-3">
+                  <div className="text-muted-foreground">{t("recon.summary_resolved_variance")}</div>
+                  <div className="mt-1 font-mono text-base font-semibold">
+                    {group.resolved_variance_amount} {group.currency || t("recon.currency_mzn")}
+                  </div>
                 </div>
               </div>
             </div>
-          )}
+          ))}
 
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>{t("recon.invoice_number")}</TableHead>
+                <TableHead>{t("recon.invoice_date")}</TableHead>
                 <TableHead>#</TableHead>
                 <TableHead>{t("suppliers.status")}</TableHead>
                 <TableHead>{t("recon.billed_total")}</TableHead>
@@ -723,7 +804,7 @@ export default function AdminSupplierDetailPage() {
             <TableBody>
               {reconInvoices.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-center py-6 text-muted-foreground">
+                  <TableCell colSpan={9} className="text-center py-6 text-muted-foreground">
                     {t("recon.empty")}
                   </TableCell>
                 </TableRow>
@@ -731,6 +812,12 @@ export default function AdminSupplierDetailPage() {
                 reconInvoices.map((inv) => (
                   <TableRow key={inv.id}>
                     <TableCell className="font-mono text-xs font-medium">{inv.invoice_number}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      <div>{(inv.invoice_date || inv.created_at || "").slice(0, 10) || "—"}</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("recon.recorded_at")}: {(inv.created_at || "").slice(0, 10) || "—"}
+                      </div>
+                    </TableCell>
                     <TableCell className="font-mono text-xs">
                       <Link href={`/admin/purchase-orders/${inv.purchase_order_id}`} className="text-blue-600 hover:underline">
                         {inv.po_number || inv.purchase_order_id}
@@ -892,7 +979,7 @@ export default function AdminSupplierDetailPage() {
             <DialogTitle>{t("recon.record_invoice")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1">
                 <Label>{t("recon.po_label")}</Label>
                 <select
@@ -908,6 +995,10 @@ export default function AdminSupplierDetailPage() {
               <div className="space-y-1">
                 <Label>{t("recon.invoice_number")} *</Label>
                 <Input value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} placeholder={t("recon.invoice_placeholder")} />
+              </div>
+              <div className="space-y-1">
+                <Label>{t("recon.invoice_date")}</Label>
+                <Input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} />
               </div>
             </div>
             {invoicePoLines.map((line) => {

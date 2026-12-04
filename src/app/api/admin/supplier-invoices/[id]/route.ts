@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import {
   getSupplierInvoiceDetail,
   resolveSupplierInvoiceVariance,
@@ -11,8 +12,10 @@ export async function GET(
 ) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { id } = await params;
-    const data = await getSupplierInvoiceDetail(id);
+    const data = await getSupplierInvoiceDetail(id, allowedStoreId);
     return NextResponse.json({ data });
   } catch (error) {
     return errorResponse(error);
@@ -26,6 +29,7 @@ export async function POST(
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { id } = await params;
     const body = (await request.json()) as Record<string, unknown>;
 
@@ -36,7 +40,7 @@ export async function POST(
         supervisor_approval_token:
           typeof body.supervisor_approval_token === "string" ? body.supervisor_approval_token : null,
       },
-      { id: user.id, staffId: user.staffId ?? null, role: user.role ?? null },
+      { id: user.id, staffId: user.staffId ?? null, role: user.role ?? null, allowedStoreId },
     );
 
     return NextResponse.json({ success: true, data });

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useI18n } from "@/contexts/i18n-context";
 import { apiFetch, downloadAuthenticatedFile } from "@/lib/client-api";
-import { EntityTimelineCard, PageHeader } from "../../_components";
+import { EntityTimelineCard, PageHeader, CatalogSkuPicker, type CatalogSkuOption } from "../../_components";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -27,7 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { ArrowLeft, CheckCircle, Download, Package, Printer, XCircle } from "@phosphor-icons/react";
+import { ArrowLeft, CheckCircle, Download, Package, PencilSimple, Plus, Printer, Trash, XCircle } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 function createReceiptIdempotencyKey() {
@@ -43,6 +43,8 @@ interface PurchaseOrderDetailData {
     supplier_id: string | null;
     supplier_code: string | null;
     supplier_name: string;
+    location_id: string | null;
+    store_id: string | null;
     warehouse_name: string | null;
     store_name: string | null;
     status: string;
@@ -62,6 +64,7 @@ interface PurchaseOrderDetailData {
     id: string;
     product_id: string;
     variant_id: string | null;
+    supplier_product_id: string | null;
     product_title: string;
     variant_title: string | null;
     variant_sku: string | null;
@@ -84,6 +87,7 @@ interface PurchaseOrderDetailData {
     warehouse_name: string | null;
     store_name: string | null;
     received_by_name: string | null;
+    approved_by_name: string | null;
     received_at: string;
     notes: string | null;
     items: Array<{
@@ -131,6 +135,30 @@ export default function AdminPurchaseOrderDetailPage() {
     reason: string;
     lot: string;
   }>>({});
+  const [approvers, setApprovers] = useState<Array<{ id: string; name: string; role: string; has_pin: boolean }>>([]);
+  const [approverStaffId, setApproverStaffId] = useState("");
+  const [approverPin, setApproverPin] = useState("");
+  // Server says no second admin/manager with a PIN exists, so this receiver may confirm alone.
+  const [selfReceiveAllowed, setSelfReceiveAllowed] = useState(false);
+  const [editDraftOpen, setEditDraftOpen] = useState(false);
+  const [warehousesList, setWarehousesList] = useState<Array<{ id: string; name: string; type: string; is_active: boolean }>>([]);
+  const [draftLocationId, setDraftLocationId] = useState("");
+  const [draftEta, setDraftEta] = useState("");
+  const [draftPaymentTerms, setDraftPaymentTerms] = useState("");
+  const [draftNotes, setDraftNotes] = useState("");
+  const [draftLines, setDraftLines] = useState<Array<{
+    product_id: string;
+    variant_id: string | null;
+    label: string;
+    skuOption: CatalogSkuOption | null;
+    supplier_product_id: string | null;
+    supplier_sku: string | null;
+    purchase_unit: string;
+    pack_size: string;
+    purchase_qty: string;
+    pack_price: string;
+    currency: string;
+  }>>([]);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -179,7 +207,7 @@ export default function AdminPurchaseOrderDetailPage() {
     }
   };
 
-  const openReceiveDialog = () => {
+  const openReceiveDialog = async () => {
     if (!data) return;
     const draft: typeof receiveLines = {};
     for (const item of data.items) {
@@ -194,8 +222,103 @@ export default function AdminPurchaseOrderDetailPage() {
     }
     setReceiveLines(draft);
     setReceiveNotes("");
+    setApproverPin("");
+    setApproverStaffId("");
+    setApprovers([]);
+    setSelfReceiveAllowed(false);
     setReceiveIdemKey(createReceiptIdempotencyKey());
     setReceiveOpen(true);
+
+    try {
+      const res = await apiFetch(`/api/admin/purchase-orders/${id}/approval`);
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(json.data?.approvers)) {
+        const list = json.data.approvers as Array<{ id: string; name: string; role: string; has_pin: boolean }>;
+        setApprovers(list);
+        setSelfReceiveAllowed(json.data?.self_receive_allowed === true);
+        const firstReady = list.find((a) => a.has_pin) || list[0];
+        if (firstReady) setApproverStaffId(firstReady.id);
+      }
+    } catch {
+      // keep dialog open; submission will surface any error
+    }
+  };
+
+  const openEditDraftDialog = async () => {
+    if (!data) return;
+    const { order, items } = data;
+    setDraftLocationId(order.location_id || "");
+    setDraftEta(order.expected_arrival_at ? new Date(order.expected_arrival_at).toISOString().slice(0, 10) : "");
+    setDraftPaymentTerms(order.payment_terms || "");
+    setDraftNotes(order.notes || "");
+    setDraftLines(
+      items.map((item) => ({
+        product_id: item.product_id,
+        variant_id: item.variant_id,
+        label: `${item.product_title}${item.variant_title ? ` · ${item.variant_title}` : ""}`,
+        skuOption: null,
+        supplier_product_id: item.supplier_product_id ?? null,
+        supplier_sku: item.supplier_sku ?? null,
+        purchase_unit: item.purchase_unit || "unit",
+        pack_size: String(item.pack_size || 1),
+        purchase_qty: String(item.purchase_qty || item.ordered_qty || 1),
+        pack_price: item.pack_price !== null ? String(item.pack_price) : String((Number(item.unit_cost) * (item.pack_size || 1)).toFixed(2)),
+        currency: item.currency || order.currency || "MZN",
+      })),
+    );
+    setEditDraftOpen(true);
+    try {
+      const res = await apiFetch("/api/admin/warehouses?type=warehouse");
+      const json = await res.json().catch(() => ({ data: [] }));
+      const list = ((json.data || []) as Array<{ id: string; name: string; type: string; is_active: boolean }>)
+        .filter((w) => w.is_active && w.type !== "supplier");
+      setWarehousesList(list);
+    } catch {
+      // non-blocking
+    }
+  };
+
+  const submitEditDraft = async () => {
+    if (!id || !data) return;
+    const validLines = draftLines.filter((l) => l.product_id && Number(l.purchase_qty) > 0);
+    if (validLines.length === 0) {
+      toast.error(t("po.add_line"));
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiFetch(`/api/admin/purchase-orders/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          location_id: draftLocationId || undefined,
+          expected_arrival_at: draftEta || null,
+          payment_terms: draftPaymentTerms.trim() || null,
+          notes: draftNotes.trim() || null,
+          items: validLines.map((l) => ({
+            product_id: l.product_id,
+            variant_id: l.variant_id,
+            supplier_product_id: l.supplier_product_id,
+            supplier_sku: l.supplier_sku,
+            purchase_unit: l.purchase_unit || "unit",
+            pack_size: Math.max(1, Number(l.pack_size || 1)),
+            purchase_qty: Math.max(1, Number(l.purchase_qty || 1)),
+            pack_price: l.pack_price ? Number(l.pack_price) : undefined,
+            currency: l.currency || data.order.currency || "MZN",
+          })),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) {
+        throw new Error(typeof json.error === "string" ? json.error : json.error?.message || t("po.save_failed"));
+      }
+      toast.success(t("po.draft_updated"));
+      setEditDraftOpen(false);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("po.save_failed"));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const submitBatchReceive = async () => {
@@ -218,16 +341,43 @@ export default function AdminPurchaseOrderDetailPage() {
       toast.error(t("po.accepted_qty"));
       return;
     }
+    const useSecondApprover = !selfReceiveAllowed || Boolean(approverStaffId && approverPin.trim());
+    if (useSecondApprover && (!approverStaffId || !approverPin.trim())) {
+      toast.error(t("po.approver_required_hint"));
+      return;
+    }
 
     const idemKey = receiveIdemKey || createReceiptIdempotencyKey();
     if (!receiveIdemKey) setReceiveIdemKey(idemKey);
 
     setBusy(true);
     try {
+      let approvalToken: string | null = null;
+      if (useSecondApprover) {
+        const approvalRes = await apiFetch(`/api/admin/purchase-orders/${id}/approval`, {
+          method: "POST",
+          body: JSON.stringify({
+            approver_staff_id: approverStaffId,
+            pin: approverPin.trim(),
+            items: lines,
+          }),
+        });
+        const approvalJson = await approvalRes.json().catch(() => ({}));
+        if (!approvalRes.ok || approvalJson.error || !approvalJson.data?.approval_token) {
+          throw new Error(
+            typeof approvalJson.error === "string"
+              ? approvalJson.error
+              : approvalJson.error?.message || t("po.approver_required_hint"),
+          );
+        }
+        approvalToken = approvalJson.data.approval_token;
+      }
+
       const res = await apiFetch(`/api/admin/purchase-orders/${id}/receive`, {
         method: "POST",
         body: JSON.stringify({
           idempotency_key: idemKey,
+          approval_token: approvalToken,
           notes: receiveNotes.trim() || null,
           items: lines,
         }),
@@ -256,6 +406,18 @@ export default function AdminPurchaseOrderDetailPage() {
 
   const { order, items, receipts, auditHistory } = data;
   const totalReceivedQty = order.total_received_qty + order.total_rejected_qty;
+  const poStatusLabels: Record<string, string> = {
+    draft: t("po.status_draft"),
+    ordered: t("po.status_ordered"),
+    partially_received: t("po.status_partially_received"),
+    received: t("po.status_received"),
+    cancelled: t("po.status_cancelled"),
+  };
+  const invoiceStatusLabels: Record<string, string> = {
+    matched: t("recon.status_matched"),
+    pending_review: t("recon.status_pending_review"),
+    resolved: t("recon.status_resolved"),
+  };
 
   return (
     <div className="space-y-6">
@@ -295,9 +457,14 @@ export default function AdminPurchaseOrderDetailPage() {
               </Button>
             )}
             {order.status === "draft" && (
-              <Button size="sm" disabled={busy} onClick={() => handleAction("confirm")}>
-                <CheckCircle className="h-4 w-4 mr-1" /> {t("po.confirm_order")}
-              </Button>
+              <>
+                <Button variant="outline" size="sm" disabled={busy} onClick={openEditDraftDialog}>
+                  <PencilSimple className="h-4 w-4 mr-1" /> {t("po.edit_draft")}
+                </Button>
+                <Button size="sm" disabled={busy} onClick={() => handleAction("confirm")}>
+                  <CheckCircle className="h-4 w-4 mr-1" /> {t("po.confirm_order")}
+                </Button>
+              </>
             )}
             {(order.status === "draft" || (order.status === "ordered" && totalReceivedQty === 0)) && (
               <Button variant="destructive" size="sm" disabled={busy} onClick={() => handleAction("cancel")}>
@@ -318,7 +485,7 @@ export default function AdminPurchaseOrderDetailPage() {
           <div>
             <div className="text-xs text-muted-foreground">{t("po.warehouse")}</div>
             <div className="font-medium mt-1">{order.warehouse_name || order.store_name || "—"}</div>
-            <div className="text-xs text-muted-foreground">{t("po.status")}: <Badge variant="outline">{order.status}</Badge></div>
+            <div className="text-xs text-muted-foreground">{t("po.status")}: <Badge variant="outline">{poStatusLabels[order.status] || order.status}</Badge></div>
           </div>
           <div>
             <div className="text-xs text-muted-foreground">{t("po.in_transit_qty")} / {t("po.ordered_qty")}</div>
@@ -339,7 +506,7 @@ export default function AdminPurchaseOrderDetailPage() {
         <CardHeader>
           <CardTitle className="text-base">{t("po.total_amount")}: {order.total_amount} {order.currency}</CardTitle>
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent className="p-0 overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
@@ -382,12 +549,14 @@ export default function AdminPurchaseOrderDetailPage() {
         <CardHeader>
           <CardTitle className="text-base">{t("po.receipt_batches")}</CardTitle>
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent className="p-0 overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>{t("po.receipt_number")}</TableHead>
                 <TableHead>{t("po.warehouse")}</TableHead>
+                <TableHead>{t("po.received_by_col")}</TableHead>
+                <TableHead>{t("po.approved_by_col")}</TableHead>
                 <TableHead>{t("suppliers.col_product")}</TableHead>
                 <TableHead>{t("po.accepted_qty")}</TableHead>
                 <TableHead>{t("po.rejected_qty")}</TableHead>
@@ -398,7 +567,7 @@ export default function AdminPurchaseOrderDetailPage() {
             <TableBody>
               {receipts.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center py-6 text-muted-foreground">
+                  <TableCell colSpan={9} className="text-center py-6 text-muted-foreground">
                     {t("po.receipt_empty")}
                   </TableCell>
                 </TableRow>
@@ -408,6 +577,8 @@ export default function AdminPurchaseOrderDetailPage() {
                     <TableRow key={line.id}>
                       <TableCell className="font-mono text-xs">{rec.receipt_number}</TableCell>
                       <TableCell className="text-xs">{rec.warehouse_name || rec.store_name || "—"}</TableCell>
+                      <TableCell className="text-xs">{rec.received_by_name || "—"}</TableCell>
+                      <TableCell className="text-xs">{rec.approved_by_name || "—"}</TableCell>
                       <TableCell className="text-xs">
                         {line.product_title}{line.variant_title ? ` · ${line.variant_title}` : ""}
                       </TableCell>
@@ -428,7 +599,7 @@ export default function AdminPurchaseOrderDetailPage() {
         <CardHeader>
           <CardTitle className="text-base">{t("suppliers.detail_audit_history")}</CardTitle>
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent className="p-0 overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
@@ -457,7 +628,7 @@ export default function AdminPurchaseOrderDetailPage() {
             </Link>
           )}
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent className="p-0 overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
@@ -483,7 +654,7 @@ export default function AdminPurchaseOrderDetailPage() {
                     <TableCell className="font-mono text-xs text-emerald-700">{inv.accepted_value} {inv.currency}</TableCell>
                     <TableCell className="font-mono text-xs font-semibold text-amber-700">{inv.variance_amount} {inv.currency}</TableCell>
                     <TableCell>
-                      <Badge variant={inv.status === "pending_review" ? "destructive" : "secondary"}>{inv.status}</Badge>
+                      <Badge variant={inv.status === "pending_review" ? "destructive" : "secondary"}>{invoiceStatusLabels[inv.status] || inv.status}</Badge>
                     </TableCell>
                   </TableRow>
                 ))
@@ -498,7 +669,7 @@ export default function AdminPurchaseOrderDetailPage() {
       </div>
 
       <Dialog open={receiveOpen} onOpenChange={(o) => { if (!busy) setReceiveOpen(o); }}>
-        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-3xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{t("po.receive_batch")} · {order.number}</DialogTitle>
           </DialogHeader>
@@ -558,10 +729,208 @@ export default function AdminPurchaseOrderDetailPage() {
               <Label className="text-xs">{t("po.notes")}</Label>
               <Textarea rows={2} value={receiveNotes} onChange={(e) => setReceiveNotes(e.target.value)} />
             </div>
+
+            {selfReceiveAllowed && approvers.length === 0 ? (
+              <p className="text-xs text-muted-foreground">{t("po.self_receive_hint")}</p>
+            ) : (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 space-y-2">
+              <div className="text-xs font-medium text-amber-900">{t("po.approver_required_hint")}</div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label className="text-xs">{t("po.approver_label")} *</Label>
+                  <select
+                    className="w-full h-9 rounded border bg-white px-2 text-xs"
+                    value={approverStaffId}
+                    onChange={(e) => setApproverStaffId(e.target.value)}
+                  >
+                    <option value="">{t("po.approver_placeholder")}</option>
+                    {approvers.map((ap) => (
+                      <option key={ap.id} value={ap.id}>
+                        {ap.name} ({ap.role})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">{t("po.approver_pin")} *</Label>
+                  <Input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    placeholder={t("po.approver_pin_placeholder")}
+                    value={approverPin}
+                    onChange={(e) => setApproverPin(e.target.value)}
+                  />
+                </div>
+              </div>
+              {approvers.some((a) => a.id === approverStaffId && !a.has_pin) && (
+                <p className="text-xs text-red-600">{t("po.approver_no_pin_hint")}</p>
+              )}
+            </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setReceiveOpen(false)} disabled={busy}>{t("common.cancel")}</Button>
-            <Button onClick={submitBatchReceive} disabled={busy}>{t("po.confirm_receive")}</Button>
+            <Button onClick={submitBatchReceive} disabled={busy || (!selfReceiveAllowed && (!approverStaffId || !approverPin.trim()))}>{t("po.confirm_receive")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={editDraftOpen} onOpenChange={(o) => { if (!busy) setEditDraftOpen(o); }}>
+        <DialogContent className="sm:max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t("po.edit_draft")} · {order.number}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2 text-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <Label>{t("po.warehouse")}</Label>
+                <select
+                  className="w-full h-9 rounded border bg-white px-2 text-xs"
+                  value={draftLocationId}
+                  onChange={(e) => setDraftLocationId(e.target.value)}
+                >
+                  {warehousesList.map((w) => (
+                    <option key={w.id} value={w.id}>{w.name}</option>
+                  ))}
+                  {!warehousesList.some((w) => w.id === draftLocationId) && order.location_id && (
+                    <option value={order.location_id}>{order.warehouse_name || order.location_id}</option>
+                  )}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label>{t("po.eta")}</Label>
+                <Input type="date" value={draftEta} onChange={(e) => setDraftEta(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label>{t("po.payment_terms")}</Label>
+                <Input value={draftPaymentTerms} onChange={(e) => setDraftPaymentTerms(e.target.value)} />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label>{t("suppliers.col_product")}</Label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setDraftLines((prev) => [
+                      ...prev,
+                      {
+                        product_id: "",
+                        variant_id: null,
+                        label: "",
+                        skuOption: null,
+                        supplier_product_id: null,
+                        supplier_sku: null,
+                        purchase_unit: "unit",
+                        pack_size: "1",
+                        purchase_qty: "1",
+                        pack_price: "",
+                        currency: order.currency || "MZN",
+                      },
+                    ])
+                  }
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" /> {t("po.add_line")}
+                </Button>
+              </div>
+              {draftLines.map((line, idx) => (
+                <div key={idx} className="rounded border p-2.5 space-y-2 bg-gray-50/40">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      {line.product_id ? (
+                        <div className="font-medium truncate">{line.label || line.product_id}</div>
+                      ) : (
+                        <CatalogSkuPicker
+                          value={line.skuOption}
+                          onSelect={(sku) => {
+                            setDraftLines((prev) =>
+                              prev.map((row, i) =>
+                                i === idx
+                                  ? {
+                                      ...row,
+                                      product_id: sku.product_id,
+                                      variant_id: sku.variant_id,
+                                      label: `${sku.product_title}${sku.variant_title ? ` · ${sku.variant_title}` : ""}`,
+                                      skuOption: sku,
+                                      pack_price: sku.cost !== null && sku.cost !== undefined ? String(sku.cost) : String(sku.price),
+                                    }
+                                  : row,
+                              ),
+                            );
+                          }}
+                        />
+                      )}
+                    </div>
+                    {draftLines.length > 1 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 w-7 p-0 text-red-500"
+                        onClick={() => setDraftLines((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <Label>{t("po.purchase_qty")}</Label>
+                      <Input
+                        type="number"
+                        min="1"
+                        value={line.purchase_qty}
+                        onChange={(e) =>
+                          setDraftLines((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, purchase_qty: e.target.value } : row)),
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>{t("suppliers.sourcing_pack_size")}</Label>
+                      <Input
+                        type="number"
+                        min="1"
+                        value={line.pack_size}
+                        onChange={(e) =>
+                          setDraftLines((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, pack_size: e.target.value } : row)),
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>{t("po.pack_price")}</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={line.pack_price}
+                        onChange={(e) =>
+                          setDraftLines((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, pack_price: e.target.value } : row)),
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-1">
+              <Label>{t("po.notes")}</Label>
+              <Textarea rows={2} value={draftNotes} onChange={(e) => setDraftNotes(e.target.value)} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditDraftOpen(false)} disabled={busy}>{t("common.cancel")}</Button>
+            <Button onClick={submitEditDraft} disabled={busy}>{t("po.save_draft")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

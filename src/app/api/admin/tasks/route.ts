@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import { listAdminTasks, syncOpenAdminTasks } from "@/services/admin/task-service";
 
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const sp =
       "nextUrl" in request && request.nextUrl
         ? request.nextUrl.searchParams
@@ -24,6 +27,7 @@ export async function GET(request: NextRequest) {
       sync: syncParam === "0" ? false : true,
       page: Number.isFinite(page) ? page : undefined,
       pageSize: Number.isFinite(pageSize) ? pageSize : undefined,
+      allowedStoreId,
     });
     return NextResponse.json(result);
   } catch (error) {
@@ -34,9 +38,10 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
-    await requireUser(request);
+    const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     await syncOpenAdminTasks();
-    const result = await listAdminTasks({ sync: false });
+    const result = await listAdminTasks({ sync: false, allowedStoreId });
     return NextResponse.json({ success: true, ...result });
   } catch (error) {
     return errorResponse(error);

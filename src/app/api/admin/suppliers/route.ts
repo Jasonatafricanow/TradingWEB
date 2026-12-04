@@ -1,17 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import { createSupplier, listSuppliers } from "@/services/admin/supplier-service";
 
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { searchParams } = new URL(request.url);
     const search = searchParams.get("search") || undefined;
     const activeParam = searchParams.get("active");
     const active =
       activeParam === "true" ? true : activeParam === "false" ? false : undefined;
 
-    const data = await listSuppliers({ search, active });
+    const data = await listSuppliers({ search, active, allowedStoreId });
     return NextResponse.json({ data });
   } catch (err) {
     return errorResponse(err);

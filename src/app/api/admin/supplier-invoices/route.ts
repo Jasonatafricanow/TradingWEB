@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import {
   listSupplierInvoices,
   recordSupplierInvoice,
@@ -9,6 +10,8 @@ import {
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const sp =
       "nextUrl" in request && request.nextUrl
         ? request.nextUrl.searchParams
@@ -18,6 +21,9 @@ export async function GET(request: NextRequest) {
       supplierId: sp.get("supplier_id") || undefined,
       purchaseOrderId: sp.get("purchase_order_id") || undefined,
       status: sp.get("status") || undefined,
+      dateFrom: sp.get("from") || undefined,
+      dateTo: sp.get("to") || undefined,
+      allowedStoreId,
     });
     return NextResponse.json({ data });
   } catch (error) {
@@ -29,6 +35,7 @@ export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const body = (await request.json()) as Record<string, unknown>;
 
     const result = await recordSupplierInvoice(
@@ -42,7 +49,7 @@ export async function POST(request: NextRequest) {
         idempotency_key: typeof body.idempotency_key === "string" ? body.idempotency_key : null,
         items: Array.isArray(body.items) ? (body.items as SupplierInvoiceLineInput[]) : [],
       },
-      { id: user.id, staffId: user.staffId ?? null, role: user.role ?? null },
+      { id: user.id, staffId: user.staffId ?? null, role: user.role ?? null, allowedStoreId },
     );
 
     return NextResponse.json({ data: result }, { status: 201 });

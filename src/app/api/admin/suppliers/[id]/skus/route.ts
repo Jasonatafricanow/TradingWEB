@@ -33,8 +33,14 @@ export async function GET(
         .limit(1);
       if (!quote) throw new NotFoundError(API_MESSAGES.supplierSkuNotFound);
       const purchaseQty = purchaseQtyRaw ? Number(purchaseQtyRaw) : undefined;
+      const effectiveMs = new Date(quote.effective_from).getTime();
       return NextResponse.json({
-        data: buildPoDraftPresetFromQuote(quote, purchaseQty),
+        data: {
+          ...buildPoDraftPresetFromQuote(quote, purchaseQty),
+          effective_from: quote.effective_from,
+          is_active: Boolean(quote.is_active),
+          is_effective: Number.isFinite(effectiveMs) ? effectiveMs <= Date.now() : true,
+        },
       });
     }
 

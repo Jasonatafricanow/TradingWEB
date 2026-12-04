@@ -59,7 +59,11 @@ function generateSupplierCode(): string {
   return `SUP-${randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase()}`;
 }
 
-export async function listSuppliers(filters: { search?: string; active?: boolean } = {}) {
+export async function listSuppliers(filters: {
+  search?: string;
+  active?: boolean;
+  allowedStoreId?: string | null;
+} = {}) {
   const conditions = [];
   const search = filters.search?.trim();
   if (search) {
@@ -87,13 +91,19 @@ export async function listSuppliers(filters: { search?: string; active?: boolean
   if (rows.length === 0) return [];
 
   const supplierIds = rows.map((row) => row.id);
+  const poCountWhere = filters.allowedStoreId
+    ? and(
+        inArray(posPurchaseOrders.supplier_id, supplierIds),
+        eq(posPurchaseOrders.store_id, filters.allowedStoreId),
+      )
+    : inArray(posPurchaseOrders.supplier_id, supplierIds);
   const poCounts = await db
     .select({
       supplier_id: posPurchaseOrders.supplier_id,
       count: sql<number>`COUNT(*)`,
     })
     .from(posPurchaseOrders)
-    .where(inArray(posPurchaseOrders.supplier_id, supplierIds))
+    .where(poCountWhere)
     .groupBy(posPurchaseOrders.supplier_id);
 
   const countMap = new Map(poCounts.map((c) => [c.supplier_id, Number(c.count || 0)]));
@@ -103,10 +113,13 @@ export async function listSuppliers(filters: { search?: string; active?: boolean
   }));
 }
 
-export async function getSupplierDetail(id: string) {
+export async function getSupplierDetail(id: string, allowedStoreId: string | null = null) {
   const [supplier] = await db.select().from(suppliers).where(eq(suppliers.id, id)).limit(1);
   if (!supplier) return null;
 
+  const poWhere = allowedStoreId
+    ? and(eq(posPurchaseOrders.supplier_id, id), eq(posPurchaseOrders.store_id, allowedStoreId))
+    : eq(posPurchaseOrders.supplier_id, id);
   const purchaseOrders = await db
     .select({
       id: posPurchaseOrders.id,
@@ -120,23 +133,46 @@ export async function getSupplierDetail(id: string) {
       received_at: posPurchaseOrders.received_at,
     })
     .from(posPurchaseOrders)
-    .where(eq(posPurchaseOrders.supplier_id, id))
+    .where(poWhere)
     .orderBy(desc(posPurchaseOrders.created_at));
 
   const refIds = supplier.source_warehouse_id ? [supplier.id, supplier.source_warehouse_id] : [supplier.id];
+  const restockConditions = [
+    eq(inventoryTransactions.reference_type, "supplier"),
+    inArray(inventoryTransactions.reference_id, refIds),
+  ];
+  if (allowedStoreId) {
+    restockConditions.push(eq(inventoryTransactions.store_id, allowedStoreId));
+  }
   const restockTransactions = await db
     .select()
     .from(inventoryTransactions)
-    .where(and(eq(inventoryTransactions.reference_type, "supplier"), inArray(inventoryTransactions.reference_id, refIds)))
+    .where(and(...restockConditions))
     .orderBy(desc(inventoryTransactions.created_at))
     .limit(50);
 
-  const auditHistory = await db
+  const rawAuditHistory = await db
     .select()
     .from(auditLogs)
     .where(and(eq(auditLogs.entity_type, "supplier"), eq(auditLogs.entity_id, id)))
     .orderBy(desc(auditLogs.created_at))
     .limit(50);
+
+  const allowedPoIds = new Set(purchaseOrders.map((po) => po.id));
+  const auditHistory = allowedStoreId
+    ? rawAuditHistory.filter((log) => {
+        const details =
+          log.details && typeof log.details === "object"
+            ? (log.details as Record<string, unknown>)
+            : null;
+        const poId = typeof details?.purchase_order_id === "string" ? details.purchase_order_id : null;
+        if (poId) return allowedPoIds.has(poId);
+        if (typeof log.action === "string" && log.action.startsWith("supplier_invoice.")) {
+          return false;
+        }
+        return true;
+      })
+    : rawAuditHistory;
 
   return {
     supplier,

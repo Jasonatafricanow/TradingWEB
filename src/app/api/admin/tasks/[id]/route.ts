@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import {
   createDraftPoFromLowStockTask,
   updateAdminTask,
@@ -12,6 +13,7 @@ export async function PATCH(
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const user = await requireUser(request);
+    const allowedStoreId = await resolveStaffStoreScope(user);
     const { id } = await params;
     const body = (await request.json()) as Record<string, unknown>;
     const ipAddress =
@@ -23,6 +25,7 @@ export async function PATCH(
       const created = await createDraftPoFromLowStockTask(id, {
         userId: user.id,
         staffId: user.staffId ?? null,
+        allowedStoreId,
       });
       return NextResponse.json({ success: true, data: created });
     }
@@ -40,6 +43,7 @@ export async function PATCH(
         userId: user.id,
         staffId: user.staffId ?? null,
         ipAddress,
+        allowedStoreId,
       },
     );
 

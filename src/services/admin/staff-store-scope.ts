@@ -14,6 +14,8 @@ const databaseLookup: StaffStoreLookup = {
   },
 };
 
+export const STAFF_ORDER_READ_ROLES = new Set(["admin", "manager", "operator", "support"]);
+
 /**
  * Returns the store a staff member is confined to, or null when unrestricted.
  * Admins and unassigned (head-office) operators are unrestricted; managers must be store-bound.
@@ -28,4 +30,24 @@ export async function resolveStaffStoreScope(
   if (storeId === undefined) throw new AuthError("Staff authorization required", 403);
   if (!storeId && user.role === "manager") throw new AuthError("Manager is not assigned to a store", 403);
   return storeId || null;
+}
+
+/**
+ * Verifies that a user owns an order OR is an active staff member allowed to access its store.
+ */
+export async function assertCanAccessOrder(
+  user: AuthenticatedUser,
+  order: { user_id?: string | null; store_id?: string | null },
+  lookup: StaffStoreLookup = databaseLookup,
+): Promise<void> {
+  if (order.user_id && order.user_id === user.id) {
+    return;
+  }
+  if (!user.staffId || !STAFF_ORDER_READ_ROLES.has(user.role || "")) {
+    throw new AuthError("Unauthorized", 403);
+  }
+  const allowedStoreId = await resolveStaffStoreScope(user, lookup);
+  if (allowedStoreId !== null && String(order.store_id || "") !== allowedStoreId) {
+    throw new AuthError("Unauthorized", 403);
+  }
 }

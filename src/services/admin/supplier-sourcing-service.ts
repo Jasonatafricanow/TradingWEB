@@ -110,17 +110,105 @@ function enrichSupplierSkuRow<T extends {
   is_preferred: boolean;
   is_active: boolean;
   notes: string | null;
-}>(row: T, supplierName?: string | null) {
+}>(row: T, supplierName?: string | null, nowMs: number = Date.now()) {
   const baseUnitPrice = computeBaseUnitPrice(row.unit_price, row.pack_size);
+  const currency = String(row.currency || "MZN").trim().toUpperCase() || "MZN";
+  const effectiveMs = new Date(row.effective_from).getTime();
+  const isEffective = Number.isFinite(effectiveMs) ? effectiveMs <= nowMs : true;
   return {
     ...row,
+    currency,
     unit_price: Number(row.unit_price).toFixed(2),
     base_unit_price: baseUnitPrice,
     base_unit_cost: (Number(row.unit_price) / Math.max(1, row.pack_size)).toFixed(2),
+    is_effective: isEffective,
     po_preset: buildPoDraftPresetFromQuote({
       ...row,
+      currency,
       supplier_name: supplierName ?? null,
     }),
+  };
+}
+
+export interface SupplierQuoteComparable {
+  id: string;
+  variant_id: string | null;
+  currency: string;
+  base_unit_price: number;
+  effective_from: Date | string;
+  is_preferred: boolean;
+  is_active: boolean;
+  supplier_is_active: boolean;
+}
+
+export function evaluateSupplierQuotesComparison<T extends SupplierQuoteComparable>(
+  quotes: T[],
+  now: Date = new Date(),
+) {
+  const nowMs = now.getTime();
+  const withEffective = quotes.map((q) => {
+    const currency = String(q.currency || "MZN").trim().toUpperCase() || "MZN";
+    const effMs = new Date(q.effective_from).getTime();
+    const isEffective = Number.isFinite(effMs) ? effMs <= nowMs : true;
+    return {
+      ...q,
+      currency,
+      is_effective: isEffective,
+    };
+  });
+
+  withEffective.sort((a, b) => {
+    const aActiveEff = a.is_active && a.supplier_is_active && a.is_effective ? 1 : 0;
+    const bActiveEff = b.is_active && b.supplier_is_active && b.is_effective ? 1 : 0;
+    if (aActiveEff !== bActiveEff) return bActiveEff - aActiveEff;
+    const aActive = a.is_active && a.supplier_is_active ? 1 : 0;
+    const bActive = b.is_active && b.supplier_is_active ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    if (a.currency !== b.currency) return a.currency.localeCompare(b.currency);
+    if (a.is_preferred !== b.is_preferred) return a.is_preferred ? -1 : 1;
+    if (a.base_unit_price !== b.base_unit_price) return a.base_unit_price - b.base_unit_price;
+    return new Date(b.effective_from).getTime() - new Date(a.effective_from).getTime();
+  });
+
+  const bestByBucket = new Map<string, (typeof withEffective)[number]>();
+  for (const q of withEffective) {
+    if (!q.is_active || !q.supplier_is_active || !q.is_effective) continue;
+    const key = `${q.variant_id ?? ""}::${q.currency}`;
+    const existing = bestByBucket.get(key);
+    if (
+      !existing ||
+      q.base_unit_price < existing.base_unit_price ||
+      (q.base_unit_price === existing.base_unit_price && q.is_preferred && !existing.is_preferred)
+    ) {
+      bestByBucket.set(key, q);
+    }
+  }
+
+  const lowestIds = new Set(Array.from(bestByBucket.values()).map((q) => q.id));
+  const lowestByCurrency = Array.from(bestByBucket.values()).map((q) => ({
+    quote_id: q.id,
+    variant_id: q.variant_id,
+    currency: q.currency,
+    base_unit_price: q.base_unit_price,
+  }));
+  const distinctCurrencies = Array.from(new Set(lowestByCurrency.map((x) => x.currency)));
+  const singleCurrencyLowest =
+    distinctCurrencies.length === 1
+      ? lowestByCurrency.reduce<(typeof lowestByCurrency)[number] | null>(
+          (best, cur) => (!best || cur.base_unit_price < best.base_unit_price ? cur : best),
+          null,
+        )
+      : null;
+
+  return {
+    quotes: withEffective.map((q) => ({
+      ...q,
+      is_lowest_price: lowestIds.has(q.id),
+    })),
+    has_multiple_currencies: distinctCurrencies.length > 1,
+    lowest_by_currency: lowestByCurrency,
+    lowest_quote_id: singleCurrencyLowest?.quote_id ?? null,
+    lowest_base_unit_price: singleCurrencyLowest?.base_unit_price ?? null,
   };
 }
 
@@ -212,8 +300,9 @@ export async function listProductSupplierQuotes(productId: string, variantId?: s
     .leftJoin(productVariants, eq(supplierProducts.variant_id, productVariants.id))
     .where(and(...conditions));
 
+  const now = new Date();
   const enriched = rows.map((r) => ({
-    ...enrichSupplierSkuRow(r.quote, r.supplier_name),
+    ...enrichSupplierSkuRow(r.quote, r.supplier_name, now.getTime()),
     supplier_name: r.supplier_name,
     supplier_code: r.supplier_code,
     supplier_is_active: Boolean(r.supplier_active),
@@ -221,29 +310,11 @@ export async function listProductSupplierQuotes(productId: string, variantId?: s
     variant_sku: r.variant_sku,
   }));
 
-  enriched.sort((a, b) => {
-    const aActive = a.is_active && a.supplier_is_active ? 1 : 0;
-    const bActive = b.is_active && b.supplier_is_active ? 1 : 0;
-    if (aActive !== bActive) return bActive - aActive;
-    if (a.is_preferred !== b.is_preferred) return a.is_preferred ? -1 : 1;
-    if (a.base_unit_price !== b.base_unit_price) return a.base_unit_price - b.base_unit_price;
-    return new Date(b.effective_from).getTime() - new Date(a.effective_from).getTime();
-  });
-
-  const activeQuotes = enriched.filter((q) => q.is_active && q.supplier_is_active);
-  const lowestActive = activeQuotes.reduce<(typeof activeQuotes)[number] | null>(
-    (best, cur) => (!best || cur.base_unit_price < best.base_unit_price ? cur : best),
-    null,
-  );
+  const comparison = evaluateSupplierQuotesComparison(enriched, now);
 
   return {
     product,
-    quotes: enriched.map((q) => ({
-      ...q,
-      is_lowest_price: Boolean(lowestActive && q.id === lowestActive.id),
-    })),
-    lowest_quote_id: lowestActive?.id ?? null,
-    lowest_base_unit_price: lowestActive?.base_unit_price ?? null,
+    ...comparison,
   };
 }
 
@@ -276,6 +347,8 @@ export async function upsertSupplierSkuQuote(
   if (Number.isNaN(effectiveFrom.getTime())) {
     throw new ValidationError("Invalid effective_from timestamp");
   }
+  // Truncate milliseconds so MySQL DATETIME(0) never rounds the timestamp up into the future.
+  effectiveFrom.setMilliseconds(0);
 
   return db.transaction(async (tx) => {
     const [supplier] = await tx
@@ -352,7 +425,7 @@ export async function upsertSupplierSkuQuote(
         .from(supplierProducts)
         .where(eq(supplierProducts.id, existingId))
         .limit(1);
-      if (!before || before.supplier_id !== supplier.id) {
+      if (!before || before.supplier_id !== supplier.id || before.product_id !== input.product_id) {
         throw new NotFoundError(API_MESSAGES.supplierSkuNotFound);
       }
       await tx
@@ -407,6 +480,7 @@ export async function updateSupplierSkuStatusOrPreferred(
   updates: { is_preferred?: boolean; is_active?: boolean },
   actor: SupplierSourcingActor = {},
   expectedSupplierId?: string,
+  expectedProductId?: string,
 ) {
   return db.transaction(async (tx) => {
     const [before] = await tx
@@ -414,7 +488,11 @@ export async function updateSupplierSkuStatusOrPreferred(
       .from(supplierProducts)
       .where(eq(supplierProducts.id, quoteId))
       .limit(1);
-    if (!before || (expectedSupplierId && before.supplier_id !== expectedSupplierId)) {
+    if (
+      !before ||
+      (expectedSupplierId && before.supplier_id !== expectedSupplierId) ||
+      (expectedProductId && before.product_id !== expectedProductId)
+    ) {
       throw new NotFoundError(API_MESSAGES.supplierSkuNotFound);
     }
 
