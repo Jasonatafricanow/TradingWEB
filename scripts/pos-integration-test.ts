@@ -309,7 +309,13 @@ async function main() {
   const report = await getPosDailyReport(storeA, today);
   check('日结单数 = 1(回滚单不计入)', report.order_count === 1, `count=${report.order_count}`);
   check('日结总额 = 395', report.total_amount === 395, `total=${report.total_amount}`);
-  check('拆分支付渠道 = 1 单 395', report.by_payment_method.length === 1 && report.by_payment_method[0].method === 'split' && report.by_payment_method[0].amount === 395,
+  // Daily report reconciles per tender from the order_payments ledger (cash drawer vs card
+  // terminal), so the 100 cash + 295 card sale shows up as two tenders, not one 'split' bucket.
+  const tender = (m: string) => report.by_payment_method.find((p) => p.method === m);
+  check('拆分支付按渠道对账 cash 100 + card 295',
+    report.by_payment_method.length === 2
+      && tender('cash')?.amount === 100 && tender('cash')?.count === 1
+      && tender('card')?.amount === 295 && tender('card')?.count === 1,
     JSON.stringify(report.by_payment_method));
   check('明细含该单号', report.orders.some((o) => o.order_no === receipt.order_no));
 
