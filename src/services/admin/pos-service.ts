@@ -662,7 +662,7 @@ export async function posCheckout(
       order_id: orderId,
       action: 'pos_sale',
       description: offlineReplay
-        ? `POS offline sale @ ${store.name}, occurred ${occurredAt}${clockSkew ? ' (device clock ahead)' : ''}`
+        ? TIMELINE_MESSAGES.offlinePosSaleTimeline(store.name, occurredAt ?? '', clockSkew)
         : `POS sale @ ${store.name}`,
       new_value: priced.total,
       operator_id: input.staff_id,
