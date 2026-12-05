@@ -9,18 +9,22 @@ import { priceOrder, type DbTx, type PriceOrderInput, type PricedOrder } from '@
 import { validateFulfillment } from '@/services/orders/fulfillment-validation-service';
 import { allocateInventory } from '@/services/inventory/inventory-allocation-service';
 import { formatCents, parseMoneyToCents } from '@/services/orders/order-money';
-import { hashPosRequest, type PosCheckoutRequestV1, type PosOrderDto } from './pos-contracts';
+import { hashPosRequest, OFFLINE_REPLAY_MAX_CLOCK_SKEW_MS, stripCheckoutDeliveryMetadata, type PosCheckoutRequestV1, type PosOrderDto } from './pos-contracts';
 import { PosApiError } from './pos-errors';
 import { parseUnapprovedDiscountBps, parsePosTaxRateBps, parseStoreMetadata } from './pos-store-config';
 import { runIdempotent, type IdempotencyCompletion, type IdempotencyInput } from './pos-idempotency-service';
 import type { PosOperatorContext } from './pos-operator-session-service';
 import { enqueuePosAuditEvent, type EnqueuePosAuditEvent } from './pos-audit-outbox-service';
 import { findOpenShiftId } from './pos-shift-service';
+import { upsertOpenAdminTask } from './task-service';
+import { TIMELINE_MESSAGES } from '@/lib/api-messages';
 
 // P3 POS:门店收银。
 // POS 结账必须强一致:库存不足直接失败、不创建已付款订单、
 // 不吞异常 —— 校验、扣门店库存、orders/order_items/inventory_transactions/
 // order_timeline 全部在同一个数据库事务里,任何一步失败整体回滚。
+// 例外:origin=offline_replay 的离线补传单是"已经发生的销售",库存不足时照常入账、
+// 库存记为负数,并为差额开一条 inventory_shortfall 待办(见 docs/adr/ADR-0001)。
 //
 // 库存口径(catalog 与 checkout 严格一致):
 // - 无变体商品:只使用 variant_id IS NULL 的 inventory 行;本门店行优先,
@@ -314,6 +318,22 @@ interface PosOrderItemInsert extends Record<string, unknown> {
   order_id: string;
 }
 
+export interface PosInventoryShortfall {
+  orderId: string;
+  orderNo: string;
+  storeId: string;
+  staffId: string;
+  occurredAt: string;
+  productId: string;
+  variantId: string | null;
+  sku: string | null;
+  title: string;
+  quantity: number;
+  shortfall: number;
+  /** No inventory row exists for this item in the store, so nothing could go negative. */
+  ledgerRowMissing: boolean;
+}
+
 export interface PosCheckoutDependencies {
   consumeApprovalToken: typeof consumeApprovalToken;
   getStore(storeId: string): Promise<PosCheckoutStore | null>;
@@ -327,6 +347,8 @@ export interface PosCheckoutDependencies {
   allocateInventory(input: Parameters<typeof allocateInventory>[0], tx: DbTx): ReturnType<typeof allocateInventory>;
   recordOrderPayment(input: Parameters<typeof recordOrderPayment>[0], tx: DbTx): ReturnType<typeof recordOrderPayment>;
   insertTimeline(input: Record<string, unknown>, tx: DbTx): Promise<void>;
+  /** Opens a reconciliation task for units an offline sale took beyond available stock. */
+  recordInventoryShortfall(input: PosInventoryShortfall, tx: DbTx): Promise<void>;
   enqueueAuditEvent: EnqueuePosAuditEvent;
   newId(): string;
   newOrderNo(): string;
@@ -388,6 +410,31 @@ const databaseCheckoutDependencies: PosCheckoutDependencies = {
   async insertTimeline(input, tx) {
     await tx.insert(orderTimeline).values(input as typeof orderTimeline.$inferInsert);
   },
+  async recordInventoryShortfall(input, tx) {
+    await upsertOpenAdminTask(tx, {
+      task_type: 'inventory_shortfall',
+      source_type: 'order',
+      source_id: input.orderId,
+      dedupe_suffix: `${input.productId}:${input.variantId ?? ''}`,
+      store_id: input.storeId,
+      priority: 'high',
+      title: TIMELINE_MESSAGES.inventoryShortfallTaskTitle(input.orderNo, input.sku ?? input.title, input.shortfall),
+      details: {
+        order_id: input.orderId,
+        order_no: input.orderNo,
+        product_id: input.productId,
+        variant_id: input.variantId,
+        sku: input.sku,
+        title: input.title,
+        sold_qty: input.quantity,
+        shortfall_qty: input.shortfall,
+        ledger_row_missing: input.ledgerRowMissing,
+        occurred_at: input.occurredAt,
+        staff_id: input.staffId,
+        link: `/admin/orders/${input.orderId}`,
+      },
+    });
+  },
   enqueueAuditEvent: enqueuePosAuditEvent,
   newId: randomUUID,
   newOrderNo: generatePosOrderNo,
@@ -439,10 +486,20 @@ export async function posCheckout(
       throw new PosApiError('PAYMENT_METHOD_NOT_ALLOWED', `Payment method is not allowed: ${payment.method}`, 400);
     }
   }
+  const offlineReplay = input.origin === 'offline_replay';
+  if (offlineReplay) {
+    const occurredAt = Date.parse(input.occurred_at ?? '');
+    if (!Number.isFinite(occurredAt) || occurredAt > dependencies.now().getTime() + OFFLINE_REPLAY_MAX_CLOCK_SKEW_MS) {
+      throw new PosApiError('CHECKOUT_REQUEST_INVALID', 'occurred_at must be a past time for an offline replay', 400);
+    }
+  }
   const fulfillment = dependencies.validateFulfillment(input.fulfillment);
-  const { account_user_id: _accountUserId, operator: _operator, approval_token: approvalToken, ...request } = input;
+  const { account_user_id: _accountUserId, operator: _operator, approval_token: approvalToken, ...withDelivery } = input;
   void _accountUserId;
   void _operator;
+  // origin/occurred_at describe how the request arrived, not the sale, so they stay out of every
+  // hash: a timed-out first attempt and its offline replay are the same sale under the same key.
+  const request = stripCheckoutDeliveryMetadata(withDelivery);
 
   return dependencies.runIdempotent({
     key: input.idempotency_key,
@@ -551,19 +608,43 @@ export async function posCheckout(
         recordedBy: input.staff_id,
       }, tx);
     }
-    await dependencies.allocateInventory({
+    // Counter sales fail closed on stock (INSUFFICIENT_INVENTORY rolls everything back). An offline
+    // replay reports a sale that already happened: rejecting it would only erase the order and its
+    // payments from the books, so it is recorded and the shortfall becomes a task for a manager.
+    const allocations = await dependencies.allocateInventory({
       storeId: store.id,
       lines: priced.lines,
       operatorId: input.staff_id,
       referenceType: 'order',
       referenceId: orderId,
-      note: `POS sale (${store.name})`,
+      note: offlineReplay ? `POS offline sale (${store.name})` : `POS sale (${store.name})`,
+      allowShortfall: offlineReplay,
     }, tx);
+    const shortfalls = (allocations ?? []).filter((allocation) => allocation.shortfall > 0);
+    for (const allocation of shortfalls) {
+      const line = priced.lines.find((candidate) => candidate.productId === allocation.productId && candidate.variantId === allocation.variantId);
+      await dependencies.recordInventoryShortfall({
+        orderId,
+        orderNo,
+        storeId: store.id,
+        staffId: input.staff_id,
+        occurredAt: input.occurred_at ?? now.toISOString(),
+        productId: allocation.productId,
+        variantId: allocation.variantId,
+        sku: line?.sku ?? null,
+        title: line?.title ?? allocation.productId,
+        quantity: allocation.quantity,
+        shortfall: allocation.shortfall,
+        ledgerRowMissing: allocation.shortfallInventoryId === null,
+      }, tx);
+    }
     await dependencies.insertTimeline({
       id: dependencies.newId(),
       order_id: orderId,
       action: 'pos_sale',
-      description: `POS sale @ ${store.name}`,
+      description: offlineReplay
+        ? `POS offline sale @ ${store.name}, occurred ${input.occurred_at}`
+        : `POS sale @ ${store.name}`,
       new_value: priced.total,
       operator_id: input.staff_id,
       created_at: now,
@@ -574,7 +655,20 @@ export async function posCheckout(
       entityId: orderId,
       storeId: store.id,
       operatorId: input.staff_id,
-      payload: { order_no: orderNo, total: priced.total, shift_id: shiftId },
+      payload: {
+        order_no: orderNo,
+        total: priced.total,
+        shift_id: shiftId,
+        ...(offlineReplay ? {
+          origin: 'offline_replay',
+          occurred_at: input.occurred_at,
+          shortfalls: shortfalls.map((allocation) => ({
+            product_id: allocation.productId,
+            variant_id: allocation.variantId,
+            shortfall: allocation.shortfall,
+          })),
+        } : {}),
+      },
     });
 
     return {
