@@ -103,6 +103,8 @@ export const TIMELINE_MESSAGES = {
   stripeRefundReconciled: (chargeId: string, cumulative: string) => `Stripe charge ${chargeId}: cumulative refund ${cumulative}`,
   receiptVarianceTaskTitle: (receiptNumber: string, rejectedQty: number, poNumber: string) =>
     `Receipt ${receiptNumber} damaged/rejected (${rejectedQty} units) on PO ${poNumber}`,
+  offlinePosSaleTimeline: (storeName: string, occurredAt: string, deviceClockAhead: boolean) =>
+    `POS offline sale @ ${storeName}, occurred ${occurredAt}${deviceClockAhead ? ' (device clock ahead)' : ''}`,
   inventoryShortfallTaskTitle: (orderNo: string, item: string, shortfall: number) =>
     `Offline sale ${orderNo} sold ${shortfall} more ${item} than stock showed`,
   invoiceVarianceTaskTitle: (invoiceNumber: string, variance: string, currency: string, poNumber: string) =>
