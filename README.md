@@ -4,6 +4,12 @@
 
 A storefront and operations backend that keeps online orders, store sales and Shopify imports on one set of order and inventory rules.
 
+<p align="center">
+  <img src="docs/images/demo-storefront.jpg" width="49%" alt="Storefront product list (demo mode)">
+  <img src="docs/images/demo-admin.jpg" width="49%" alt="Admin dashboard (demo mode)">
+</p>
+<p align="center"><sub>Storefront and admin dashboard in the built-in demo mode (<code>pnpm dev</code> with no <code>DB_HOST</code>): sample catalog and fictional orders held in memory, no real store data.</sub></p>
+
 ## What to inspect
 
 - Money is calculated in integer minor units; inventory allocation locks affected rows.
@@ -26,7 +32,7 @@ Use the checked-in deployment/configuration instructions for database and paymen
 
 ## Evidence and next steps
 
-The repository includes unit tests, admin-list browser tests and database migration checks. A complete checkout-to-payment browser test, a public seeded demo and current product screenshots remain to be delivered. Deployment targets and experimental business modules are documented in the [implementation guide](docs/IMPLEMENTATION.md).
+The repository includes unit tests, admin-list browser tests and database migration checks. A complete checkout-to-payment browser test and a public hosted demo remain to be delivered. The screenshots above come from the local demo mode (no database configured, non-production), which serves a sample catalog and fictional orders from memory. Deployment targets and experimental business modules are documented in the [implementation guide](docs/IMPLEMENTATION.md).
 
 ## License
 

@@ -4,6 +4,12 @@
 
 线上商城与运营后台，让网页订单、门店销售和 Shopify 导入共用一套订单与库存规则。
 
+<p align="center">
+  <img src="docs/images/demo-storefront.jpg" width="49%" alt="商城商品列表（演示模式）">
+  <img src="docs/images/demo-admin.jpg" width="49%" alt="后台数据概览（演示模式）">
+</p>
+<p align="center"><sub>内置演示模式下的商城与后台（不设 <code>DB_HOST</code> 直接 <code>pnpm dev</code>）：示例商品和虚构订单只在内存中，没有真实店铺数据。</sub></p>
+
 ## 值得看的实现
 
 - 金额按整数最小货币单位计算，分配库存时锁定相关行。
@@ -26,7 +32,7 @@ pnpm test:e2e
 
 ## 当前证据与待办
 
-已有单元测试、后台列表浏览器测试和数据库迁移检查。完整的下单到支付端到端测试、带种子数据的公开演示和当前产品截图仍待交付。部署方式和实验性业务模块见[实现说明](docs/IMPLEMENTATION.md)。
+已有单元测试、后台列表浏览器测试和数据库迁移检查。完整的下单到支付端到端测试和公开在线演示仍待交付。上方截图来自本地演示模式（未配置数据库且非 production），商品目录和订单都是内存里的示例数据。部署方式和实验性业务模块见[实现说明](docs/IMPLEMENTATION.md)。
 
 ## 许可
 
