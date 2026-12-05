@@ -30,13 +30,23 @@ vi.mock("@/services/auth/auth-middleware", async () => {
   };
 });
 
-vi.mock("@/lib/db", () => ({
-  db: {
-    $client: {
-      execute: vi.fn(async () => [[{ store_id: state.staffStoreId }]]),
+vi.mock("@/lib/db", () => {
+  // GET /api/products/[id] reads product_images through drizzle when not in demo mode
+  // (CI sets DB_HOST), so provide a chain that resolves to no images.
+  const imageQuery = {
+    from: () => imageQuery,
+    where: () => imageQuery,
+    orderBy: async () => [],
+  };
+  return {
+    db: {
+      $client: {
+        execute: vi.fn(async () => [[{ store_id: state.staffStoreId }]]),
+      },
+      select: vi.fn(() => imageQuery),
     },
-  },
-}));
+  };
+});
 
 vi.mock("@/services/orders/order-service", () => ({
   getOrder: vi.fn(async () => state.order),

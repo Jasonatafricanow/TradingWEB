@@ -1,10 +1,11 @@
 name: TradingWEB quality gate
 
+# Runs only as the `quality` job of deploy.yml, which already triggers on
+# push / pull_request to main. Listening here as well ran the same MySQL suite
+# twice per push and reported every failure twice (verify + quality / verify).
 on:
   workflow_call:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   verify:

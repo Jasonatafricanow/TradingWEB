@@ -64,6 +64,11 @@ export async function listAbandonedCarts(options: {
 } = {}) {
   const page = Number.isFinite(options.page) ? Math.max(1, Math.trunc(options.page!)) : 1;
   const pageSize = Number.isFinite(options.pageSize) ? Math.min(200, Math.max(1, Math.trunc(options.pageSize!))) : 50;
+  const { IS_DEMO_MODE } = await import('@/config/constants');
+  if (IS_DEMO_MODE) {
+    // Demo mode has no database; the in-memory demo store tracks no abandoned carts.
+    return { data: [] as (typeof abandonedCarts.$inferSelect)[], total: 0, page, pageSize, error: null };
+  }
   const conditions = [];
   if (options.search) {
     const term = `%${options.search}%`;
