@@ -38,7 +38,7 @@ flowchart LR
   TX --> DB[("MySQL 8 via Drizzle<br/>integer minor units,<br/>row locks on allocation")]
 ```
 
-API routes in `src/app/api/` only parse HTTP, check permissions and call `src/services/`; business logic never ships to the browser. Earlier versions ran on Supabase/PostgreSQL; the data layer was consolidated onto MySQL + Drizzle (see [ARCHITECTURE.md](ARCHITECTURE.md), in Chinese).
+API routes in `src/app/api/` only parse HTTP, check permissions and call `src/services/`; business logic never ships to the browser. Earlier versions ran on Supabase/PostgreSQL; the data layer was consolidated onto MySQL + Drizzle (one-page map with module dependencies, contracts and known pitfalls: [ARCHITECTURE.md](ARCHITECTURE.md); longer Chinese description: [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md)).
 
 ## Features
 
