@@ -29,7 +29,7 @@ interface StaffOption {
 
 interface AdminTaskRow {
   id: string;
-  task_type: "missing_info" | "low_stock" | "overdue_po" | "receipt_variance";
+  task_type: "missing_info" | "low_stock" | "overdue_po" | "receipt_variance" | "inventory_shortfall";
   source_type: string;
   source_id: string;
   title: string;
@@ -147,6 +147,7 @@ export default function AdminTasksPage() {
     if (type === "low_stock") return t("tasks.type_low_stock");
     if (type === "overdue_po") return t("tasks.type_overdue_po");
     if (type === "receipt_variance") return t("tasks.type_receipt_variance");
+    if (type === "inventory_shortfall") return t("tasks.type_inventory_shortfall");
     return type;
   };
 
@@ -199,6 +200,7 @@ export default function AdminTasksPage() {
             <SelectItem value="low_stock">{t("tasks.type_low_stock")}</SelectItem>
             <SelectItem value="overdue_po">{t("tasks.type_overdue_po")}</SelectItem>
             <SelectItem value="receipt_variance">{t("tasks.type_receipt_variance")}</SelectItem>
+            <SelectItem value="inventory_shortfall">{t("tasks.type_inventory_shortfall")}</SelectItem>
           </SelectContent>
         </Select>
       </div>

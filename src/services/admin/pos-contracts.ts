@@ -43,7 +43,7 @@ const fulfillmentSchema = z.discriminatedUnion("method", [
   }).strict(),
 ]);
 
-export const posCheckoutRequestV1Schema = z.object({
+const posCheckoutBaseSchema = z.object({
   approval_token: identifier.optional(),
   idempotency_key: identifier,
   store_id: identifier,
@@ -69,7 +69,41 @@ export const posCheckoutRequestV1Schema = z.object({
   payments: z.array(posPaymentSchema).min(1),
 }).strict();
 
+/** How far ahead of the server clock a device may report an offline sale (clock skew). */
+export const OFFLINE_REPLAY_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * Checkout v1. `origin: "offline_replay"` marks a sale the till already completed while it
+ * could not reach the server (receipt printed, payment taken, goods handed over). The server
+ * records such a fact even if stock no longer covers it; see docs/adr/ADR-0001-offline-sale-is-a-fact.md.
+ * Both fields are optional so devices that do not send them keep the counter behaviour.
+ */
+export const posCheckoutRequestV1Schema = posCheckoutBaseSchema.extend({
+  origin: z.enum(["counter", "offline_replay"]).optional(),
+  occurred_at: z.string().datetime({ offset: true }).optional(),
+}).strict().superRefine((value, context) => {
+  if (value.origin === "offline_replay" && !value.occurred_at) {
+    context.addIssue({ code: "custom", path: ["occurred_at"], message: "is required for offline_replay" });
+  }
+  if (value.occurred_at && value.origin !== "offline_replay") {
+    context.addIssue({ code: "custom", path: ["occurred_at"], message: "is only allowed with origin offline_replay" });
+  }
+});
+
 export type PosCheckoutRequestV1 = z.infer<typeof posCheckoutRequestV1Schema>;
+
+/**
+ * Delivery metadata, not part of the sale itself: a first attempt that timed out (and may have
+ * committed) and its later offline replay must hash identically under the same idempotency key.
+ */
+export function stripCheckoutDeliveryMetadata<T extends { origin?: unknown; occurred_at?: unknown }>(
+  request: T,
+): Omit<T, "origin" | "occurred_at"> {
+  const { origin: _origin, occurred_at: _occurredAt, ...rest } = request;
+  void _origin;
+  void _occurredAt;
+  return rest;
+}
 
 export const posRefundRequestSchema = z.object({
   idempotency_key: identifier,
@@ -84,7 +118,8 @@ export const posExchangeRequestSchema = z.object({
   store_id: identifier,
   original_order_id: identifier,
   return_items: z.array(posReturnItemSchema).min(1).refine(hasUniqueReturnItems, "return_items must not contain duplicate order_item_id values"),
-  replacement: posCheckoutRequestV1Schema,
+  // Exchanges happen at the counter; an offline-replay marker is not accepted here.
+  replacement: posCheckoutBaseSchema,
   difference_payment: z.array(posPaymentSchema),
   approval_token: z.string().trim().min(1).max(500).nullable(),
 }).strict().superRefine((value, context) => {

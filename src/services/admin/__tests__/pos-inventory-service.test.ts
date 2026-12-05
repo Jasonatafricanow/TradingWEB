@@ -155,6 +155,21 @@ describe("POS inventory", () => {
     expect(deps.insertInventoryTransaction).not.toHaveBeenCalled();
   });
 
+  it("allows a partial upward correction of a row an offline oversell left negative", async () => {
+    const { deps } = dependencies();
+    deps.lockInventory.mockResolvedValueOnce({
+      id: "inventory-1", productId: "product-1", variantId: null, storeId: "store-1",
+      warehouseId: "warehouse-1", stock: -2, lowStockThreshold: 2,
+      productTitle: "Coffee", variantTitle: null, sku: null,
+    });
+    await adjustPosInventory({
+      idempotency_key: "adjust-negative-1", store_id: "store-1", product_id: "product-1",
+      variant_id: null, location_id: "warehouse-1", delta: 1, reason: "receive",
+      note: null, approval_token: "approval-token", operator,
+    }, deps as never);
+    expect(deps.updateInventory).toHaveBeenCalledWith("inventory-1", -1, expect.anything());
+  });
+
   it("requires both the scoped permission and one-time approval", async () => {
     const { deps } = dependencies();
     await expect(listPosInventory({ operator: { ...operator, permissions: [] } }, deps as never))

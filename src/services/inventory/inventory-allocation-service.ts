@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
 import {
   inventory,
@@ -39,6 +39,8 @@ export interface InventoryAllocationRepository {
   lockInventoryRows(productId: string, variantId: string | null, tx: DbTx): Promise<InventoryLedgerRow[]>;
   setInventoryRowStock(id: string, stock: number, tx: DbTx): Promise<void>;
   insertTransaction(input: InventoryTransactionInput, tx: DbTx): Promise<void>;
+  /** Creates (stock 0) and locks the store's own row for a product/variant; used only for shortfalls. */
+  createStoreRow?(productId: string, variantId: string | null, storeId: string | null, tx: DbTx): Promise<InventoryLedgerRow>;
 }
 
 export interface InventoryAllocationInput {
@@ -55,6 +57,12 @@ export interface InventoryAllocationInput {
   referenceType: string;
   referenceId: string;
   note: string;
+  /**
+   * Record a sale that already happened even when stock no longer covers it (offline replay).
+   * The missing units are taken from the preferred row, which goes negative, and reported back
+   * as `shortfall` so the caller can open a reconciliation task. Online checkout never sets this.
+   */
+  allowShortfall?: boolean;
 }
 
 export interface InventoryAllocation {
@@ -63,6 +71,8 @@ export interface InventoryAllocation {
   quantity: number;
   beforeStock: number;
   afterStock: number;
+  /** Units sold beyond net available stock (0 unless allowShortfall was set). */
+  shortfall: number;
 }
 
 export class InventoryAllocationError extends Error {
@@ -99,6 +109,21 @@ const databaseInventoryRepository: InventoryAllocationRepository = {
   },
   async setInventoryRowStock(id, stock, tx) {
     await tx.update(inventory).set({ stock, updated_at: new Date() }).where(eq(inventory.id, id));
+  },
+  async createStoreRow(productId, variantId, storeId, tx) {
+    await tx.insert(inventory).values({
+      id: randomUUID(), product_id: productId, variant_id: variantId, store_id: storeId, warehouse_id: null, stock: 0,
+    }).onDuplicateKeyUpdate({ set: { updated_at: sql`${inventory.updated_at}` } });
+    const [row] = await tx.select({
+      id: inventory.id, storeId: inventory.store_id, warehouseId: inventory.warehouse_id, stock: inventory.stock,
+    }).from(inventory).where(and(
+      eq(inventory.product_id, productId),
+      variantId ? eq(inventory.variant_id, variantId) : isNull(inventory.variant_id),
+      storeId ? eq(inventory.store_id, storeId) : isNull(inventory.store_id),
+      isNull(inventory.warehouse_id),
+    )).for("update");
+    if (!row) throw new InventoryAllocationError("INVENTORY_ROW_MISSING", "Store inventory row could not be created");
+    return row;
   },
   async insertTransaction(input, tx) {
     await tx.insert(inventoryTransactions).values({
@@ -146,7 +171,7 @@ export async function allocateInventory(
     const allRows = await repository.lockInventoryRows(line.productId, line.variantId, tx);
     const rows = usableRows(allRows, input.storeId);
     const available = rows.reduce((sum, row) => sum + row.stock, 0);
-    if (available < line.quantity) {
+    if (available < line.quantity && !input.allowShortfall) {
       throw new InventoryAllocationError("INSUFFICIENT_INVENTORY", `Insufficient inventory: ${line.title}`);
     }
     const beforeStock = available;
@@ -156,10 +181,28 @@ export async function allocateInventory(
       const taken = Math.min(row.stock, remaining);
       if (taken <= 0) continue;
       await repository.setInventoryRowStock(row.id, row.stock - taken, tx);
+      row.stock -= taken;
       await repository.saveAllocation({ orderId: input.referenceId, inventoryId: row.id, productId: line.productId, variantId: line.variantId, quantity: taken }, tx);
       touchedRows.push(row);
       remaining -= taken;
     }
+    // Only reachable with allowShortfall: the sale already happened, so the ledger must say so.
+    // The store's own row carries the negative balance (created at 0 if the store had none), never a
+    // shared warehouse row that online orders draw from. The allocation is saved like any other so a
+    // later refund with restock returns the units to the same row.
+    if (remaining > 0) {
+      let target = rows.find((row) => (input.storeId !== null ? row.storeId === input.storeId : !row.warehouseId)) ?? null;
+      if (!target) {
+        if (!repository.createStoreRow) throw new InventoryAllocationError("INVENTORY_ROW_MISSING", "No store inventory row for shortfall");
+        target = await repository.createStoreRow(line.productId, line.variantId, input.storeId, tx);
+      }
+      await repository.setInventoryRowStock(target.id, target.stock - remaining, tx);
+      target.stock -= remaining;
+      await repository.saveAllocation({ orderId: input.referenceId, inventoryId: target.id, productId: line.productId, variantId: line.variantId, quantity: remaining }, tx);
+      if (!touchedRows.includes(target)) touchedRows.push(target);
+    }
+    // Measured against net availability (negative rows included), the same number a counter sale checks.
+    const shortfall = Math.max(0, line.quantity - Math.max(0, available));
 
     const primaryRow = touchedRows[0] ?? null;
     const allocation = {
@@ -168,6 +211,7 @@ export async function allocateInventory(
       quantity: line.quantity,
       beforeStock,
       afterStock: beforeStock - line.quantity,
+      shortfall,
     };
     await repository.insertTransaction({
       ...allocation,
@@ -230,6 +274,7 @@ export async function restoreInventory(
       quantity: line.quantity,
       beforeStock,
       afterStock: beforeStock + line.quantity,
+      shortfall: 0,
     };
     await repository.insertTransaction({
       ...restoration,
