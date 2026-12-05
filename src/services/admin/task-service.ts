@@ -20,7 +20,9 @@ export type AdminTaskType =
   | "missing_info"
   | "low_stock"
   | "overdue_po"
-  | "receipt_variance";
+  | "receipt_variance"
+  /** An offline POS sale took more units than stock showed; a manager reconciles it. */
+  | "inventory_shortfall";
 
 export type AdminTaskStatus = "open" | "in_progress" | "resolved";
 export type AdminTaskPriority = "low" | "normal" | "high" | "urgent";

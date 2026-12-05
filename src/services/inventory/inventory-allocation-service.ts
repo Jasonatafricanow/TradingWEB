@@ -55,6 +55,12 @@ export interface InventoryAllocationInput {
   referenceType: string;
   referenceId: string;
   note: string;
+  /**
+   * Record a sale that already happened even when stock no longer covers it (offline replay).
+   * The missing units are taken from the preferred row, which goes negative, and reported back
+   * as `shortfall` so the caller can open a reconciliation task. Online checkout never sets this.
+   */
+  allowShortfall?: boolean;
 }
 
 export interface InventoryAllocation {
@@ -63,6 +69,10 @@ export interface InventoryAllocation {
   quantity: number;
   beforeStock: number;
   afterStock: number;
+  /** Units sold beyond available stock (0 unless allowShortfall was set). */
+  shortfall: number;
+  /** Row that absorbed the shortfall; null when no inventory row exists to record it on. */
+  shortfallInventoryId: string | null;
 }
 
 export class InventoryAllocationError extends Error {
@@ -146,7 +156,7 @@ export async function allocateInventory(
     const allRows = await repository.lockInventoryRows(line.productId, line.variantId, tx);
     const rows = usableRows(allRows, input.storeId);
     const available = rows.reduce((sum, row) => sum + row.stock, 0);
-    if (available < line.quantity) {
+    if (available < line.quantity && !input.allowShortfall) {
       throw new InventoryAllocationError("INSUFFICIENT_INVENTORY", `Insufficient inventory: ${line.title}`);
     }
     const beforeStock = available;
@@ -156,9 +166,21 @@ export async function allocateInventory(
       const taken = Math.min(row.stock, remaining);
       if (taken <= 0) continue;
       await repository.setInventoryRowStock(row.id, row.stock - taken, tx);
+      row.stock -= taken;
       await repository.saveAllocation({ orderId: input.referenceId, inventoryId: row.id, productId: line.productId, variantId: line.variantId, quantity: taken }, tx);
       touchedRows.push(row);
       remaining -= taken;
+    }
+    // Only reachable with allowShortfall: the goods are already gone, so the ledger must say so.
+    // The preferred row (this store's own, if any) carries the negative balance; the allocation is
+    // saved like any other so a later refund restores to the same row.
+    const shortfall = remaining;
+    if (shortfall > 0 && rows[0]) {
+      const row = rows[0];
+      await repository.setInventoryRowStock(row.id, row.stock - shortfall, tx);
+      row.stock -= shortfall;
+      await repository.saveAllocation({ orderId: input.referenceId, inventoryId: row.id, productId: line.productId, variantId: line.variantId, quantity: shortfall }, tx);
+      if (!touchedRows.includes(row)) touchedRows.push(row);
     }
 
     const primaryRow = touchedRows[0] ?? null;
@@ -168,6 +190,8 @@ export async function allocateInventory(
       quantity: line.quantity,
       beforeStock,
       afterStock: beforeStock - line.quantity,
+      shortfall,
+      shortfallInventoryId: shortfall > 0 ? rows[0]?.id ?? null : null,
     };
     await repository.insertTransaction({
       ...allocation,
@@ -230,6 +254,8 @@ export async function restoreInventory(
       quantity: line.quantity,
       beforeStock,
       afterStock: beforeStock + line.quantity,
+      shortfall: 0,
+      shortfallInventoryId: null,
     };
     await repository.insertTransaction({
       ...restoration,

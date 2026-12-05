@@ -399,6 +399,7 @@ export const ptOps = {
   "tasks.type_low_stock": "Estoque baixo",
   "tasks.type_overdue_po": "PO atrasado",
   "tasks.type_receipt_variance": "Divergência / avaria",
+  "tasks.type_inventory_shortfall": "Venda offline acima do estoque",
   "tasks.assignee": "Responsável",
   "tasks.unassigned": "Não atribuído",
   "tasks.due_date": "Prazo",

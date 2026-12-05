@@ -399,6 +399,7 @@ export const zhOps = {
   "tasks.type_low_stock": "低库存补货",
   "tasks.type_overdue_po": "采购单逾期",
   "tasks.type_receipt_variance": "收货破损/差异复核",
+  "tasks.type_inventory_shortfall": "离线销售超卖待核对",
   "tasks.assignee": "负责人",
   "tasks.unassigned": "未指派",
   "tasks.due_date": "截止时间",

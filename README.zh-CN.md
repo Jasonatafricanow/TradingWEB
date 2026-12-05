@@ -53,6 +53,7 @@ flowchart LR
 - 金额按整数最小货币单位计算，分配库存时锁定相关行。
 - 支付完成、扣库存、核销优惠券、写订单时间线在同一事务内完成。
 - POS 重试和数据迁移都通过服务端契约写入。
+- POS 断网时卖出的单，即使期间库存被卖光也照常入账；差额变成一条给店长的待办，而不是被拒掉的订单（[ADR-0001](docs/adr/ADR-0001-offline-sale-is-a-fact.md)，英文）。
 
 详见[实现说明](docs/IMPLEMENTATION.md)、[源码与测试](src)、[变更记录](CHANGELOG.md)及[项目沿革](PROJECT-HISTORY.md)（英文）。鉴权和支付修复的历史放在变更记录中。
 
