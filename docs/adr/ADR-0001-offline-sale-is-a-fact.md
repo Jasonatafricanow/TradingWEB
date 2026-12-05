@@ -56,10 +56,23 @@ code path end to end, not in production.
 
 ## Rollout
 
-Either side can ship first. An old till never sends the new fields and keeps the counter behaviour,
-which means its oversold replays are still refused until it upgrades. A new till talking to an old
-server gets 400 `CHECKOUT_REQUEST_INVALID` for the unknown fields and retries once without them, so its
-sales still sync wherever stock covers them.
+**Server first, then tills.** Both orders are safe for new sales, but only this one is safe for the
+backlog:
+
+- On upgrade, a till (TradingWEB-POS queue v3) moves sales the old version parked as oversold back to
+  `pending` and replays them at once. If the server is already upgraded, they are booked as facts and
+  open `inventory_shortfall` tasks with no one touching the till.
+- If the till upgrades first, that replay meets the old server: it falls back to a plain request, is
+  refused for stock again, and lands in `needs_reconcile`. Sync-all skips that state on purpose, so even
+  after the server upgrades, staff must retry each of those sales by hand.
+
+Compatibility in either order: an old till never sends the new fields and keeps the counter behaviour,
+so its oversold replays are still refused until it upgrades. A new till talking to an old server gets
+400 `CHECKOUT_REQUEST_INVALID` ("Unrecognized key") and retries once without the fields, so its sales
+still sync wherever stock covers them.
+
+The ordering mistake ("either side can ship first") was in the first version of this PR and was caught
+by the owner's review, not by the agent reviews.
 
 ## Consequences
 
