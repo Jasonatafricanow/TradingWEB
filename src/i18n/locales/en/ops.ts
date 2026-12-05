@@ -396,6 +396,7 @@ export const enOps = {
   "tasks.type_low_stock": "Low stock",
   "tasks.type_overdue_po": "Overdue PO",
   "tasks.type_receipt_variance": "Receipt variance / damage",
+  "tasks.type_inventory_shortfall": "Offline sale oversold stock",
   "tasks.assignee": "Assignee",
   "tasks.unassigned": "Unassigned",
   "tasks.due_date": "Due date",

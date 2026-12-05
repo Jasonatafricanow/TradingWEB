@@ -9,18 +9,22 @@ import { priceOrder, type DbTx, type PriceOrderInput, type PricedOrder } from '@
 import { validateFulfillment } from '@/services/orders/fulfillment-validation-service';
 import { allocateInventory } from '@/services/inventory/inventory-allocation-service';
 import { formatCents, parseMoneyToCents } from '@/services/orders/order-money';
-import { hashPosRequest, type PosCheckoutRequestV1, type PosOrderDto } from './pos-contracts';
+import { hashPosRequest, OFFLINE_REPLAY_MAX_CLOCK_SKEW_MS, stripCheckoutDeliveryMetadata, type PosCheckoutRequestV1, type PosOrderDto } from './pos-contracts';
 import { PosApiError } from './pos-errors';
 import { parseUnapprovedDiscountBps, parsePosTaxRateBps, parseStoreMetadata } from './pos-store-config';
 import { runIdempotent, type IdempotencyCompletion, type IdempotencyInput } from './pos-idempotency-service';
 import type { PosOperatorContext } from './pos-operator-session-service';
 import { enqueuePosAuditEvent, type EnqueuePosAuditEvent } from './pos-audit-outbox-service';
 import { findOpenShiftId } from './pos-shift-service';
+import { upsertOpenAdminTask } from './task-service';
+import { TIMELINE_MESSAGES } from '@/lib/api-messages';
 
 // P3 POS:门店收银。
 // POS 结账必须强一致:库存不足直接失败、不创建已付款订单、
 // 不吞异常 —— 校验、扣门店库存、orders/order_items/inventory_transactions/
 // order_timeline 全部在同一个数据库事务里,任何一步失败整体回滚。
+// 例外:origin=offline_replay 的离线补传单是"已经发生的销售",库存不足时照常入账、
+// 库存记为负数,并为差额开一条 inventory_shortfall 待办(见 docs/adr/ADR-0001)。
 //
 // 库存口径(catalog 与 checkout 严格一致):
 // - 无变体商品:只使用 variant_id IS NULL 的 inventory 行;本门店行优先,
@@ -314,6 +318,24 @@ interface PosOrderItemInsert extends Record<string, unknown> {
   order_id: string;
 }
 
+export interface PosInventoryShortfall {
+  orderId: string;
+  orderNo: string;
+  storeId: string;
+  staffId: string;
+  occurredAt: string;
+  productId: string;
+  variantId: string | null;
+  sku: string | null;
+  title: string;
+  quantity: number;
+  shortfall: number;
+  /** in_store: goods already handed over. pickup/ship: still owed to the customer. */
+  fulfillmentMethod: string;
+  /** Device time was ahead of the server by more than the allowed skew; occurredAt was clamped. */
+  clockSkew: boolean;
+}
+
 export interface PosCheckoutDependencies {
   consumeApprovalToken: typeof consumeApprovalToken;
   getStore(storeId: string): Promise<PosCheckoutStore | null>;
@@ -327,6 +349,8 @@ export interface PosCheckoutDependencies {
   allocateInventory(input: Parameters<typeof allocateInventory>[0], tx: DbTx): ReturnType<typeof allocateInventory>;
   recordOrderPayment(input: Parameters<typeof recordOrderPayment>[0], tx: DbTx): ReturnType<typeof recordOrderPayment>;
   insertTimeline(input: Record<string, unknown>, tx: DbTx): Promise<void>;
+  /** Opens a reconciliation task for units an offline sale took beyond available stock. */
+  recordInventoryShortfall(input: PosInventoryShortfall, tx: DbTx): Promise<void>;
   enqueueAuditEvent: EnqueuePosAuditEvent;
   newId(): string;
   newOrderNo(): string;
@@ -388,6 +412,33 @@ const databaseCheckoutDependencies: PosCheckoutDependencies = {
   async insertTimeline(input, tx) {
     await tx.insert(orderTimeline).values(input as typeof orderTimeline.$inferInsert);
   },
+  async recordInventoryShortfall(input, tx) {
+    await upsertOpenAdminTask(tx, {
+      task_type: 'inventory_shortfall',
+      source_type: 'order',
+      source_id: input.orderId,
+      dedupe_suffix: `${input.productId}:${input.variantId ?? ''}`,
+      store_id: input.storeId,
+      priority: 'high',
+      title: TIMELINE_MESSAGES.inventoryShortfallTaskTitle(input.orderNo, input.sku ?? input.title, input.shortfall),
+      details: {
+        order_id: input.orderId,
+        order_no: input.orderNo,
+        product_id: input.productId,
+        variant_id: input.variantId,
+        sku: input.sku,
+        title: input.title,
+        sold_qty: input.quantity,
+        shortfall_qty: input.shortfall,
+        fulfillment_method: input.fulfillmentMethod,
+        goods_handed_over: input.fulfillmentMethod === 'in_store',
+        occurred_at: input.occurredAt,
+        device_clock_ahead: input.clockSkew,
+        staff_id: input.staffId,
+        link: `/admin/orders/${input.orderId}`,
+      },
+    });
+  },
   enqueueAuditEvent: enqueuePosAuditEvent,
   newId: randomUUID,
   newOrderNo: generatePosOrderNo,
@@ -439,10 +490,24 @@ export async function posCheckout(
       throw new PosApiError('PAYMENT_METHOD_NOT_ALLOWED', `Payment method is not allowed: ${payment.method}`, 400);
     }
   }
+  const offlineReplay = input.origin === 'offline_replay';
+  // occurred_at is metadata from the device clock. A fast clock must not turn a real sale into a
+  // rejection, so it is clamped to server time and the skew is flagged instead.
+  let occurredAt: string | null = null;
+  let clockSkew = false;
+  if (offlineReplay) {
+    const reported = Date.parse(input.occurred_at ?? '');
+    const serverNow = dependencies.now().getTime();
+    clockSkew = !Number.isFinite(reported) || reported > serverNow + OFFLINE_REPLAY_MAX_CLOCK_SKEW_MS;
+    occurredAt = new Date(Number.isFinite(reported) ? Math.min(reported, serverNow) : serverNow).toISOString();
+  }
   const fulfillment = dependencies.validateFulfillment(input.fulfillment);
-  const { account_user_id: _accountUserId, operator: _operator, approval_token: approvalToken, ...request } = input;
+  const { account_user_id: _accountUserId, operator: _operator, approval_token: approvalToken, ...withDelivery } = input;
   void _accountUserId;
   void _operator;
+  // origin/occurred_at describe how the request arrived, not the sale, so they stay out of every
+  // hash: a timed-out first attempt and its offline replay are the same sale under the same key.
+  const request = stripCheckoutDeliveryMetadata(withDelivery);
 
   return dependencies.runIdempotent({
     key: input.idempotency_key,
@@ -551,19 +616,54 @@ export async function posCheckout(
         recordedBy: input.staff_id,
       }, tx);
     }
-    await dependencies.allocateInventory({
+    // Counter sales fail closed on stock (INSUFFICIENT_INVENTORY rolls everything back). An offline
+    // replay reports a sale that already happened: rejecting it would only erase the order and its
+    // payments from the books, so it is recorded and the shortfall becomes a task for a manager.
+    const allocations = await dependencies.allocateInventory({
       storeId: store.id,
       lines: priced.lines,
       operatorId: input.staff_id,
       referenceType: 'order',
       referenceId: orderId,
-      note: `POS sale (${store.name})`,
+      note: offlineReplay ? `POS offline sale (${store.name})` : `POS sale (${store.name})`,
+      allowShortfall: offlineReplay,
     }, tx);
+    // One task per product/variant even if the order has several lines of it.
+    const byItem = new Map<string, { productId: string; variantId: string | null; quantity: number; shortfall: number }>();
+    for (const allocation of allocations ?? []) {
+      const key = `${allocation.productId}\u0000${allocation.variantId ?? ''}`;
+      const entry = byItem.get(key) ?? { productId: allocation.productId, variantId: allocation.variantId, quantity: 0, shortfall: 0 };
+      entry.quantity += allocation.quantity;
+      entry.shortfall += allocation.shortfall;
+      byItem.set(key, entry);
+    }
+    const shortfalls = [...byItem.values()].filter((item) => item.shortfall > 0);
+    for (const item of shortfalls) {
+      const line = priced.lines.find((candidate) => candidate.productId === item.productId && candidate.variantId === item.variantId);
+      // Deliberately inside the sale transaction: a recorded oversell without its task would be invisible.
+      await dependencies.recordInventoryShortfall({
+        orderId,
+        orderNo,
+        storeId: store.id,
+        staffId: input.staff_id,
+        occurredAt: occurredAt ?? now.toISOString(),
+        productId: item.productId,
+        variantId: item.variantId,
+        sku: line?.sku ?? null,
+        title: line?.title ?? item.productId,
+        quantity: item.quantity,
+        shortfall: item.shortfall,
+        fulfillmentMethod: fulfillment.method,
+        clockSkew,
+      }, tx);
+    }
     await dependencies.insertTimeline({
       id: dependencies.newId(),
       order_id: orderId,
       action: 'pos_sale',
-      description: `POS sale @ ${store.name}`,
+      description: offlineReplay
+        ? TIMELINE_MESSAGES.offlinePosSaleTimeline(store.name, occurredAt ?? '', clockSkew)
+        : `POS sale @ ${store.name}`,
       new_value: priced.total,
       operator_id: input.staff_id,
       created_at: now,
@@ -574,7 +674,22 @@ export async function posCheckout(
       entityId: orderId,
       storeId: store.id,
       operatorId: input.staff_id,
-      payload: { order_no: orderNo, total: priced.total, shift_id: shiftId },
+      payload: {
+        order_no: orderNo,
+        total: priced.total,
+        shift_id: shiftId,
+        ...(offlineReplay ? {
+          origin: 'offline_replay',
+          occurred_at: occurredAt,
+          reported_occurred_at: input.occurred_at,
+          device_clock_ahead: clockSkew,
+          shortfalls: shortfalls.map((item) => ({
+            product_id: item.productId,
+            variant_id: item.variantId,
+            shortfall: item.shortfall,
+          })),
+        } : {}),
+      },
     });
 
     return {

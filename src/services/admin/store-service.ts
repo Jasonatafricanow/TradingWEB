@@ -1,5 +1,5 @@
 import { db } from '@/lib/db';
-import { and, desc, eq, gt, or } from 'drizzle-orm';
+import { and, desc, eq, ne, or } from 'drizzle-orm';
 import { inventory, orders, posShifts, staff, stores, warehouses } from '@/storage/database/shared/schema';
 import { ConflictError, NotFoundError } from '@/lib/errors';
 import { parseStoreMetadata } from './pos-store-config';
@@ -144,7 +144,7 @@ export async function deleteStore(id: string) {
       [assignedStaff],
       [linkedOrder],
     ] = await Promise.all([
-      db.select({ id: inventory.id }).from(inventory).where(and(eq(inventory.store_id, id), gt(inventory.stock, 0))).limit(1),
+      db.select({ id: inventory.id }).from(inventory).where(and(eq(inventory.store_id, id), ne(inventory.stock, 0))).limit(1),
       db.select({ id: posShifts.id }).from(posShifts).where(and(eq(posShifts.store_id, id), eq(posShifts.status, 'open'))).limit(1),
       db.select({ id: staff.id }).from(staff).where(eq(staff.store_id, id)).limit(1),
       db.select({ id: orders.id }).from(orders).where(or(eq(orders.store_id, id), eq(orders.pickup_store_id, id))).limit(1),

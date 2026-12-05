@@ -53,6 +53,7 @@ API routes in `src/app/api/` only parse HTTP, check permissions and call `src/se
 - Money is calculated in integer minor units; inventory allocation locks affected rows.
 - Payment completion, stock deduction, coupon redemption and timeline writes share a transaction.
 - POS retries and migration imports enter through server-owned contracts.
+- A POS sale made offline is recorded even if stock ran out meanwhile; the shortfall becomes a task for a manager instead of a rejected order ([ADR-0001](docs/adr/ADR-0001-offline-sale-is-a-fact.md)).
 
 See [the implementation guide](docs/IMPLEMENTATION.md), [tests](src), [change history](CHANGELOG.md) and [project lineage](PROJECT-HISTORY.md). Authentication and payment hardening details are recorded in the change history.
 

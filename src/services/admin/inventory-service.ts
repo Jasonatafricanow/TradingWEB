@@ -910,7 +910,8 @@ export async function adjustPosInventory(
       if (!row) throw new PosApiError('INVENTORY_CREATE_CONFLICT', 'Inventory row could not be selected after insert', 409, true);
     }
     const afterStock = row.stock + input.delta;
-    if (afterStock < 0) {
+    // A negative row (an oversold offline sale, ADR-0001) may be corrected upward in steps.
+    if (afterStock < 0 && input.delta < 0) {
       throw new PosApiError('INSUFFICIENT_INVENTORY', 'Inventory adjustment would make stock negative', 409);
     }
     const adjustmentId = dependencies.newId();
