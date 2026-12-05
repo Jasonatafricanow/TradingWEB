@@ -10,6 +10,11 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("@/services/notifications/email-service", () => ({ enqueueEmail: state.enqueue }));
+// These tests exercise the database path; keep them independent of whether DB_HOST is set.
+vi.mock("@/config/constants", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/config/constants")>()),
+  IS_DEMO_MODE: false,
+}));
 vi.mock("@/lib/db", () => {
   const executor = {
     select: () => {
