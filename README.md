@@ -4,6 +4,17 @@
 
 A storefront and operations backend that keeps online orders, store sales and Shopify imports on one set of order and inventory rules.
 
+```mermaid
+flowchart LR
+  SF["Storefront"] --> API
+  AD["Admin back office"] --> API
+  POS["TradingWEB-POS<br/>offline retries"] --> API
+  MIG["ShopifyDataBridge<br/>CSV imports"] --> API
+  API["Next.js API routes<br/>thin HTTP layer"] --> SV["services/<br/>one set of order and inventory rules"]
+  SV --> TX["one transaction: payment completion,<br/>stock deduction, coupon redemption,<br/>timeline write"]
+  TX --> DB[("MySQL 8 via Drizzle<br/>integer minor units,<br/>row locks on allocation")]
+```
+
 ## What to inspect
 
 - Money is calculated in integer minor units; inventory allocation locks affected rows.
