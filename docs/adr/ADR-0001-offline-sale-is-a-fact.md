@@ -88,7 +88,7 @@ sales still sync wherever stock covers them.
 
 ## Verification
 
-- `src/services/admin/__tests__/pos-offline-replay.test.ts` (15 tests): contract rules; counter sale
+- `src/services/admin/__tests__/pos-offline-replay.test.ts` (14 tests): contract rules; counter sale
   still rolls back; oversold replay recorded with payment, negative stock and one task; no task when
   stock sufficed; shortfall goes on a new store row instead of the warehouse row; net-stock shortfall with
   an already-negative row; one task for several lines of one item; pickup marked as goods owed;
@@ -101,4 +101,9 @@ sales still sync wherever stock covers them.
   a new till would dead-end against an old server; the shortfall could land on the shared warehouse row
   or go unrecorded when no row existed; shortfall was measured on positive rows only; two lines of the
   same item overwrote each other's task; a fast device clock turned a sale into a permanent rejection.
-  All were fixed in this branch.
+  Round 2 found nothing blocking. It found: sales an older till had parked as oversold would wait for
+  a manual retry after upgrading (now requeued automatically); the old-server fallback could also fire
+  on a new server's malformed `occurred_at` (now only on "Unrecognized key"); the store-delete guard
+  ignored negative stock rows (now any non-zero row blocks it); a wrong test count in this ADR.
+  All were fixed in this branch. Not covered by tests: two concurrent oversold replays creating the
+  same store row against a real MySQL (the unique scope index is what makes it safe).
