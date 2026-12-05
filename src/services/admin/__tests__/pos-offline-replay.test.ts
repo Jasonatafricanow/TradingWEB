@@ -47,6 +47,11 @@ function ledger(rows: InventoryLedgerRow[]) {
     lockInventoryRows: async () => state.rows.map((row) => ({ ...row })),
     setInventoryRowStock: async (id, stock) => { state.rows.find((row) => row.id === id)!.stock = stock; },
     insertTransaction: async () => undefined,
+    createStoreRow: async (_productId, _variantId, storeId) => {
+      const row = { id: `own-${storeId}`, storeId, warehouseId: null, stock: 0 };
+      state.rows.push(row);
+      return { ...row };
+    },
   };
   return { repository, state };
 }
@@ -126,8 +131,8 @@ describe("offline replay checkout", () => {
     expect(state.rows[0].stock).toBe(-2);
     expect(state.allocations.reduce((sum, a) => sum + a.quantity, 0)).toBe(3);
     expect(deps.recordInventoryShortfall).toHaveBeenCalledWith(expect.objectContaining({
-      orderNo: "POS-DEMO-1", sku: "DEMO-MUG", quantity: 3, shortfall: 2, ledgerRowMissing: false,
-      occurredAt: "2026-12-05T08:00:00Z", staffId: "staff-1",
+      orderNo: "POS-DEMO-1", sku: "DEMO-MUG", quantity: 3, shortfall: 2, fulfillmentMethod: "in_store", clockSkew: false,
+      occurredAt: "2026-12-05T08:00:00.000Z", staffId: "staff-1",
     }), tx);
     expect(deps.enqueueAuditEvent).toHaveBeenCalledWith(tx, expect.objectContaining({
       payload: expect.objectContaining({ origin: "offline_replay", shortfalls: [{ product_id: "product-1", variant_id: null, shortfall: 2 }] }),
@@ -141,10 +146,46 @@ describe("offline replay checkout", () => {
     expect(deps.recordInventoryShortfall).not.toHaveBeenCalled();
   });
 
-  it("flags a shortfall it could not put on any ledger row", async () => {
-    const { deps } = dependencies([]);
+  it("puts the shortfall on a new row of the store, never on the shared warehouse row", async () => {
+    const { deps, state } = dependencies([{ id: "warehouse", storeId: null, warehouseId: "wh-1", stock: 1 }]);
     await posCheckout(checkoutInput({ origin: "offline_replay", occurred_at: "2026-12-05T08:00:00Z" }), deps as never);
-    expect(deps.recordInventoryShortfall).toHaveBeenCalledWith(expect.objectContaining({ shortfall: 3, ledgerRowMissing: true }), expect.anything());
+    expect(state.rows).toEqual([
+      { id: "warehouse", storeId: null, warehouseId: "wh-1", stock: 0 },
+      { id: "own-store-1", storeId: "store-1", warehouseId: null, stock: -2 },
+    ]);
+    expect(deps.recordInventoryShortfall).toHaveBeenCalledWith(expect.objectContaining({ shortfall: 2 }), expect.anything());
+  });
+
+  it("measures the shortfall against net stock, counting rows that are already negative", async () => {
+    const { deps } = dependencies([
+      { id: "local", storeId: "store-1", stock: -2 },
+      { id: "shared", storeId: null, stock: 3 },
+    ]);
+    await posCheckout(checkoutInput({ origin: "offline_replay", occurred_at: "2026-12-05T08:00:00Z" }), deps as never);
+    expect(deps.recordInventoryShortfall).toHaveBeenCalledWith(expect.objectContaining({ shortfall: 2 }), expect.anything());
+  });
+
+  it("opens one task per product when the order has several lines of it", async () => {
+    const { deps } = dependencies([{ id: "local", storeId: "store-1", stock: 1 }]);
+    const line = { productId: "product-1", variantId: null, title: "Demo Mug", productType: "physical", sku: "DEMO-MUG",
+      unitPrice: "10.00", quantity: 2, lineDiscount: "0.00", lineTotal: "20.00" };
+    deps.priceOrder.mockResolvedValueOnce({ lines: [line, { ...line }], subtotal: "40.00", lineDiscountTotal: "0.00",
+      orderDiscount: "0.00", tax: "0.00", total: "40.00" });
+    const input = checkoutInput({ origin: "offline_replay", occurred_at: "2026-12-05T08:00:00Z" });
+    input.pricing_preview = { subtotal: "40.00", discount: "0.00", tax: "0.00", total: "40.00" };
+    input.payments = [{ method: "cash", label: "Cash", amount: "40.00", reference: null }];
+    await posCheckout(input, deps as never);
+    expect(deps.recordInventoryShortfall).toHaveBeenCalledTimes(1);
+    expect(deps.recordInventoryShortfall).toHaveBeenCalledWith(expect.objectContaining({ quantity: 4, shortfall: 3 }), expect.anything());
+  });
+
+  it("marks a pickup replay as goods still owed", async () => {
+    const { deps } = dependencies([]);
+    await posCheckout(checkoutInput({
+      origin: "offline_replay", occurred_at: "2026-12-05T08:00:00Z",
+      fulfillment: { method: "pickup", contact_name: "Demo Buyer", phone: "000" },
+    }), deps as never);
+    expect(deps.recordInventoryShortfall).toHaveBeenCalledWith(expect.objectContaining({ fulfillmentMethod: "pickup", shortfall: 3 }), expect.anything());
   });
 
   it("hashes a timed-out counter attempt and its offline replay identically", async () => {
@@ -155,15 +196,26 @@ describe("offline replay checkout", () => {
     expect(replay.deps.runIdempotent.mock.calls[0][0].requestHash).toBe(first.deps.runIdempotent.mock.calls[0][0].requestHash);
   });
 
-  it("rejects an offline replay dated in the future", async () => {
-    const { deps } = dependencies([{ id: "local", storeId: "store-1", stock: 5 }]);
+  it("records a sale from a till whose clock runs fast, clamping the time and flagging it", async () => {
+    const { deps } = dependencies([{ id: "local", storeId: "store-1", stock: 0 }]);
     await expect(posCheckout(checkoutInput({ origin: "offline_replay", occurred_at: "2026-12-05T11:00:00Z" }), deps as never))
-      .rejects.toMatchObject({ code: "CHECKOUT_REQUEST_INVALID", status: 400 });
-    expect(deps.transaction).not.toHaveBeenCalled();
+      .resolves.toMatchObject({ status: "completed" });
+    expect(deps.recordInventoryShortfall).toHaveBeenCalledWith(expect.objectContaining({
+      occurredAt: "2026-12-05T10:00:00.000Z", clockSkew: true,
+    }), expect.anything());
   });
 });
 
 describe("refund after an oversold offline sale", () => {
+  it("restores the store row that went negative, including one created for the shortfall", async () => {
+    const { repository, state } = ledger([]);
+    const line = { productId: "product-1", variantId: null, productType: "physical", title: "Demo Mug", quantity: 2 };
+    await allocateInventory({ storeId: "store-1", lines: [line], operatorId: "s", referenceType: "order", referenceId: "order-1", note: "", allowShortfall: true }, repository, {} as never);
+    expect(state.rows[0].stock).toBe(-2);
+    await restoreInventory({ originalOrderId: "order-1", storeId: "store-1", lines: [line], operatorId: "s", referenceType: "refund", referenceId: "refund-1", note: "" }, repository, {} as never);
+    expect(state.rows[0].stock).toBe(0);
+  });
+
   it("restores the negative row it was taken from", async () => {
     const { repository, state } = ledger([{ id: "local", storeId: "store-1", stock: 1 }]);
     const line = { productId: "product-1", variantId: null, productType: "physical", title: "Demo Mug", quantity: 3 };
