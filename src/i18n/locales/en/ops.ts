@@ -627,4 +627,12 @@ export const enOps = {
   "orders.manual_items_required": "Add at least one item",
   "orders.manual_remove_item": "Remove",
   "orders.manual_total": "Computed total",
+  "pos.select_approver": "Select manager / admin",
+  "tasks.shortfall_summary": "Sold {sold} · Shortfall {shortfall}",
+  "tasks.shortfall_handed_over": "Goods already handed over (in-store)",
+  "tasks.shortfall_owed": "Goods still owed ({method})",
+  "tasks.shortfall_clock_ahead": "Device clock ahead",
+  "tasks.open_inventory": "Adjust inventory →",
+  "tasks.prev_page": "Previous",
+  "tasks.next_page": "Next",
 } as const;

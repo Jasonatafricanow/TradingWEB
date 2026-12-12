@@ -65,21 +65,27 @@ export default function AdminTasksPage() {
   const [counts, setCounts] = useState({ open: 0, in_progress: 0, resolved: 0 });
   const [statusFilter, setStatusFilter] = useState("open");
   const [typeFilter, setTypeFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const pageSize = 50;
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
-  const loadTasks = useCallback(async (sync = false) => {
+  const loadTasks = useCallback(async (sync = false, targetPage = page) => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
       if (statusFilter !== "all") params.set("status", statusFilter);
       if (typeFilter !== "all") params.set("task_type", typeFilter);
-      if (!sync) params.set("sync", "1");
+      params.set("page", String(targetPage));
+      params.set("pageSize", String(pageSize));
+      if (sync) params.set("sync", "1");
       const res = await apiFetch(`/api/admin/tasks?${params}`);
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(extractApiErrorMessage(json, t("tasks.load_failed")));
       setTasks(json.data || []);
+      setTotal(Number(json.total ?? (json.data?.length || 0)));
       setCounts(json.counts || { open: 0, in_progress: 0, resolved: 0 });
       setStaffOptions(json.staff_options || []);
     } catch (err) {
@@ -87,11 +93,11 @@ export default function AdminTasksPage() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, typeFilter, t]);
+  }, [statusFilter, typeFilter, page, t]);
 
   useEffect(() => {
-    loadTasks();
-  }, [loadTasks]);
+    void loadTasks(page === 1, page);
+  }, [loadTasks, page]);
 
   const handleSyncNow = async () => {
     setSyncing(true);
@@ -183,14 +189,23 @@ export default function AdminTasksPage() {
               key={tab.key}
               size="sm"
               variant={statusFilter === tab.key ? "default" : "outline"}
-              onClick={() => setStatusFilter(tab.key)}
+              onClick={() => {
+                setPage(1);
+                setStatusFilter(tab.key);
+              }}
             >
               {tab.label}
             </Button>
           ))}
         </div>
 
-        <Select value={typeFilter} onValueChange={setTypeFilter}>
+        <Select
+          value={typeFilter}
+          onValueChange={(v) => {
+            setPage(1);
+            setTypeFilter(v);
+          }}
+        >
           <SelectTrigger className="w-52">
             <SelectValue />
           </SelectTrigger>
@@ -246,10 +261,42 @@ export default function AdminTasksPage() {
                     )}
                   </div>
                   <div className="font-medium text-sm text-gray-900">{task.title}</div>
+                  {task.task_type === "inventory_shortfall" && task.details && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-mono text-amber-800 bg-amber-50 rounded px-1.5 py-0.5">
+                        {translate(locale, "tasks.shortfall_summary", {
+                          sold: String(task.details.sold_qty ?? "?"),
+                          shortfall: String(task.details.shortfall_qty ?? "?"),
+                        })}
+                      </span>
+                      <Badge variant="outline" className="text-[11px]">
+                        {task.details.goods_handed_over === true
+                          ? t("tasks.shortfall_handed_over")
+                          : translate(locale, "tasks.shortfall_owed", {
+                              method: String(task.details.fulfillment_method ?? "pickup"),
+                            })}
+                      </Badge>
+                      {task.details.device_clock_ahead === true && (
+                        <Badge variant="destructive" className="text-[11px]">
+                          {t("tasks.shortfall_clock_ahead")}
+                        </Badge>
+                      )}
+                      {typeof task.details.occurred_at === "string" && (
+                        <span className="text-muted-foreground">
+                          {new Date(task.details.occurred_at).toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                     {detailLink && (
                       <Link href={detailLink} className="text-blue-600 hover:underline">
                         {t("tasks.open_source")}
+                      </Link>
+                    )}
+                    {task.task_type === "inventory_shortfall" && (
+                      <Link href="/admin/inventory" className="text-amber-700 hover:underline">
+                        {t("tasks.open_inventory")}
                       </Link>
                     )}
                     {draftPoId && (
@@ -329,6 +376,30 @@ export default function AdminTasksPage() {
           })
         )}
       </div>
+
+      {total > pageSize && (
+        <div className="mt-4 flex items-center justify-end gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={page <= 1 || loading}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+          >
+            {t("tasks.prev_page")}
+          </Button>
+          <span className="text-xs text-muted-foreground">
+            {page} / {Math.max(1, Math.ceil(total / pageSize))}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={page >= Math.ceil(total / pageSize) || loading}
+            onClick={() => setPage((p) => p + 1)}
+          >
+            {t("tasks.next_page")}
+          </Button>
+        </div>
+      )}
     </>
   );
 }
