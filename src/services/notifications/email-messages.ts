@@ -48,6 +48,32 @@ export const EMAIL_TEMPLATES = {
   },
 } as const;
 
+function escapeHtmlText(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Replaces `{{variable}}` placeholders using the provided map.
+ * HTML bodies escape substituted values to avoid injecting markup.
+ */
+export function renderEmailTemplate(
+  template: string,
+  variables: Record<string, string | number | null | undefined>,
+  options: { escapeHtml?: boolean } = {},
+): string {
+  return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, rawKey: string) => {
+    const val = variables[rawKey];
+    if (val === null || val === undefined) return "";
+    const text = String(val);
+    return options.escapeHtml ? escapeHtmlText(text) : text;
+  });
+}
+
 export const STAFF_NOTIFICATIONS = {
   orderPaid: (order: OrderRef) => ({
     subject: `New paid order ${order.order_no}`,
