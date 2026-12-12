@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/select"
 import { Label } from "@/components/ui/label"
 import { PageHeader } from "../_components";
-import { ArrowsClockwise, Crown, Eye, MagnifyingGlass, Plus, UserMinus, Users } from "@phosphor-icons/react";
+import { ArrowsClockwise, Crown, DownloadSimple, Eye, MagnifyingGlass, Plus, UserMinus, Users } from "@phosphor-icons/react";
 
 interface Customer {
   user_id: string | null
@@ -163,15 +163,18 @@ export default function AdminCustomersPage() {
             </Button>
             <Button variant="outline" size="sm" onClick={async () => {
               try {
-                const res = await apiFetch("/api/admin/customers/export?tier=vip");
+                const exportUrl = tierFilter === "all"
+                  ? "/api/admin/customers/export"
+                  : `/api/admin/customers/export?tier=${encodeURIComponent(tierFilter)}`;
+                const res = await apiFetch(exportUrl);
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const url = URL.createObjectURL(await res.blob());
                 const link = document.createElement("a");
-                link.href = url; link.download = "customers-vip.csv"; link.click();
+                link.href = url; link.download = `customers-${tierFilter}.csv`; link.click();
                 setTimeout(() => URL.revokeObjectURL(url), 60000);
               } catch { toast.error(t("admin.customers.export_failed")); }
             }}>
-              <Crown className="h-4 w-4 mr-1" /> 导出 VIP
+              <DownloadSimple className="h-4 w-4 mr-1" /> {t("customers.export_csv")}{tierFilter !== "all" ? ` (${TIER_LABELS[tierFilter] ?? tierFilter})` : ""}
             </Button>
             <Dialog open={createOpen} onOpenChange={setCreateOpen}>
               <DialogTrigger asChild>

@@ -18,11 +18,23 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "sonner"
 import { PageHeader, DataTable, type ColumnDef } from "../_components";
-import { ArrowsClockwise, Copy, MagnifyingGlass, Plus, Tag, Trash } from "@phosphor-icons/react";
+import { ArrowsClockwise, ChartBar, Copy, DownloadSimple, MagnifyingGlass, PencilSimple, Plus, Tag, Trash } from "@phosphor-icons/react";
 
 const COUPON_PAGE_SIZE = 20;
+
+interface CouponCampaignStat {
+  couponId: string
+  code: string
+  campaignSource: string | null
+  campaignName: string | null
+  usedCount: number
+  totalGmv: number
+  totalDiscount: number
+  orderCount: number
+}
 
 interface Coupon {
   id: string
@@ -33,7 +45,8 @@ interface Coupon {
   max_discount?: string
   usage_limit: number
   used_count: number
-  expires_at?: string
+  starts_at?: string | null
+  expires_at?: string | null
   is_active: boolean
   campaign_source?: string
   campaign_name?: string
@@ -85,6 +98,107 @@ export default function AdminCouponsPage() {
   const [bulkIds, setBulkIds] = useState("")
   const [bulkRunning, setBulkRunning] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [activeTab, setActiveTab] = useState<"list" | "stats">("list")
+  const [campaignStats, setCampaignStats] = useState<CouponCampaignStat[]>([])
+  const [statsLoading, setStatsLoading] = useState(false)
+
+  // Edit coupon state
+  const [editingCoupon, setEditingCoupon] = useState<Coupon | null>(null)
+  const [editType, setEditType] = useState<"percentage" | "fixed">("percentage")
+  const [editValue, setEditValue] = useState("")
+  const [editMinAmount, setEditMinAmount] = useState("0")
+  const [editMaxDiscount, setEditMaxDiscount] = useState("")
+  const [editUsageLimit, setEditUsageLimit] = useState("0")
+  const [editStartsAt, setEditStartsAt] = useState("")
+  const [editExpiresAt, setEditExpiresAt] = useState("")
+  const [editDescription, setEditDescription] = useState("")
+  const [editCampaignSource, setEditCampaignSource] = useState("")
+  const [editCampaignName, setEditCampaignName] = useState("")
+  const [editCustomerSegment, setEditCustomerSegment] = useState("")
+  const [editSaving, setEditSaving] = useState(false)
+
+  const loadCampaignStats = useCallback(async () => {
+    setStatsLoading(true)
+    try {
+      const res = await apiFetch("/api/admin/coupons/campaign-stats")
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json?.error || t("pos.load_failed"))
+      setCampaignStats(Array.isArray(json.data) ? json.data : [])
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("pos.load_failed"))
+    } finally {
+      setStatsLoading(false)
+    }
+  }, [t])
+
+  useEffect(() => {
+    if (activeTab === "stats") {
+      loadCampaignStats()
+    }
+  }, [activeTab, loadCampaignStats])
+
+  const openEditDialog = (c: Coupon) => {
+    setEditingCoupon(c)
+    setEditType(c.type)
+    setEditValue(String(c.value ?? ""))
+    setEditMinAmount(String(c.min_order_amount ?? "0"))
+    setEditMaxDiscount(c.max_discount ? String(c.max_discount) : "")
+    setEditUsageLimit(String(c.usage_limit ?? 0))
+    setEditStartsAt(c.starts_at ? String(c.starts_at).slice(0, 10) : "")
+    setEditExpiresAt(c.expires_at ? String(c.expires_at).slice(0, 10) : "")
+    setEditDescription(c.description ?? "")
+    setEditCampaignSource(c.campaign_source ?? "")
+    setEditCampaignName(c.campaign_name ?? "")
+    setEditCustomerSegment(c.customer_segment ?? "")
+  }
+
+  const handleEditSave = async () => {
+    if (!editingCoupon) return
+    if (!editValue.trim()) {
+      toast.error(t("checkout.coupon_invalid"))
+      return
+    }
+    setEditSaving(true)
+    try {
+      const res = await apiFetch("/api/admin/coupons", {
+        method: "PUT",
+        body: JSON.stringify({
+          id: editingCoupon.id,
+          type: editType,
+          value: editValue,
+          min_order_amount: editMinAmount || "0",
+          max_discount: editMaxDiscount || null,
+          usage_limit: parseInt(editUsageLimit, 10) || 0,
+          starts_at: editStartsAt || null,
+          expires_at: editExpiresAt || null,
+          description: editDescription || null,
+          campaign_source: editCampaignSource || null,
+          campaign_name: editCampaignName || null,
+          customer_segment: editCustomerSegment || null,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json?.error || t("coupons.edit_failed"))
+      toast.success(t("coupons.edit_saved"))
+      setEditingCoupon(null)
+      loadCoupons()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("coupons.edit_failed"))
+    } finally {
+      setEditSaving(false)
+    }
+  }
+
+  const downloadBatchCodesCsv = (codes: string[]) => {
+    const csv = ["code", ...codes.map((c) => `"${c.replace(/"/g, '""')}"`)].join("\n")
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement("a")
+    link.href = url
+    link.download = `coupons-${batchPrefix || "batch"}.csv`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+  }
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
@@ -397,16 +511,39 @@ export default function AdminCouponsPage() {
                   <div className="space-y-3">
                     <p className="text-sm text-green-700">成功创建 {batchResult.created} 个优惠码</p>
                     {batchResult.codes && batchResult.codes.length > 0 && (
-                      <div className="max-h-48 overflow-y-auto space-y-1">
-                        {batchResult.codes.map((c, i) => (
-                          <div key={i} className="flex items-center justify-between rounded bg-gray-50 px-3 py-1.5 text-sm">
-                            <code className="font-mono font-medium">{c}</code>
-                            <Button variant="ghost" size="sm" onClick={() => { navigator.clipboard.writeText(c); toast.success("已复制"); }}>
-                              <Copy className="h-3 w-3" />
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
+                      <>
+                        <div className="flex gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="flex-1"
+                            onClick={() => {
+                              navigator.clipboard.writeText(batchResult.codes!.join("\n"))
+                              toast.success(t("coupons.copy_all"))
+                            }}
+                          >
+                            <Copy className="h-3.5 w-3.5 mr-1" /> {t("coupons.copy_all")}
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="flex-1"
+                            onClick={() => downloadBatchCodesCsv(batchResult.codes!)}
+                          >
+                            <DownloadSimple className="h-3.5 w-3.5 mr-1" /> {t("coupons.download_csv")}
+                          </Button>
+                        </div>
+                        <div className="max-h-48 overflow-y-auto space-y-1">
+                          {batchResult.codes.map((c, i) => (
+                            <div key={i} className="flex items-center justify-between rounded bg-gray-50 px-3 py-1.5 text-sm">
+                              <code className="font-mono font-medium">{c}</code>
+                              <Button variant="ghost" size="sm" onClick={() => { navigator.clipboard.writeText(c); toast.success("已复制"); }}>
+                                <Copy className="h-3 w-3" />
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      </>
                     )}
                     <Button variant="outline" className="w-full" onClick={() => { setBatchDialogOpen(false); setBatchResult(null); loadCoupons(); }}>完成</Button>
                   </div>
@@ -518,8 +655,44 @@ export default function AdminCouponsPage() {
                 </div>
               </DialogContent>
             </Dialog>
+            {/* Edit Coupon Dialog */}
+            <Dialog open={!!editingCoupon} onOpenChange={(open) => { if (!open) setEditingCoupon(null) }}>
+              <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
+                <DialogHeader>
+                  <DialogTitle>{t("coupons.edit_title")}: {editingCoupon?.code}</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-3">
+                  {renderCouponFields({
+                    type: editType, setType: setEditType,
+                    value: editValue, setValue: setEditValue,
+                    minAmount: editMinAmount, setMinAmount: setEditMinAmount,
+                    maxDiscount: editMaxDiscount, setMaxDiscount: setEditMaxDiscount,
+                    usageLimit: editUsageLimit, setUsageLimit: setEditUsageLimit,
+                    startsAt: editStartsAt, setStartsAt: setEditStartsAt,
+                    expiresAt: editExpiresAt, setExpiresAt: setEditExpiresAt,
+                    description: editDescription, setDescription: setEditDescription,
+                    campaignSource: editCampaignSource, setCampaignSource: setEditCampaignSource,
+                    campaignName: editCampaignName, setCampaignName: setEditCampaignName,
+                    customerSegment: editCustomerSegment, setCustomerSegment: setEditCustomerSegment,
+                  })}
+                  <Button onClick={handleEditSave} disabled={editSaving} className="w-full">
+                    {t("coupons.edit_save")}
+                  </Button>
+                </div>
+              </DialogContent>
+            </Dialog>
           </div>
         </div>
+
+        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "list" | "stats")}>
+          <TabsList className="mb-4">
+            <TabsTrigger value="list">{t("coupons.tab_list")}</TabsTrigger>
+            <TabsTrigger value="stats" className="gap-1.5">
+              <ChartBar className="h-4 w-4" /> {t("coupons.tab_stats")}
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="list">
 
         <div className="flex flex-wrap items-center gap-2 mb-4">
           <div className="relative w-full sm:w-80">
@@ -551,9 +724,11 @@ export default function AdminCouponsPage() {
 
         {(() => {
           const expiredOrMaxed = (c: Coupon) => {
-            const expired = c.expires_at ? new Date(c.expires_at) < new Date() : false;
+            const now = new Date();
+            const scheduled = c.starts_at ? new Date(c.starts_at) > now : false;
+            const expired = c.expires_at ? new Date(c.expires_at) < now : false;
             const maxed = c.usage_limit > 0 && c.used_count >= c.usage_limit;
-            return { expired, maxed };
+            return { scheduled, expired, maxed };
           };
           const columns: ColumnDef<Coupon>[] = [
             {
@@ -626,9 +801,10 @@ export default function AdminCouponsPage() {
             {
               header: "状态",
               accessor: (c) => {
-                const { expired, maxed } = expiredOrMaxed(c);
+                const { scheduled, expired, maxed } = expiredOrMaxed(c);
                 if (expired) return <Badge variant="destructive">已过期</Badge>;
                 if (maxed) return <Badge variant="secondary">已达上限</Badge>;
+                if (scheduled && c.is_active) return <Badge className="bg-blue-100 text-blue-700">{t("coupons.status_scheduled")}</Badge>;
                 if (c.is_active) return <Badge className="bg-green-100 text-green-700">启用</Badge>;
                 return <Badge variant="outline">禁用</Badge>;
               },
@@ -638,6 +814,9 @@ export default function AdminCouponsPage() {
               className: "whitespace-nowrap",
               accessor: (c) => (
                 <div className="flex items-center gap-1 whitespace-nowrap">
+                  <Button variant="ghost" size="sm" onClick={() => openEditDialog(c)} title={t("coupons.edit_title")}>
+                    <PencilSimple className="h-4 w-4" />
+                  </Button>
                   <Button variant="ghost" size="sm" onClick={() => handleCopy(c.code || "")} title="复制">
                     <Copy className="h-4 w-4" />
                   </Button>
@@ -670,6 +849,55 @@ export default function AdminCouponsPage() {
             </div>
           );
         })()}
+          </TabsContent>
+
+          <TabsContent value="stats">
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between">
+                <CardTitle className="text-base">{t("coupons.tab_stats")}</CardTitle>
+                <Button variant="outline" size="sm" onClick={loadCampaignStats} disabled={statsLoading}>
+                  <ArrowsClockwise className="h-4 w-4 mr-1" /> {t("admin.refresh")}
+                </Button>
+              </CardHeader>
+              <CardContent className="p-0 overflow-x-auto">
+                {statsLoading ? (
+                  <div className="p-6"><Skeleton className="h-40 w-full" /></div>
+                ) : campaignStats.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-muted-foreground">{t("coupons.stats_empty")}</div>
+                ) : (
+                  <table className="w-full text-sm">
+                    <thead className="border-b bg-muted/40">
+                      <tr className="text-left">
+                        <th className="px-4 py-2.5 font-medium">{t("coupons.stats_code")}</th>
+                        <th className="px-4 py-2.5 font-medium">{t("coupons.stats_campaign")}</th>
+                        <th className="px-4 py-2.5 font-medium text-right">{t("coupons.stats_orders")}</th>
+                        <th className="px-4 py-2.5 font-medium text-right">{t("coupons.stats_gmv")}</th>
+                        <th className="px-4 py-2.5 font-medium text-right">{t("coupons.stats_discount")}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {campaignStats.map((row) => (
+                        <tr key={row.couponId} className="hover:bg-muted/30">
+                          <td className="px-4 py-2.5">
+                            <code className="px-2 py-0.5 bg-muted rounded font-mono text-xs font-semibold">{row.code}</code>
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-muted-foreground">
+                            {row.campaignName || row.campaignSource
+                              ? [row.campaignName, row.campaignSource].filter(Boolean).join(" · ")
+                              : "-"}
+                          </td>
+                          <td className="px-4 py-2.5 text-right tabular-nums">{row.orderCount} ({row.usedCount})</td>
+                          <td className="px-4 py-2.5 text-right tabular-nums font-medium">${formatMoney(row.totalGmv)}</td>
+                          <td className="px-4 py-2.5 text-right tabular-nums text-amber-700">${formatMoney(row.totalDiscount)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
       </div>
     </div>
   )
