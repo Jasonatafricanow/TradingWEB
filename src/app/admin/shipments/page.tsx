@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import Link from "next/link"
 import { useI18n } from "@/contexts/i18n-context"
 import { apiFetch } from "@/lib/client-api"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -19,7 +20,15 @@ import {
 } from "@/components/ui/table"
 import { toast } from "sonner"
 import { PageHeader } from "../_components";
-import { ArrowsClockwise, MapPin, Package, Plus, Truck } from "@phosphor-icons/react";
+import { ArrowsClockwise, DownloadSimple, MagnifyingGlass, MapPin, Package, Plus, Truck } from "@phosphor-icons/react";
+
+interface OrderSearchHit {
+  id: string;
+  order_no: string;
+  buyer_name?: string | null;
+  buyer_email?: string | null;
+  status: string;
+}
 
 interface Shipment {
   id: string; order_id: string; store_id?: string
@@ -69,9 +78,16 @@ export default function AdminShipmentsPage() {
 
   // Create form
   const [orderId, setOrderId] = useState("")
+  const [orderSearch, setOrderSearch] = useState("")
+  const [orderHits, setOrderHits] = useState<OrderSearchHit[]>([])
   const [carrier, setCarrier] = useState("")
   const [trackingNumber, setTrackingNumber] = useState("")
   const [shipMethod, setShipMethod] = useState("")
+
+  // Filters & export
+  const [search, setSearch] = useState("")
+  const [statusFilter, setStatusFilter] = useState("all")
+  const [exporting, setExporting] = useState(false)
 
   // Tracking event form
   const [eventStatus, setEventStatus] = useState("")
@@ -90,8 +106,62 @@ export default function AdminShipmentsPage() {
 
   useEffect(() => { load() }, [])
 
+  useEffect(() => {
+    if (!addOpen) return
+    const q = orderSearch.trim()
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams({ page: "1", pageSize: "10" })
+      if (q) params.set("search", q)
+      apiFetch(`/api/admin/orders?${params.toString()}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          if (Array.isArray(j?.data)) setOrderHits(j.data)
+        })
+        .catch(() => {})
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [addOpen, orderSearch])
+
+  const handleExportCsv = async () => {
+    setExporting(true)
+    try {
+      const qs = statusFilter !== "all" ? `?status=${encodeURIComponent(statusFilter)}` : ""
+      const res = await apiFetch(`/api/admin/shipments/export${qs}`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const url = URL.createObjectURL(await res.blob())
+      const link = document.createElement("a")
+      link.href = url
+      link.download = "shipments-export.csv"
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 60000)
+    } catch {
+      toast.error(t("shipments.export_failed"))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const filteredShipments = shipments.filter((ship) => {
+    if (statusFilter !== "all" && ship.status !== statusFilter) return false
+    const q = search.trim().toLowerCase()
+    if (!q) return true
+    const hay = [
+      ship.order?.order_no,
+      ship.orders?.order_no,
+      ship.order_id,
+      ship.tracking_number,
+      ship.carrier,
+      ship.store?.name,
+      ship.stores?.name,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+    return hay.includes(q)
+  })
+
   const resetForm = () => {
-    setOrderId(""); setCarrier(""); setTrackingNumber(""); setShipMethod("")
+    setOrderId(""); setOrderSearch(""); setCarrier(""); setTrackingNumber(""); setShipMethod("")
   }
 
   const handleCreate = async () => {
@@ -171,13 +241,39 @@ export default function AdminShipmentsPage() {
         <div className="flex items-center justify-between mb-6">
           <h1 className="text-2xl font-bold flex items-center gap-2"><Truck className="h-6 w-6" /> 物流发货</h1>
           <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={exporting}>
+              <DownloadSimple className="h-4 w-4 mr-1" /> {t("shipments.export_csv")}
+            </Button>
             <Button variant="outline" size="sm" onClick={load}><ArrowsClockwise className="h-4 w-4 mr-1" /> 刷新</Button>
             <Dialog open={addOpen} onOpenChange={setAddOpen}>
               <DialogTrigger asChild><Button size="sm"><Plus className="h-4 w-4 mr-1" /> 新建发货单</Button></DialogTrigger>
               <DialogContent>
                 <DialogHeader><DialogTitle>新建发货单</DialogTitle></DialogHeader>
                 <div className="space-y-3">
-                  <div><Label>订单ID *</Label><Input value={orderId} onChange={e => setOrderId(e.target.value)} placeholder="输入订单UUID" /></div>
+                  <div className="space-y-1.5">
+                    <Label>订单ID *</Label>
+                    <Input
+                      value={orderSearch}
+                      onChange={(e) => setOrderSearch(e.target.value)}
+                      placeholder={t("shipments.search_order")}
+                    />
+                    {orderHits.length > 0 && (
+                      <div className="max-h-32 overflow-y-auto rounded border divide-y text-xs">
+                        {orderHits.map((ord) => (
+                          <button
+                            key={ord.id}
+                            type="button"
+                            onClick={() => { setOrderId(ord.id); setOrderSearch(ord.order_no) }}
+                            className={`w-full text-left px-2.5 py-1.5 hover:bg-muted/50 flex items-center justify-between ${orderId === ord.id ? "bg-blue-50 font-medium" : ""}`}
+                          >
+                            <span className="font-mono">{ord.order_no}</span>
+                            <span className="text-muted-foreground truncate ml-2">{ord.buyer_name || ord.buyer_email || ord.status}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <Input value={orderId} onChange={e => setOrderId(e.target.value)} placeholder="输入订单UUID" className="font-mono text-xs" />
+                  </div>
                   <div><Label>承运商</Label><Select value={carrier} onValueChange={setCarrier}><SelectTrigger><SelectValue placeholder="选择承运商" /></SelectTrigger><SelectContent>
                     <SelectItem value="DHL">DHL</SelectItem>
                     <SelectItem value="FedEx">FedEx</SelectItem>
@@ -192,6 +288,29 @@ export default function AdminShipmentsPage() {
               </DialogContent>
             </Dialog>
           </div>
+        </div>
+
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="relative w-full sm:w-72">
+            <MagnifyingGlass className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t("shipments.search_placeholder")}
+              className="pl-9 h-9 text-sm"
+            />
+          </div>
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="w-40 h-9">
+              <SelectValue placeholder={t("shipments.filter_all")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t("shipments.filter_all")}</SelectItem>
+              {Object.entries(statusConfig).map(([k, v]) => (
+                <SelectItem key={k} value={k}>{v.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
 
         <Card>
@@ -209,11 +328,15 @@ export default function AdminShipmentsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {shipments.length === 0 ? (
+                {filteredShipments.length === 0 ? (
                   <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">暂无发货记录</TableCell></TableRow>
-                ) : shipments.map((ship) => (
+                ) : filteredShipments.map((ship) => (
                   <TableRow key={ship.id}>
-                    <TableCell className="font-medium">{ship.order?.order_no || ship.orders?.order_no || String(ship.order_id || "").slice(0, 8) || "-"}</TableCell>
+                    <TableCell className="font-medium">
+                      <Link href={`/admin/orders/${ship.order_id}`} className="font-mono text-xs text-blue-600 hover:underline">
+                        {ship.order?.order_no || ship.orders?.order_no || String(ship.order_id || "").slice(0, 8) || "-"}
+                      </Link>
+                    </TableCell>
                     <TableCell>{ship.carrier || "-"}</TableCell>
                     <TableCell className="text-sm">{ship.tracking_number || "-"}</TableCell>
                     <TableCell><Badge variant={statusVariant(ship.status)}>{statusLabel(ship.status)}</Badge></TableCell>
@@ -224,14 +347,19 @@ export default function AdminShipmentsPage() {
                         <Button variant="ghost" size="sm" onClick={() => openDetail(ship)}>
                           <Package className="h-4 w-4 mr-1" /> 详情
                         </Button>
-                        {ship.status === "pending" && (
+                        {(ship.status === "pending" || ship.status === "picked" || ship.status === "packaged") && (
                           <Button variant="ghost" size="sm" onClick={() => handleStatusUpdate(ship.id, "shipped")}>
-                            发货
+                            {t("shipments.mark_shipped")}
                           </Button>
                         )}
-                        {ship.status === "shipped" && (
+                        {(ship.status === "shipped" || ship.status === "in_transit") && (
+                          <Button variant="ghost" size="sm" onClick={() => handleStatusUpdate(ship.id, "out_for_delivery")}>
+                            {t("shipments.mark_out_for_delivery")}
+                          </Button>
+                        )}
+                        {(ship.status === "shipped" || ship.status === "in_transit" || ship.status === "out_for_delivery") && (
                           <Button variant="ghost" size="sm" onClick={() => handleStatusUpdate(ship.id, "delivered")}>
-                            签收
+                            {t("shipments.mark_delivered")}
                           </Button>
                         )}
                       </div>

@@ -20,7 +20,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import Link from "next/link";
 import { toast } from "sonner";
 import { PageHeader } from "../../_components";
-import { ArrowLeft, ArrowsClockwise, Clock, CreditCard, FileText, FloppyDisk, Package, ShoppingBag, Truck, User } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowsClockwise, Clock, CreditCard, FileText, FloppyDisk, Package, Printer, ShoppingBag, Truck, User } from "@phosphor-icons/react";
 
 interface OrderItem {
   id: string;
@@ -362,6 +362,54 @@ export default function AdminOrderDetailPage() {
     });
   };
 
+  const openPackingSlip = () => {
+    if (!order) return;
+    const esc = (v: unknown) =>
+      String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const addr = order.shipping_address && typeof order.shipping_address === "object"
+      ? [
+          order.shipping_address.address_line1,
+          order.shipping_address.address_line2,
+          [order.shipping_address.city, order.shipping_address.state, order.shipping_address.zip].filter(Boolean).join(", "),
+          order.shipping_address.country,
+        ]
+          .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+          .map(esc)
+          .join("<br/>")
+      : "";
+    const rowsHtml = (order.items || [])
+      .map(
+        (item) =>
+          `<tr><td style="padding:8px;border-bottom:1px solid #ddd">${esc(item.product_title)}${item.sku ? `<div style="font-size:11px;color:#666">${esc(item.sku)}</div>` : ""}</td><td style="padding:8px;border-bottom:1px solid #ddd;text-align:center">${esc(item.quantity)}</td><td style="padding:8px;border-bottom:1px solid #ddd;text-align:center">&#9744;</td></tr>`,
+      )
+      .join("");
+    const html = `<!doctype html><html><head><meta charset="utf-8"/><title>${esc(order.order_no)}</title></head><body style="font-family:system-ui,sans-serif;padding:24px;max-width:720px;margin:0 auto">
+      <h2 style="margin:0 0 8px">${esc(t("orders.packing_title"))}</h2>
+      <div style="font-size:13px;color:#444;margin-bottom:16px"><strong>${esc(order.order_no)}</strong> · ${esc(fmtDate(order.created_at))}</div>
+      <div style="font-size:13px;margin-bottom:16px;padding:12px;border:1px solid #e5e7eb;border-radius:6px">
+        <div><strong>${esc(order.buyer_name || order.buyer_email || "—")}</strong>${order.buyer_phone ? ` · ${esc(order.buyer_phone)}` : ""}</div>
+        ${addr ? `<div style="margin-top:6px;color:#555">${addr}</div>` : ""}
+        ${order.delivery_date ? `<div style="margin-top:6px;color:#555">${esc(order.delivery_date)} ${esc(order.delivery_time_slot || "")}</div>` : ""}
+        ${order.notes ? `<div style="margin-top:6px;color:#555">${esc(order.notes)}</div>` : ""}
+      </div>
+      <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead><tr style="border-bottom:2px solid #111"><th style="text-align:left;padding:8px">${esc(t("orders.packing_item"))}</th><th style="text-align:center;padding:8px">${esc(t("orders.packing_qty"))}</th><th style="text-align:center;padding:8px">${esc(t("orders.packing_check"))}</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <script>window.onload=function(){window.print();}</script>
+    </body></html>`;
+    const win = window.open("", "_blank", "width=820,height=680");
+    if (win) {
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+    }
+  };
+
   return (
     <div className="p-6 lg:p-8 pb-24">
         {/* Header */}
@@ -380,6 +428,9 @@ export default function AdminOrderDetailPage() {
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => void openInvoice()}>
               <FileText className="h-4 w-4 mr-1" /> {t("orders.print_invoice")}
+            </Button>
+            <Button variant="outline" size="sm" onClick={openPackingSlip}>
+              <Printer className="h-4 w-4 mr-1" /> {t("orders.print_packing_slip")}
             </Button>
             <Button variant="outline" size="sm" onClick={() => { loadOrder(); loadTimeline(); }}>
               <ArrowsClockwise className="h-4 w-4 mr-1" /> Refresh
@@ -452,6 +503,18 @@ export default function AdminOrderDetailPage() {
                       <p>{order.coupon_id}</p>
                     </div>
                   )}
+                  {Number(order.wallet_amount || 0) > 0 && (
+                    <div>
+                      <span className="text-muted-foreground">{t("orders.wallet_paid")}:</span>
+                      <p className="font-mono text-indigo-700">{fmtCurrency(order.wallet_amount || "0")}</p>
+                    </div>
+                  )}
+                  {Number(order.refunded_total || 0) > 0 && (
+                    <div>
+                      <span className="text-muted-foreground">{t("orders.refunded_total")}:</span>
+                      <p className="font-mono text-rose-700">{fmtCurrency(order.refunded_total || "0")}</p>
+                    </div>
+                  )}
                 </div>
               </CardContent>
             </Card>
@@ -500,7 +563,10 @@ export default function AdminOrderDetailPage() {
                     <tbody>
                       {(order.items || []).map((item) => (
                         <tr key={item.id} className="border-b last:border-0">
-                          <td className="py-2 px-1">{item.product_title}</td>
+                          <td className="py-2 px-1">
+                            <div>{item.product_title}</div>
+                            {item.sku && <div className="text-xs font-mono text-muted-foreground">{item.sku}</div>}
+                          </td>
                           <td className="text-center py-2 px-1">{item.product_type}</td>
                           <td className="text-center py-2 px-1">{item.quantity}</td>
                           <td className="text-center py-2 px-1 text-xs text-muted-foreground">
