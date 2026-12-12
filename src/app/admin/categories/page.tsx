@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import Link from "next/link";
 import { useI18n } from "@/contexts/i18n-context";
+import { translate } from "@/i18n";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -50,6 +52,7 @@ interface Category {
   icon: string | null;
   sort_order: number;
   is_active: boolean;
+  product_count?: number;
 }
 
 interface CategoryFormData {
@@ -75,7 +78,7 @@ const emptyForm: CategoryFormData = {
 };
 
 export default function AdminCategoriesPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [categories, setCategories] = useState<Category[]>([]);
   const [productTypes, setProductTypes] = useState<ApiProductType[]>([]);
   const [loading, setLoading] = useState(true);
@@ -270,10 +273,18 @@ export default function AdminCategoriesPage() {
                         <div className="text-xs text-muted-foreground">
                           {cat.name_en} / {cat.name_ja} / {cat.name_es}
                         </div>
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                           <span>{t("admin.category_sort")}: {cat.sort_order}</span>
                           <span>•</span>
                           <span>{cat.is_active ? t("admin.active") : t("admin.inactive")}</span>
+                          <span>•</span>
+                          <Link
+                            href={`/admin/products?category_id=${encodeURIComponent(cat.id)}`}
+                            className="text-blue-600 hover:underline font-medium"
+                            title={t("categories.view_products")}
+                          >
+                            {translate(locale, "categories.product_count", { count: cat.product_count ?? 0 })}
+                          </Link>
                         </div>
                       </div>
                       <div className="flex gap-1">

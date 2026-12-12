@@ -50,11 +50,28 @@ export async function listCategories() {
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) {
     const { DEMO_CATEGORIES } = await import('@/lib/demo/catalog');
-    return { data: DEMO_CATEGORIES, error: null } as never;
+    return {
+      data: DEMO_CATEGORIES.map((c) => ({ ...c, product_count: 0 })),
+      error: null,
+    } as never;
   }
   try {
     const data = await db.select().from(categories).orderBy(asc(categories.sort_order));
-    return { data: data || [], error: null };
+    const counts = await db
+      .select({
+        category_id: products.category_id,
+        count: sql<number>`COUNT(*)`,
+      })
+      .from(products)
+      .groupBy(products.category_id);
+    const countMap = new Map(counts.map((c) => [c.category_id, Number(c.count || 0)]));
+    return {
+      data: (data || []).map((cat) => ({
+        ...cat,
+        product_count: countMap.get(cat.id) ?? 0,
+      })),
+      error: null,
+    };
   } catch (error) {
     return { data: [], error };
   }
