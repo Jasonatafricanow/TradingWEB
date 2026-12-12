@@ -52,6 +52,19 @@ interface SupplierDetailPayload {
     is_active: boolean;
     source_warehouse_id: string | null;
   };
+  scorecard?: {
+    total_pos: number;
+    completed_pos: number;
+    open_pos: number;
+    cancelled_pos: number;
+    on_time_rate: number | null;
+    eta_evaluated_count: number;
+    avg_lead_days: number | null;
+    total_accepted_qty: number;
+    total_rejected_qty: number;
+    rejection_rate: number | null;
+    pending_variance_invoices: number;
+  };
   purchaseOrders: Array<{
     id: string;
     number: string;
@@ -69,6 +82,11 @@ interface SupplierDetailPayload {
     after_stock: number;
     note: string | null;
     created_at: string;
+    product_title?: string | null;
+    variant_title?: string | null;
+    variant_sku?: string | null;
+    warehouse_name?: string | null;
+    store_name?: string | null;
   }>;
   auditHistory: Array<{
     id: string;
@@ -165,6 +183,7 @@ export default function AdminSupplierDetailPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
+  const [editingQuoteId, setEditingQuoteId] = useState<string | null>(null);
   const [quoteSaving, setQuoteSaving] = useState(false);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [invoicePoId, setInvoicePoId] = useState("");
@@ -385,6 +404,55 @@ export default function AdminSupplierDetailPage() {
     }
   };
 
+  const openNewQuote = () => {
+    setEditingQuoteId(null);
+    setSelectedSku(null);
+    setQuoteForm({
+      supplier_sku: "",
+      purchase_unit: "box",
+      pack_size: "12",
+      moq: "1",
+      unit_price: "",
+      currency: "MZN",
+      lead_time_days: "",
+      effective_from: "",
+      is_preferred: true,
+      notes: "",
+    });
+    setQuoteOpen(true);
+  };
+
+  const openEditQuote = (q: SupplierSkuQuoteRow) => {
+    setEditingQuoteId(q.id);
+    setSelectedSku({
+      id: q.variant_id || q.product_id,
+      sku_key: `${q.product_id}:${q.variant_id || "default"}`,
+      product_id: q.product_id,
+      variant_id: q.variant_id,
+      product_title: q.product_title,
+      variant_title: q.variant_title,
+      sku: q.variant_sku,
+      barcode: null,
+      price: Number(q.unit_price) || 0,
+      cost: Number(q.base_unit_cost) || null,
+      stock: 0,
+      type: "physical",
+    });
+    setQuoteForm({
+      supplier_sku: q.supplier_sku || "",
+      purchase_unit: q.purchase_unit || "unit",
+      pack_size: String(q.pack_size || 1),
+      moq: String(q.moq || 1),
+      unit_price: String(q.unit_price || ""),
+      currency: q.currency || "MZN",
+      lead_time_days: q.lead_time_days !== null && q.lead_time_days !== undefined ? String(q.lead_time_days) : "",
+      effective_from: q.effective_from ? new Date(q.effective_from).toISOString().slice(0, 10) : "",
+      is_preferred: q.is_preferred,
+      notes: "",
+    });
+    setQuoteOpen(true);
+  };
+
   const saveQuote = async () => {
     if (!id || !selectedSku || !quoteForm.unit_price) {
       toast.error(t("products.picker_select"));
@@ -395,6 +463,7 @@ export default function AdminSupplierDetailPage() {
       const res = await apiFetch(`/api/admin/suppliers/${id}/skus`, {
         method: "POST",
         body: JSON.stringify({
+          ...(editingQuoteId ? { id: editingQuoteId } : {}),
           product_id: selectedSku.product_id,
           variant_id: selectedSku.variant_id,
           supplier_sku: quoteForm.supplier_sku || null,
@@ -415,6 +484,7 @@ export default function AdminSupplierDetailPage() {
       }
       toast.success(t("suppliers.saved"));
       setQuoteOpen(false);
+      setEditingQuoteId(null);
       setSelectedSku(null);
       setQuoteForm({
         supplier_sku: "",
@@ -433,6 +503,21 @@ export default function AdminSupplierDetailPage() {
       toast.error(err instanceof Error ? err.message : t("suppliers.save_failed"));
     } finally {
       setQuoteSaving(false);
+    }
+  };
+
+  const toggleQuoteActive = async (q: SupplierSkuQuoteRow) => {
+    if (!id) return;
+    try {
+      const res = await apiFetch(`/api/admin/suppliers/${id}/skus`, {
+        method: "PATCH",
+        body: JSON.stringify({ quote_id: q.id, is_active: !q.is_active }),
+      });
+      if (!res.ok) throw new Error(t("suppliers.save_failed"));
+      toast.success(t("suppliers.saved"));
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("suppliers.save_failed"));
     }
   };
 
@@ -480,12 +565,19 @@ export default function AdminSupplierDetailPage() {
         title={`${supplier.name} (${supplier.code})`}
         breadcrumbOverride={supplier.name}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Link href="/admin/suppliers">
               <Button variant="outline" size="sm">
                 <ArrowLeft className="h-4 w-4 mr-1" /> {t("suppliers.back_to_list")}
               </Button>
             </Link>
+            {supplier.is_active && (
+              <Link href={`/admin/purchase-orders?supplier_id=${encodeURIComponent(supplier.id)}`}>
+                <Button size="sm">
+                  <Plus className="h-4 w-4 mr-1" /> {t("suppliers.quick_create_po")}
+                </Button>
+              </Link>
+            )}
             <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
               <PencilSimple className="h-4 w-4 mr-1" /> {t("suppliers.edit")}
             </Button>
@@ -524,14 +616,80 @@ export default function AdminSupplierDetailPage() {
         </CardContent>
       </Card>
 
+      {detail.scorecard && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <Card>
+            <CardContent className="p-4">
+              <div className="text-xs text-muted-foreground">{t("suppliers.scorecard_pos")}</div>
+              <div className="mt-1 font-mono text-lg font-bold">
+                {detail.scorecard.completed_pos} / {detail.scorecard.open_pos}
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-4">
+              <div className="text-xs text-muted-foreground">{t("suppliers.scorecard_ontime")}</div>
+              <div className={`mt-1 font-mono text-lg font-bold ${detail.scorecard.on_time_rate !== null && detail.scorecard.on_time_rate < 80 ? "text-amber-700" : "text-emerald-700"}`}>
+                {detail.scorecard.on_time_rate !== null ? `${detail.scorecard.on_time_rate}%` : "—"}
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-4">
+              <div className="text-xs text-muted-foreground">{t("suppliers.scorecard_rejection")}</div>
+              <div className={`mt-1 font-mono text-lg font-bold ${detail.scorecard.rejection_rate !== null && detail.scorecard.rejection_rate > 5 ? "text-red-600" : ""}`}>
+                {detail.scorecard.rejection_rate !== null ? `${detail.scorecard.rejection_rate}%` : "—"}
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-4">
+              <div className="text-xs text-muted-foreground">{t("suppliers.scorecard_lead_days")}</div>
+              <div className="mt-1 font-mono text-lg font-bold">
+                {detail.scorecard.avg_lead_days !== null
+                  ? translate(locale, "suppliers.scorecard_days", { days: detail.scorecard.avg_lead_days })
+                  : "—"}
+              </div>
+            </CardContent>
+          </Card>
+          <Card className={detail.scorecard.pending_variance_invoices > 0 ? "border-amber-300" : ""}>
+            <CardContent className="p-4">
+              <div className="text-xs text-muted-foreground">{t("suppliers.scorecard_variances")}</div>
+              <div className={`mt-1 font-mono text-lg font-bold ${detail.scorecard.pending_variance_invoices > 0 ? "text-amber-700" : ""}`}>
+                {detail.scorecard.pending_variance_invoices}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
+        <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
           <CardTitle className="text-base">{t("suppliers.sourcing_title")}</CardTitle>
-          {supplier.is_active && (
-            <Button size="sm" onClick={() => setQuoteOpen(true)}>
-              <Plus className="h-3.5 w-3.5 mr-1" /> {t("suppliers.sourcing_add")}
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                try {
+                  await downloadAuthenticatedFile(
+                    `/api/admin/suppliers/${encodeURIComponent(supplier.id)}/skus/export`,
+                    `supplier-quotes-${supplier.code || supplier.id}.csv`,
+                  );
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t("common.unexpected_error"));
+                }
+              }}
+            >
+              <Download className="h-3.5 w-3.5 mr-1" /> {t("suppliers.export_quotes_csv")}
             </Button>
-          )}
+            {supplier.is_active && (
+              <Button size="sm" onClick={openNewQuote}>
+                <Plus className="h-3.5 w-3.5 mr-1" /> {t("suppliers.sourcing_add")}
+              </Button>
+            )}
+          </div>
         </CardHeader>
         <CardContent className="p-0">
           <Table>
@@ -571,6 +729,11 @@ export default function AdminSupplierDetailPage() {
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-wrap items-center gap-1">
+                        {!q.is_active && (
+                          <Badge variant="secondary" className="text-[11px]">
+                            {t("suppliers.sourcing_inactive_badge")}
+                          </Badge>
+                        )}
                         {q.is_effective === false && (
                           <Badge variant="outline" className="text-[11px] border-amber-300 text-amber-700">
                             {t("suppliers.sourcing_scheduled_badge")}
@@ -583,6 +746,26 @@ export default function AdminSupplierDetailPage() {
                             <Star className="h-3.5 w-3.5 mr-1" /> {t("suppliers.sourcing_set_preferred")}
                           </Button>
                         )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 w-7 p-0"
+                          title={t("suppliers.sourcing_edit")}
+                          onClick={() => openEditQuote(q)}
+                        >
+                          <PencilSimple className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 w-7 p-0"
+                          title={q.is_active ? t("suppliers.sourcing_toggle_inactive") : t("suppliers.sourcing_toggle_active")}
+                          onClick={() => toggleQuoteActive(q)}
+                        >
+                          <Power className={`h-3.5 w-3.5 ${q.is_active ? "text-emerald-600" : "text-muted-foreground"}`} />
+                        </Button>
                         {q.is_effective === false || !q.is_active ? (
                           <Button
                             type="button"
@@ -660,7 +843,9 @@ export default function AdminSupplierDetailPage() {
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead>{t("suppliers.col_time")}</TableHead>
                 <TableHead>{t("suppliers.col_product")}</TableHead>
+                <TableHead>{t("suppliers.col_location")}</TableHead>
                 <TableHead>{t("suppliers.col_qty")}</TableHead>
                 <TableHead>{t("suppliers.col_before_after")}</TableHead>
                 <TableHead>{t("suppliers.notes")}</TableHead>
@@ -669,15 +854,28 @@ export default function AdminSupplierDetailPage() {
             <TableBody>
               {detail.restockTransactions.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-center py-6 text-muted-foreground">
+                  <TableCell colSpan={6} className="text-center py-6 text-muted-foreground">
                     {t("suppliers.detail_no_restocks")}
                   </TableCell>
                 </TableRow>
               ) : (
                 detail.restockTransactions.map((tx) => (
                   <TableRow key={tx.id}>
-                    <TableCell className="font-mono text-xs">{tx.product_id}</TableCell>
-                    <TableCell className="font-mono text-xs">+{tx.quantity}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                      {new Date(tx.created_at).toLocaleString()}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <div className="font-medium">{tx.product_title || tx.product_id.slice(0, 8)}</div>
+                      {(tx.variant_title || tx.variant_sku) && (
+                        <div className="font-mono text-muted-foreground">
+                          {[tx.variant_title, tx.variant_sku].filter(Boolean).join(" / ")}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {[tx.store_name, tx.warehouse_name].filter(Boolean).join(" · ") || "—"}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs text-emerald-700 font-semibold">+{tx.quantity}</TableCell>
                     <TableCell className="font-mono text-xs">{tx.before_stock} → {tx.after_stock}</TableCell>
                     <TableCell className="text-xs">{tx.note || "—"}</TableCell>
                   </TableRow>
@@ -934,7 +1132,7 @@ export default function AdminSupplierDetailPage() {
       <Dialog open={quoteOpen} onOpenChange={(o) => { if (!quoteSaving) setQuoteOpen(o); }}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>{t("suppliers.sourcing_add")}</DialogTitle>
+            <DialogTitle>{editingQuoteId ? t("suppliers.sourcing_edit") : t("suppliers.sourcing_add")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 py-2">
             <div className="space-y-1">
