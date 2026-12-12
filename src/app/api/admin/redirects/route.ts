@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
+import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { logActionSafely } from "@/services/admin/audit-service";
 import {
   deleteUrlRedirect,
   listUrlRedirects,
@@ -28,6 +29,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const actor = await requireUser(request);
     const body = await request.json();
     const data = await upsertUrlRedirect({
       old_path: body.old_path,
@@ -37,6 +39,13 @@ export async function POST(request: Request) {
       source_store: body.source_store,
       source_id: body.source_id,
       is_active: body.is_active ?? true,
+    });
+    await logActionSafely({
+      userId: actor.id,
+      action: "redirect.upsert",
+      entityType: "url_redirect",
+      entityId: (data as { id?: string } | null)?.id,
+      details: { old_path: body.old_path, new_path: body.new_path, is_active: body.is_active ?? true },
     });
     return NextResponse.json({ data });
   } catch (err) {
@@ -51,10 +60,17 @@ export async function PUT(request: Request) {
 export async function DELETE(request: Request) {
   try {
     await requireStaffRole(request, ["admin"]);
+    const actor = await requireUser(request);
     const url = new URL(request.url);
     const id = url.searchParams.get("id");
     if (!id) return NextResponse.json({ error: "id is required" }, { status: 400 });
     const result = await deleteUrlRedirect(id);
+    await logActionSafely({
+      userId: actor.id,
+      action: "redirect.delete",
+      entityType: "url_redirect",
+      entityId: id,
+    });
     return NextResponse.json(result);
   } catch (err) {
     return errorResponse(err);
