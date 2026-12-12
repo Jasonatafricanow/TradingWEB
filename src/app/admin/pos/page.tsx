@@ -325,6 +325,7 @@ export default function PosPage() {
         actions={
           <div className="flex items-center gap-2">
             <Link href="/admin/pos/report" className="text-sm text-blue-600 hover:underline shrink-0">日结报表</Link>
+            <Link href="/admin/pos/health" className="text-sm text-blue-600 hover:underline shrink-0">{t("pos.health_link")}</Link>
             <Storefront className="h-4 w-4 text-gray-500" />
             <Select
               disabled={checkingOut || sessionBusy}
