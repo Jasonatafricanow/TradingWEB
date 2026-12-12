@@ -9,7 +9,13 @@ import {
   inventory,
   inventoryTransactions,
   posPurchaseOrders,
+  posPurchaseReceiptItems,
+  posPurchaseReceipts,
+  products,
+  productVariants,
   stores,
+  supplierInvoices,
+  supplierProducts,
   suppliers,
   warehouses,
 } from "@/storage/database/shared/schema";
@@ -107,9 +113,32 @@ export async function listSuppliers(filters: {
     .groupBy(posPurchaseOrders.supplier_id);
 
   const countMap = new Map(poCounts.map((c) => [c.supplier_id, Number(c.count || 0)]));
+
+  const skuCounts = await db
+    .select({
+      supplier_id: supplierProducts.supplier_id,
+      count: sql<number>`COUNT(*)`,
+    })
+    .from(supplierProducts)
+    .where(and(inArray(supplierProducts.supplier_id, supplierIds), eq(supplierProducts.is_active, true)))
+    .groupBy(supplierProducts.supplier_id);
+  const skuCountMap = new Map(skuCounts.map((c) => [c.supplier_id, Number(c.count || 0)]));
+
+  const varianceCounts = await db
+    .select({
+      supplier_id: supplierInvoices.supplier_id,
+      count: sql<number>`COUNT(*)`,
+    })
+    .from(supplierInvoices)
+    .where(and(inArray(supplierInvoices.supplier_id, supplierIds), eq(supplierInvoices.status, "pending_review")))
+    .groupBy(supplierInvoices.supplier_id);
+  const varianceCountMap = new Map(varianceCounts.map((c) => [c.supplier_id, Number(c.count || 0)]));
+
   return rows.map((row) => ({
     ...row,
     purchase_order_count: countMap.get(row.id) ?? 0,
+    active_sku_count: skuCountMap.get(row.id) ?? 0,
+    pending_variance_count: varianceCountMap.get(row.id) ?? 0,
   }));
 }
 
@@ -129,6 +158,8 @@ export async function getSupplierDetail(id: string, allowedStoreId: string | nul
       store_id: posPurchaseOrders.store_id,
       location_id: posPurchaseOrders.location_id,
       status: posPurchaseOrders.status,
+      expected_arrival_at: posPurchaseOrders.expected_arrival_at,
+      confirmed_at: posPurchaseOrders.confirmed_at,
       created_at: posPurchaseOrders.created_at,
       received_at: posPurchaseOrders.received_at,
     })
@@ -145,11 +176,102 @@ export async function getSupplierDetail(id: string, allowedStoreId: string | nul
     restockConditions.push(eq(inventoryTransactions.store_id, allowedStoreId));
   }
   const restockTransactions = await db
-    .select()
+    .select({
+      id: inventoryTransactions.id,
+      product_id: inventoryTransactions.product_id,
+      variant_id: inventoryTransactions.variant_id,
+      quantity: inventoryTransactions.quantity,
+      before_stock: inventoryTransactions.before_stock,
+      after_stock: inventoryTransactions.after_stock,
+      note: inventoryTransactions.note,
+      created_at: inventoryTransactions.created_at,
+      product_title: products.title,
+      variant_title: productVariants.title,
+      variant_sku: productVariants.sku,
+      warehouse_name: warehouses.name,
+      store_name: stores.name,
+    })
     .from(inventoryTransactions)
+    .leftJoin(products, eq(inventoryTransactions.product_id, products.id))
+    .leftJoin(productVariants, eq(inventoryTransactions.variant_id, productVariants.id))
+    .leftJoin(warehouses, eq(inventoryTransactions.warehouse_id, warehouses.id))
+    .leftJoin(stores, eq(inventoryTransactions.store_id, stores.id))
     .where(and(...restockConditions))
     .orderBy(desc(inventoryTransactions.created_at))
     .limit(50);
+
+  // Scorecard metrics from POs, receipts, and invoices
+  const poIds = purchaseOrders.map((po) => po.id);
+  let totalAcceptedQty = 0;
+  let totalRejectedQty = 0;
+  let pendingVarianceInvoices = 0;
+
+  if (poIds.length > 0) {
+    const [receiptAgg] = await db
+      .select({
+        accepted: sql<number>`COALESCE(SUM(${posPurchaseReceiptItems.accepted_qty}), 0)`,
+        rejected: sql<number>`COALESCE(SUM(${posPurchaseReceiptItems.rejected_qty}), 0)`,
+      })
+      .from(posPurchaseReceiptItems)
+      .innerJoin(posPurchaseReceipts, eq(posPurchaseReceiptItems.receipt_id, posPurchaseReceipts.id))
+      .where(inArray(posPurchaseReceipts.purchase_order_id, poIds));
+    totalAcceptedQty = Number(receiptAgg?.accepted || 0);
+    totalRejectedQty = Number(receiptAgg?.rejected || 0);
+
+    const [invAgg] = await db
+      .select({ cnt: sql<number>`COUNT(*)` })
+      .from(supplierInvoices)
+      .where(and(inArray(supplierInvoices.purchase_order_id, poIds), eq(supplierInvoices.status, "pending_review")));
+    pendingVarianceInvoices = Number(invAgg?.cnt || 0);
+  }
+
+  let completedPos = 0;
+  let openPos = 0;
+  let cancelledPos = 0;
+  let etaEvaluated = 0;
+  let onTimeCount = 0;
+  let leadDaysSum = 0;
+  let leadDaysCount = 0;
+
+  for (const po of purchaseOrders) {
+    if (po.status === "received") completedPos += 1;
+    else if (po.status === "cancelled") cancelledPos += 1;
+    else openPos += 1;
+
+    if (po.received_at) {
+      const receivedTs = new Date(po.received_at).getTime();
+      if (po.expected_arrival_at) {
+        const etaTs = new Date(po.expected_arrival_at).getTime();
+        if (Number.isFinite(receivedTs) && Number.isFinite(etaTs)) {
+          etaEvaluated += 1;
+          if (receivedTs <= etaTs + 86_400_000) onTimeCount += 1;
+        }
+      }
+      const startDate = po.confirmed_at || po.created_at;
+      if (startDate) {
+        const startTs = new Date(startDate).getTime();
+        if (Number.isFinite(receivedTs) && Number.isFinite(startTs) && receivedTs >= startTs) {
+          leadDaysSum += (receivedTs - startTs) / 86_400_000;
+          leadDaysCount += 1;
+        }
+      }
+    }
+  }
+
+  const totalInspected = totalAcceptedQty + totalRejectedQty;
+  const scorecard = {
+    total_pos: purchaseOrders.length,
+    completed_pos: completedPos,
+    open_pos: openPos,
+    cancelled_pos: cancelledPos,
+    on_time_rate: etaEvaluated > 0 ? Math.round((onTimeCount / etaEvaluated) * 1000) / 10 : null,
+    eta_evaluated_count: etaEvaluated,
+    avg_lead_days: leadDaysCount > 0 ? Math.round((leadDaysSum / leadDaysCount) * 10) / 10 : null,
+    total_accepted_qty: totalAcceptedQty,
+    total_rejected_qty: totalRejectedQty,
+    rejection_rate: totalInspected > 0 ? Math.round((totalRejectedQty / totalInspected) * 1000) / 10 : null,
+    pending_variance_invoices: pendingVarianceInvoices,
+  };
 
   const rawAuditHistory = await db
     .select()
@@ -176,6 +298,7 @@ export async function getSupplierDetail(id: string, allowedStoreId: string | nul
 
   return {
     supplier,
+    scorecard,
     purchaseOrders,
     restockTransactions,
     auditHistory,

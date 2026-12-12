@@ -81,6 +81,8 @@ interface SupplierRow {
   is_active: boolean;
   source_warehouse_id: string | null;
   purchase_order_count?: number;
+  active_sku_count?: number;
+  pending_variance_count?: number;
   created_at: string;
 }
 
@@ -374,6 +376,27 @@ export default function AdminSuppliersPage() {
     }
   };
 
+  const exportDirectoryCsv = async () => {
+    try {
+      const params = new URLSearchParams();
+      if (search.trim()) params.set("search", search.trim());
+      if (statusFilter === "active") params.set("active", "true");
+      if (statusFilter === "inactive") params.set("active", "false");
+      const query = params.toString() ? `?${params.toString()}` : "";
+      const res = await apiFetch(`/api/admin/suppliers/export${query}`);
+      if (!res.ok) throw new Error(t("suppliers.load_failed"));
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "suppliers-directory.csv";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("suppliers.load_failed"));
+    }
+  };
+
   const columns: ColumnDef<SupplierRow>[] = [
     {
       header: t("suppliers.code"),
@@ -408,6 +431,21 @@ export default function AdminSuppliersPage() {
       accessor: (r) => <span className="font-mono text-xs">{r.purchase_order_count ?? 0}</span>,
     },
     {
+      header: t("suppliers.col_active_skus"),
+      accessor: (r) => <span className="font-mono text-xs">{r.active_sku_count ?? 0}</span>,
+    },
+    {
+      header: t("suppliers.col_variances"),
+      accessor: (r) =>
+        (r.pending_variance_count ?? 0) > 0 ? (
+          <Badge variant="outline" className="border-amber-300 text-amber-700 font-mono text-xs">
+            {r.pending_variance_count}
+          </Badge>
+        ) : (
+          <span className="font-mono text-xs text-muted-foreground">0</span>
+        ),
+    },
+    {
       header: t("suppliers.status"),
       accessor: (r) => (
         <Badge variant={r.is_active ? "default" : "secondary"}>
@@ -425,9 +463,14 @@ export default function AdminSuppliersPage() {
         title={t("suppliers.title")}
         description={t("suppliers.subtitle")}
         actions={
-          <Button size="sm" onClick={openCreate}>
-            <Plus className="h-4 w-4 mr-1.5" /> {t("suppliers.new")}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="outline" onClick={() => void exportDirectoryCsv()}>
+              <Download className="h-4 w-4 mr-1.5" /> {t("suppliers.export_directory_csv")}
+            </Button>
+            <Button size="sm" onClick={openCreate}>
+              <Plus className="h-4 w-4 mr-1.5" /> {t("suppliers.new")}
+            </Button>
+          </div>
         }
       />
 
