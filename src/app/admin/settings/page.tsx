@@ -17,7 +17,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { CheckCircle, CreditCard, FloppyDisk, Gear, Globe, Shield, WarningCircle } from "@phosphor-icons/react";
+import { ArrowsClockwise, CheckCircle, CreditCard, CurrencyDollar, FloppyDisk, Gear, Globe, Shield, WarningCircle } from "@phosphor-icons/react";
+import { toast } from "sonner";
+
+interface ExchangeRatesData {
+  base: string;
+  provider: string;
+  updatedAt: string;
+  rates: Record<string, number>;
+}
 
 interface SiteConfig {
   siteName: string;
@@ -76,13 +84,31 @@ export default function AdminSettingsPage() {
     stripeSecretKeyConfigured: false,
     stripeSandbox: true,
   });
+  const [ratesMeta, setRatesMeta] = useState<{ provider: string; updatedAt: string } | null>(null);
+  const [rateInputs, setRateInputs] = useState<Record<string, string>>({});
+  const [ratesSaving, setRatesSaving] = useState(false);
+  const [ratesRefreshing, setRatesRefreshing] = useState(false);
+
+  const applyRatesSnapshot = (snapshot: ExchangeRatesData | null | undefined) => {
+    if (!snapshot?.rates) return;
+    setRatesMeta({ provider: snapshot.provider, updatedAt: snapshot.updatedAt });
+    const next: Record<string, string> = {};
+    for (const c of CURRENCIES) {
+      const val = snapshot.rates[c.code];
+      next[c.code] = val !== undefined ? String(val) : "";
+    }
+    setRateInputs(next);
+  };
 
   // Load saved config from /api/admin/settings (site_settings 表)
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const res = await apiFetch("/api/admin/settings");
+        const [res, ratesRes] = await Promise.all([
+          apiFetch("/api/admin/settings"),
+          apiFetch("/api/admin/exchange-rates").catch(() => null),
+        ]);
         if (!res.ok) throw new Error("load failed");
         const json = await res.json();
         const remote = json.data || {};
@@ -92,6 +118,10 @@ export default function AdminSettingsPage() {
         }
         if (remote.payment && Object.keys(remote.payment).length) {
           setPaymentConfig((prev) => ({ ...prev, ...remote.payment }));
+        }
+        if (ratesRes?.ok) {
+          const ratesJson = await ratesRes.json().catch(() => ({}));
+          if (!cancelled && ratesJson?.data) applyRatesSnapshot(ratesJson.data);
         }
       } catch {
         // 回退：尝试旧的 localStorage 缓存以保证升级体验
@@ -135,6 +165,50 @@ export default function AdminSettingsPage() {
     } catch {
       setSaveStatus("error");
       setTimeout(() => setSaveStatus("idle"), 2000);
+    }
+  };
+
+  const handleSaveRates = async () => {
+    setRatesSaving(true);
+    try {
+      const payload: Record<string, number> = { USD: 1 };
+      for (const c of CURRENCIES) {
+        if (c.code === "USD") continue;
+        const val = Number(rateInputs[c.code]);
+        if (!Number.isFinite(val) || val <= 0) {
+          toast.error(t("settings.rates_failed"));
+          setRatesSaving(false);
+          return;
+        }
+        payload[c.code] = val;
+      }
+      const res = await apiFetch("/api/admin/exchange-rates", {
+        method: "PUT",
+        body: JSON.stringify({ rates: payload }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || t("settings.rates_failed"));
+      if (json?.data) applyRatesSnapshot(json.data);
+      toast.success(t("settings.rates_saved"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("settings.rates_failed"));
+    } finally {
+      setRatesSaving(false);
+    }
+  };
+
+  const handleRefreshRates = async () => {
+    setRatesRefreshing(true);
+    try {
+      const res = await apiFetch("/api/admin/exchange-rates", { method: "POST" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || t("settings.rates_failed"));
+      if (json?.data) applyRatesSnapshot(json.data);
+      toast.success(t("settings.rates_refreshed"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("settings.rates_failed"));
+    } finally {
+      setRatesRefreshing(false);
     }
   };
 
@@ -371,6 +445,52 @@ export default function AdminSettingsPage() {
                 </CardContent>
               </Card>
 
+              {/* Exchange Rates Card */}
+              <Card>
+                <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <CardTitle className="flex items-center gap-2">
+                      <CurrencyDollar className="h-5 w-5 text-emerald-600" />
+                      {t("settings.rates_title")}
+                    </CardTitle>
+                    <CardDescription>{t("settings.rates_desc")}</CardDescription>
+                    {ratesMeta && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {t("settings.rates_provider")}: <span className="font-mono">{ratesMeta.provider}</span> · {t("settings.rates_updated_at")}: {ratesMeta.updatedAt}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button variant="outline" size="sm" onClick={handleRefreshRates} disabled={ratesRefreshing || ratesSaving}>
+                      <ArrowsClockwise className={`h-4 w-4 mr-1 ${ratesRefreshing ? "animate-spin" : ""}`} />
+                      {t("settings.rates_refresh")}
+                    </Button>
+                    <Button size="sm" onClick={handleSaveRates} disabled={ratesSaving || ratesRefreshing}>
+                      <FloppyDisk className="h-4 w-4 mr-1" />
+                      {t("settings.rates_save")}
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+                    {CURRENCIES.map((c) => (
+                      <div key={c.code} className="space-y-1.5">
+                        <Label>{c.code} ({c.symbol})</Label>
+                        <Input
+                          type="number"
+                          step="0.0001"
+                          min="0"
+                          disabled={c.code === "USD"}
+                          value={c.code === "USD" ? "1" : (rateInputs[c.code] ?? "")}
+                          onChange={(e) => setRateInputs((prev) => ({ ...prev, [c.code]: e.target.value }))}
+                          className="font-mono"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+
               {/* Theme Settings Card (Shopify style) */}
               <Card>
                 <CardHeader>
@@ -396,6 +516,52 @@ export default function AdminSettingsPage() {
                         </SelectContent>
                       </Select>
                     </div>
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Exchange Rates Card */}
+              <Card>
+                <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <CardTitle className="flex items-center gap-2">
+                      <CurrencyDollar className="h-5 w-5 text-emerald-600" />
+                      {t("settings.rates_title")}
+                    </CardTitle>
+                    <CardDescription>{t("settings.rates_desc")}</CardDescription>
+                    {ratesMeta && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {t("settings.rates_provider")}: <span className="font-mono">{ratesMeta.provider}</span> · {t("settings.rates_updated_at")}: {ratesMeta.updatedAt}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button variant="outline" size="sm" onClick={handleRefreshRates} disabled={ratesRefreshing || ratesSaving}>
+                      <ArrowsClockwise className={`h-4 w-4 mr-1 ${ratesRefreshing ? "animate-spin" : ""}`} />
+                      {t("settings.rates_refresh")}
+                    </Button>
+                    <Button size="sm" onClick={handleSaveRates} disabled={ratesSaving || ratesRefreshing}>
+                      <FloppyDisk className="h-4 w-4 mr-1" />
+                      {t("settings.rates_save")}
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+                    {CURRENCIES.map((c) => (
+                      <div key={c.code} className="space-y-1.5">
+                        <Label>{c.code} ({c.symbol})</Label>
+                        <Input
+                          type="number"
+                          step="0.0001"
+                          min="0"
+                          disabled={c.code === "USD"}
+                          value={c.code === "USD" ? "1" : (rateInputs[c.code] ?? "")}
+                          onChange={(e) => setRateInputs((prev) => ({ ...prev, [c.code]: e.target.value }))}
+                          className="font-mono"
+                        />
+                      </div>
+                    ))}
                   </div>
                 </CardContent>
               </Card>
