@@ -1,11 +1,14 @@
 ﻿import { db } from '@/lib/db';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 import {
   customerAddresses,
   membershipTiers,
   orderItems,
   orders,
+  products,
   userMemberships,
+  walletCredits,
+  wishlistItems,
 } from '@/storage/database/shared/schema';
 import {
   aggregateCurrencyAmounts,
@@ -377,12 +380,67 @@ export async function getCustomerDetail(
     created_at: (user.created_at ?? user.first_order_at ?? null) as Date | string | null,
   };
 
+  // Fetch active wallet credit summary
+  let wallet = { balance: 0, active_lots: 0 };
+  try {
+    const now = new Date();
+    const lots = await db
+      .select({
+        remaining: walletCredits.remaining,
+      })
+      .from(walletCredits)
+      .where(
+        and(
+          eq(walletCredits.user_id, userId),
+          isNull(walletCredits.revoked_at),
+          or(isNull(walletCredits.expires_at), gt(walletCredits.expires_at, now)),
+        ),
+      );
+    const activeLots = lots.filter((lot) => Number(lot.remaining) > 0);
+    const balance = activeLots.reduce((sum, lot) => sum + (Number(lot.remaining) || 0), 0);
+    wallet = {
+      balance: Math.round(balance * 100) / 100,
+      active_lots: activeLots.length,
+    };
+  } catch {
+    wallet = { balance: 0, active_lots: 0 };
+  }
+
+  // Fetch wishlist items
+  let wishlist: Array<{
+    id: string;
+    product_id: string;
+    title: string;
+    price: string;
+    created_at: Date | string;
+  }> = [];
+  try {
+    const wishRows = await db
+      .select({
+        id: wishlistItems.id,
+        product_id: wishlistItems.product_id,
+        title: products.title,
+        price: products.price,
+        created_at: wishlistItems.created_at,
+      })
+      .from(wishlistItems)
+      .innerJoin(products, eq(wishlistItems.product_id, products.id))
+      .where(eq(wishlistItems.user_id, userId))
+      .orderBy(desc(wishlistItems.created_at))
+      .limit(20);
+    wishlist = wishRows;
+  } catch {
+    wishlist = [];
+  }
+
   return {
     ...info,
     info,
     orders: ordersWithItems,
     membership,
     addresses,
+    wallet,
+    wishlist,
   };
 }
 

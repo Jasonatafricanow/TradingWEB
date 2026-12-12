@@ -14,7 +14,7 @@ import Link from "next/link"
 import { toast } from "sonner"
 import { Skeleton } from "@/components/ui/skeleton"
 import { PageHeader } from "../../_components";
-import { ArrowLeft, CalendarBlank, Crown, CurrencyDollar, Envelope, MapPin, Package, Phone, ShoppingBag, UserMinus, WhatsappLogo } from "@phosphor-icons/react";
+import { ArrowLeft, CalendarBlank, Crown, CurrencyDollar, Envelope, Heart, MapPin, Package, Phone, ShoppingBag, UserMinus, Wallet, WhatsappLogo } from "@phosphor-icons/react";
 
 export default function CustomerDetailPage() {
   const { t } = useI18n()
@@ -61,6 +61,8 @@ export default function CustomerDetailPage() {
   const orders = Array.isArray(data.orders) ? data.orders : []
   const membership = data.membership ?? null
   const addresses = Array.isArray(data.addresses) ? data.addresses : []
+  const wallet = data.wallet ?? { balance: 0, active_lots: 0 }
+  const wishlist = Array.isArray(data.wishlist) ? data.wishlist : []
   const spentByCurrency = (info.spent_by_currency ?? data.spent_by_currency ?? {}) as Record<string, number>
   const spentCurrencyEntries = Object.entries(spentByCurrency).filter(([, amt]) => Number(amt) > 0)
 
@@ -81,7 +83,7 @@ export default function CustomerDetailPage() {
         </Button>
 
         {/* 客户信息卡片 */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-4 mb-6">
           <Card className="md:col-span-2">
             <CardHeader className="pb-2">
               <CardTitle className="text-lg flex items-center gap-2">
@@ -140,7 +142,49 @@ export default function CustomerDetailPage() {
               )}
             </CardContent>
           </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm text-muted-foreground flex items-center gap-1">
+                <Wallet className="h-3.5 w-3.5" /> {t("customers.wallet_title")}
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold text-indigo-600">${formatMoney(wallet.balance ?? 0)}</div>
+              <div className="mt-2">
+                <Link href="/admin/wallets" className="text-xs text-blue-600 hover:underline">
+                  {t("customers.wallet_manage")}
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
         </div>
+
+        {/* Wishlist */}
+        <Card className="mb-6">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Heart className="h-4 w-4 text-rose-500" /> {t("customers.wishlist_title")} ({wishlist.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {wishlist.length === 0 ? (
+              <p className="text-sm text-muted-foreground">{t("customers.wishlist_empty")}</p>
+            ) : (
+              <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
+                {wishlist.map((item: { id: string; product_id: string; title: string; price: string; created_at: string }) => (
+                  <Link
+                    key={item.id}
+                    href={`/admin/products?search=${encodeURIComponent(item.title)}`}
+                    className="flex items-center justify-between rounded-lg border p-3 text-sm hover:bg-muted/40"
+                  >
+                    <span className="truncate font-medium pr-2">{item.title}</span>
+                    <span className="shrink-0 font-mono text-xs text-muted-foreground">${formatMoney(item.price)}</span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         {/* 地址 */}
         {addresses && addresses.length > 0 && (
