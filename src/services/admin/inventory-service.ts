@@ -322,6 +322,7 @@ export interface TransactionLocationFilters {
   search?: string;
   page?: number;
   pageSize?: number;
+  limit?: number;
 }
 
 export async function getStockTransactions(
@@ -390,9 +391,10 @@ export async function getStockTransactions(
       LEFT JOIN users u ON tx.operator_id = u.id
     `;
     const isPaginated = typeof locationFilters.page === 'number' && locationFilters.page > 0;
+    const requestedLimit = typeof locationFilters.limit === 'number' ? locationFilters.limit : limit;
     const effectiveLimit = isPaginated
       ? Math.min(Math.max(1, locationFilters.pageSize || 30), 200)
-      : Math.min(Math.max(1, limit), 10000);
+      : Math.min(Math.max(1, requestedLimit), 10000);
     const offset = isPaginated ? (locationFilters.page! - 1) * effectiveLimit : 0;
 
     let total: number | undefined;

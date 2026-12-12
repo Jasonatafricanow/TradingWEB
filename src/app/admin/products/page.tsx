@@ -19,10 +19,11 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import {
-  Plus, PencilSimple, Trash, Upload, Download, Image as ImageIcon, Package, Power, Tag, X, ArrowsClockwise, WarningCircle, BookmarkSimple,
+  Plus, PencilSimple, Trash, Upload, Download, Image as ImageIcon, Package, Power, Tag, X, ArrowsClockwise, WarningCircle, BookmarkSimple, Copy, CurrencyDollar, Printer,
 } from "@phosphor-icons/react";
 import Link from "next/link";
 import { toast } from "sonner";
+import { openPrintableBarcodeLabels } from "@/lib/barcode-label-print";
 import { DeliveryMethodPicker } from "@/components/delivery-method-picker";
 import { API_MESSAGES } from "@/lib/api-messages";
 import type { ApiProductType } from "@/config/product-types";
@@ -719,6 +720,130 @@ export default function AdminProductsPage() {
     is_preferred: false,
   });
   const [quoteAdding, setQuoteAdding] = useState(false);
+
+  // Quick Pricing & Duplication state
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+  const [quickPriceTarget, setQuickPriceTarget] = useState<{
+    productId: string;
+    variantId: string | null;
+    label: string;
+  } | null>(null);
+  const [quickPriceVal, setQuickPriceVal] = useState("");
+  const [quickCompareVal, setQuickCompareVal] = useState("");
+  const [quickCostVal, setQuickCostVal] = useState("");
+  const [quickPriceSaving, setQuickPriceSaving] = useState(false);
+
+  const duplicateProduct = async (target: Product) => {
+    setDuplicatingId(target.id);
+    try {
+      const res = await apiFetch(`/api/admin/products/${encodeURIComponent(target.id)}/duplicate`, {
+        method: "POST",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) {
+        throw new Error(extractApiErrorMessage(json, t("products.duplicate_failed")));
+      }
+      toast.success(translate(locale, "products.duplicated_ok", { title: json.data?.title || target.title }));
+      await fetchProducts();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("products.duplicate_failed"));
+    } finally {
+      setDuplicatingId(null);
+    }
+  };
+
+  const openQuickPricing = (row: Product) => {
+    const productId = row.product_id || row.id;
+    const variantId = row.variant_id || null;
+    const label = [row.product_title || row.title, row.variant_title, row.sku].filter(Boolean).join(" · ");
+    setQuickPriceTarget({ productId, variantId, label });
+    setQuickPriceVal(row.price !== undefined && row.price !== null ? String(row.price) : "");
+    setQuickCompareVal(row.compare_at_price !== undefined && row.compare_at_price !== null ? String(row.compare_at_price) : "");
+    const existingCost = variantId
+      ? (row.cost !== undefined && row.cost !== null ? String(row.cost) : "")
+      : (row.cost_price || (row.cost !== undefined && row.cost !== null ? String(row.cost) : ""));
+    setQuickCostVal(existingCost);
+  };
+
+  const saveQuickPricing = async () => {
+    if (!quickPriceTarget) return;
+    setQuickPriceSaving(true);
+    try {
+      const res = await apiFetch(`/api/admin/products/${encodeURIComponent(quickPriceTarget.productId)}/pricing`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          variant_id: quickPriceTarget.variantId,
+          price: quickPriceVal,
+          compare_at_price: quickCompareVal.trim() === "" ? null : quickCompareVal,
+          cost: quickCostVal.trim() === "" ? null : quickCostVal,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) {
+        throw new Error(extractApiErrorMessage(json, t("common.unexpected_error")));
+      }
+      toast.success(t("products.quick_pricing_saved"));
+      setQuickPriceTarget(null);
+      await fetchProducts();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.unexpected_error"));
+    } finally {
+      setQuickPriceSaving(false);
+    }
+  };
+
+  const syncCostFromPreferredQuotes = () => {
+    const activeQuotes = supplierQuotes.filter((q) => q.is_effective !== false);
+    if (activeQuotes.length === 0) {
+      toast.warning(t("products.sync_cost_none"));
+      return;
+    }
+    const pickBest = (list: typeof activeQuotes) =>
+      list.find((q) => q.is_preferred)
+      || [...list].sort((a, b) => a.base_unit_price - b.base_unit_price)[0]
+      || null;
+
+    let synced = 0;
+    const productLevelQuotes = activeQuotes.filter((q) => !q.variant_id);
+    const bestProductQuote = pickBest(productLevelQuotes) || pickBest(activeQuotes);
+
+    if (hasVariants && variants.length > 0) {
+      setVariants((prev) =>
+        prev.map((v) => {
+          const matched = v.id
+            ? pickBest(activeQuotes.filter((q) => q.variant_id === v.id)) || pickBest(productLevelQuotes)
+            : bestProductQuote;
+          if (!matched) return v;
+          synced += 1;
+          return { ...v, cost: matched.base_unit_price.toFixed(2) };
+        }),
+      );
+    }
+    if (bestProductQuote) {
+      setForm((prev) => ({ ...prev, cost_price: bestProductQuote.base_unit_price.toFixed(2) }));
+      synced += 1;
+    }
+    if (synced > 0) {
+      toast.success(translate(locale, "products.sync_cost_done", { count: synced }));
+    } else {
+      toast.warning(t("products.sync_cost_none"));
+    }
+  };
+
+  const printSelectedLabels = () => {
+    const selectedRows = products.filter((p) => isRowSelected(p.id));
+    if (selectedRows.length === 0) return;
+    openPrintableBarcodeLabels(
+      selectedRows.map((r) => ({
+        title: r.product_title || r.title,
+        variantTitle: r.variant_title || null,
+        sku: r.sku || null,
+        barcode: r.barcode || r.product_barcode || null,
+        price: `$${formatMoney(r.price)}`,
+      })),
+      t("products.print_labels_title"),
+    );
+  };
 
   const updateVariantAt = (index: number, patch: Partial<ProductVariant>) => {
     setVariants((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
@@ -2097,6 +2222,9 @@ export default function AdminProductsPage() {
             <Button variant="outline" size="sm" disabled={bulkBusy} onClick={() => { resetBulkSkuForm(); setBulkSkuOpen(true); }}>
               <PencilSimple className="h-3.5 w-3.5" /> {t("products.bulk_sku_edit")}
             </Button>
+            <Button variant="outline" size="sm" disabled={bulkBusy} onClick={printSelectedLabels}>
+              <Printer className="h-3.5 w-3.5" /> {t("products.print_labels_btn")}
+            </Button>
             <Button variant="ghost" size="sm" disabled={bulkBusy} onClick={clearSelection}>
               <X className="h-3.5 w-3.5" /> Clear
             </Button>
@@ -2124,6 +2252,21 @@ export default function AdminProductsPage() {
             >
               <Power className={`h-3.5 w-3.5 ${row.status === "active" ? "text-green-600" : "text-gray-400"}`} />
             </Button>
+            <Button
+              variant="ghost" size="sm" className="h-8 w-8 p-0"
+              title={t("products.quick_pricing_btn")}
+              onClick={() => openQuickPricing(row)}
+            >
+              <CurrencyDollar className="h-3.5 w-3.5 text-emerald-600" />
+            </Button>
+            <Button
+              variant="ghost" size="sm" className="h-8 w-8 p-0"
+              title={t("products.duplicate_action")}
+              disabled={duplicatingId === productTarget.id}
+              onClick={() => void duplicateProduct(productTarget)}
+            >
+              <Copy className="h-3.5 w-3.5 text-blue-600" />
+            </Button>
             <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => openEdit(productTarget)}>
               <PencilSimple className="h-3.5 w-3.5 text-gray-500" />
             </Button>
@@ -2136,6 +2279,43 @@ export default function AdminProductsPage() {
       />
 
       {/* Delete Confirm */}
+      <Dialog open={quickPriceTarget !== null} onOpenChange={(o) => { if (!quickPriceSaving && !o) setQuickPriceTarget(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{t("products.quick_pricing_title")}</DialogTitle>
+          </DialogHeader>
+          {quickPriceTarget && (
+            <div className="space-y-3 py-1">
+              <div className="text-xs font-medium text-muted-foreground">{quickPriceTarget.label}</div>
+              <div className="space-y-1">
+                <Label className="text-xs">{t("products.quick_pricing_price")} *</Label>
+                <Input type="number" min="0" step="0.01" value={quickPriceVal} onChange={(e) => setQuickPriceVal(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">{t("products.quick_pricing_compare")}</Label>
+                <Input type="number" min="0" step="0.01" value={quickCompareVal} onChange={(e) => setQuickCompareVal(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">{t("products.quick_pricing_cost")}</Label>
+                <Input type="number" min="0" step="0.01" value={quickCostVal} onChange={(e) => setQuickCostVal(e.target.value)} />
+              </div>
+              {Number(quickPriceVal) > 0 && Number(quickCostVal) > 0 && (
+                <div className="rounded border bg-muted/30 px-3 py-2 text-xs flex items-center justify-between">
+                  <span className="text-muted-foreground">{t("products.quick_pricing_margin")}</span>
+                  <span className="font-mono font-semibold">
+                    {(((Number(quickPriceVal) - Number(quickCostVal)) / Number(quickPriceVal)) * 100).toFixed(1)}%
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setQuickPriceTarget(null)} disabled={quickPriceSaving}>{t("common.cancel")}</Button>
+            <Button onClick={() => void saveQuickPricing()} disabled={quickPriceSaving || !quickPriceVal.trim()}>{t("common.save")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
@@ -3002,7 +3182,14 @@ export default function AdminProductsPage() {
 
             {editTarget && (
               <div className="col-span-2 space-y-3 rounded-lg border p-3 bg-gray-50/40">
-                <Label className="text-sm font-medium">{t("products.supplier_quotes_title")}</Label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label className="text-sm font-medium">{t("products.supplier_quotes_title")}</Label>
+                  {supplierQuotes.length > 0 && (
+                    <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={syncCostFromPreferredQuotes}>
+                      <ArrowsClockwise className="h-3.5 w-3.5 mr-1" /> {t("products.sync_preferred_cost")}
+                    </Button>
+                  )}
+                </div>
                 {supplierQuotes.length === 0 ? (
                   <p className="text-xs text-muted-foreground">{t("products.supplier_quotes_empty")}</p>
                 ) : (
@@ -3035,6 +3222,13 @@ export default function AdminProductsPage() {
                             <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => setPreferredProductQuote(q.id)}>
                               {t("suppliers.sourcing_set_preferred")}
                             </Button>
+                          )}
+                          {q.is_effective !== false && (
+                            <Link href={`/admin/purchase-orders?supplier_id=${encodeURIComponent(q.supplier_id)}&quote_id=${encodeURIComponent(q.id)}`}>
+                              <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-[11px]">
+                                {t("suppliers.sourcing_create_po")}
+                              </Button>
+                            </Link>
                           )}
                         </div>
                       </div>

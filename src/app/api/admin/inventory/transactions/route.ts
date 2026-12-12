@@ -63,14 +63,15 @@ export async function GET(request: NextRequest | Request) {
       storeId: scoped.storeId,
       locationScope,
       unattributedOnly: allowedStoreId ? false : unattributedOnly,
-      type,
-      referenceType,
-      from,
-      to,
-      search,
-      page,
-      pageSize,
-    }, limit)
+      ...(type ? { type } : {}),
+      ...(referenceType ? { referenceType } : {}),
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+      ...(search ? { search } : {}),
+      ...(page ? { page } : {}),
+      ...(pageSize ? { pageSize } : {}),
+      ...(limitRaw ? { limit } : {}),
+    })
     return NextResponse.json(result)
   } catch (err) {
     return errorResponse(err)
