@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import Link from "next/link"
 import { useI18n } from "@/contexts/i18n-context"
 import { translate } from "@/i18n"
 import { formatMoney } from "@/lib/format"
@@ -12,6 +13,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog"
@@ -103,13 +105,42 @@ interface StockTransaction {
   after_stock: number
   note?: string | null
   created_at: string
+  product_id?: string
+  product_title?: string | null
   variant_title?: string | null
   variant_sku?: string | null
   warehouse_id?: string | null
   store_id?: string | null
   warehouse_name?: string | null
   store_name?: string | null
+  reference_type?: string | null
+  reference_id?: string | null
+  operator_name?: string | null
   location_attributed?: number | boolean
+}
+
+interface ReceiptLotRow {
+  id: string
+  lot_number: string | null
+  product_id: string
+  variant_id: string | null
+  accepted_qty: number
+  rejected_qty: number
+  rejection_reason: string | null
+  unit_cost: string
+  receipt_id: string
+  receipt_number: string
+  received_at: string
+  purchase_order_id: string
+  po_number: string
+  currency: string
+  supplier_id: string | null
+  supplier_name: string | null
+  product_title: string | null
+  variant_title: string | null
+  variant_sku: string | null
+  warehouse_name: string | null
+  store_name: string | null
 }
 
 type ActionType = "in" | "out" | "adjust"
@@ -188,6 +219,107 @@ export default function AdminInventoryPage() {
   const [stocktakeNote, setStocktakeNote] = useState("")
   const [stocktakeApplying, setStocktakeApplying] = useState(false)
 
+  // Tabs: stock | ledger | lots
+  const [activeTab, setActiveTab] = useState("stock")
+  const [ledgerRows, setLedgerRows] = useState<StockTransaction[]>([])
+  const [ledgerLoading, setLedgerLoading] = useState(false)
+  const [ledgerSearch, setLedgerSearch] = useState("")
+  const [ledgerType, setLedgerType] = useState("all")
+  const [ledgerLocation, setLedgerLocation] = useState("all")
+  const [ledgerFrom, setLedgerFrom] = useState("")
+  const [ledgerTo, setLedgerTo] = useState("")
+  const [ledgerPage, setLedgerPage] = useState(1)
+  const [ledgerTotal, setLedgerTotal] = useState(0)
+  const [ledgerExporting, setLedgerExporting] = useState(false)
+  const ledgerPageSize = 30
+
+  const [lotRows, setLotRows] = useState<ReceiptLotRow[]>([])
+  const [lotsLoading, setLotsLoading] = useState(false)
+  const [lotSearch, setLotSearch] = useState("")
+  const [lotFrom, setLotFrom] = useState("")
+  const [lotTo, setLotTo] = useState("")
+  const [lotIncludeUnlabeled, setLotIncludeUnlabeled] = useState(false)
+  const [lotPage, setLotPage] = useState(1)
+  const [lotTotal, setLotTotal] = useState(0)
+  const lotPageSize = 25
+
+  const loadLedger = useCallback(async () => {
+    setLedgerLoading(true)
+    try {
+      const params = new URLSearchParams()
+      params.set("page", String(ledgerPage))
+      params.set("pageSize", String(ledgerPageSize))
+      if (ledgerSearch.trim()) params.set("search", ledgerSearch.trim())
+      if (ledgerType !== "all") params.set("type", ledgerType)
+      if (ledgerLocation !== "all") params.set("location", ledgerLocation)
+      if (ledgerFrom) params.set("from", ledgerFrom)
+      if (ledgerTo) params.set("to", ledgerTo)
+      const res = await apiFetch(`/api/admin/inventory/transactions?${params.toString()}`)
+      const json = await res.json().catch(() => ({}))
+      setLedgerRows(Array.isArray(json.data) ? (json.data as StockTransaction[]) : [])
+      setLedgerTotal(Number(json.total || 0))
+    } catch {
+      setLedgerRows([])
+      setLedgerTotal(0)
+    } finally {
+      setLedgerLoading(false)
+    }
+  }, [ledgerPage, ledgerSearch, ledgerType, ledgerLocation, ledgerFrom, ledgerTo])
+
+  const exportLedgerCsv = async () => {
+    setLedgerExporting(true)
+    try {
+      const params = new URLSearchParams()
+      if (ledgerSearch.trim()) params.set("search", ledgerSearch.trim())
+      if (ledgerType !== "all") params.set("type", ledgerType)
+      if (ledgerLocation !== "all") params.set("location", ledgerLocation)
+      if (ledgerFrom) params.set("from", ledgerFrom)
+      if (ledgerTo) params.set("to", ledgerTo)
+      const res = await apiFetch(`/api/admin/inventory/transactions/export?${params.toString()}`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const url = URL.createObjectURL(await res.blob())
+      const link = document.createElement("a")
+      link.href = url
+      link.download = "inventory-movements.csv"
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 60000)
+    } catch {
+      toast.error(t("inventory.export_failed"))
+    } finally {
+      setLedgerExporting(false)
+    }
+  }
+
+  const loadLots = useCallback(async () => {
+    setLotsLoading(true)
+    try {
+      const params = new URLSearchParams()
+      params.set("page", String(lotPage))
+      params.set("pageSize", String(lotPageSize))
+      if (lotSearch.trim()) params.set("search", lotSearch.trim())
+      if (lotFrom) params.set("from", lotFrom)
+      if (lotTo) params.set("to", lotTo)
+      if (lotIncludeUnlabeled) params.set("include_unlabeled", "true")
+      const res = await apiFetch(`/api/admin/inventory/lots?${params.toString()}`)
+      const json = await res.json().catch(() => ({}))
+      setLotRows(Array.isArray(json.data) ? (json.data as ReceiptLotRow[]) : [])
+      setLotTotal(Number(json.total || 0))
+    } catch {
+      setLotRows([])
+      setLotTotal(0)
+    } finally {
+      setLotsLoading(false)
+    }
+  }, [lotPage, lotSearch, lotFrom, lotTo, lotIncludeUnlabeled])
+
+  useEffect(() => {
+    if (activeTab === "ledger") void loadLedger()
+  }, [activeTab, loadLedger])
+
+  useEffect(() => {
+    if (activeTab === "lots") void loadLots()
+  }, [activeTab, loadLots])
+
   const openValuation = async () => {
     setValuationOpen(true)
     setValuationLoading(true)
@@ -259,6 +391,10 @@ export default function AdminInventoryPage() {
     if (params.get("view") === "low_stock") {
       setLowStockOnly(true)
     }
+    const loc = params.get("location")
+    if (loc) setLocationFilter(loc)
+    const tab = params.get("tab")
+    if (tab === "ledger" || tab === "lots") setActiveTab(tab)
     const productId = params.get("product_id")
     if (!productId) return
 
@@ -521,12 +657,23 @@ export default function AdminInventoryPage() {
     }
   }
 
-  const typeLabel: Record<string, string> = { in: "入库", out: "出库", restock: "补货", adjust: "调整" }
+  const typeLabel: Record<string, string> = {
+    in: t("inventory.ledger_type_in"),
+    out: t("inventory.ledger_type_out"),
+    restock: t("inventory.ledger_type_restock"),
+    adjust: t("inventory.ledger_type_adjust"),
+    transfer_in: t("inventory.ledger_type_transfer_in"),
+    transfer_out: t("inventory.ledger_type_transfer_out"),
+    transfer_revert: t("inventory.ledger_type_transfer_revert"),
+  }
   const typeColor: Record<string, string> = {
     in: "text-green-700 bg-green-50",
     out: "text-red-700 bg-red-50",
     restock: "text-blue-700 bg-blue-50",
     adjust: "text-amber-700 bg-amber-50",
+    transfer_in: "text-teal-700 bg-teal-50",
+    transfer_out: "text-indigo-700 bg-indigo-50",
+    transfer_revert: "text-orange-700 bg-orange-50",
   }
 
   if (loading) {
@@ -604,6 +751,14 @@ export default function AdminInventoryPage() {
           </Card>
         </div>
 
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+          <TabsList>
+            <TabsTrigger value="stock">{t("inventory.tab_stock")}</TabsTrigger>
+            <TabsTrigger value="ledger">{t("inventory.tab_ledger")}</TabsTrigger>
+            <TabsTrigger value="lots">{t("inventory.tab_lots")}</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="stock" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4 min-w-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Input
@@ -868,6 +1023,275 @@ export default function AdminInventoryPage() {
             </div>
           </CardContent>
         </Card>
+          </TabsContent>
+
+          <TabsContent value="ledger" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  placeholder={t("inventory.ledger_search_placeholder")}
+                  value={ledgerSearch}
+                  onChange={(e) => { setLedgerSearch(e.target.value); setLedgerPage(1) }}
+                  className="w-64 h-9"
+                />
+                <Select value={ledgerType} onValueChange={(v) => { setLedgerType(v); setLedgerPage(1) }}>
+                  <SelectTrigger className="w-40 h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t("inventory.ledger_type_all")}</SelectItem>
+                    <SelectItem value="in">{t("inventory.ledger_type_in")}</SelectItem>
+                    <SelectItem value="out">{t("inventory.ledger_type_out")}</SelectItem>
+                    <SelectItem value="restock">{t("inventory.ledger_type_restock")}</SelectItem>
+                    <SelectItem value="adjust">{t("inventory.ledger_type_adjust")}</SelectItem>
+                    <SelectItem value="transfer_in">{t("inventory.ledger_type_transfer_in")}</SelectItem>
+                    <SelectItem value="transfer_out">{t("inventory.ledger_type_transfer_out")}</SelectItem>
+                    <SelectItem value="transfer_revert">{t("inventory.ledger_type_transfer_revert")}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select value={ledgerLocation} onValueChange={(v) => { setLedgerLocation(v); setLedgerPage(1) }}>
+                  <SelectTrigger className="w-44 h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t("inventory.location_all")}</SelectItem>
+                    {warehouses.map((w) => (
+                      <SelectItem key={`warehouse:${w.id}`} value={`warehouse:${w.id}`}>{w.name}</SelectItem>
+                    ))}
+                    {stores.map((s) => (
+                      <SelectItem key={`store:${s.id}`} value={`store:${s.id}`}>{s.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Input type="date" value={ledgerFrom} onChange={(e) => { setLedgerFrom(e.target.value); setLedgerPage(1) }} className="w-36 h-9 text-xs" />
+                <Input type="date" value={ledgerTo} onChange={(e) => { setLedgerTo(e.target.value); setLedgerPage(1) }} className="w-36 h-9 text-xs" />
+              </div>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={() => void exportLedgerCsv()} disabled={ledgerExporting}>
+                  <DownloadSimple className="h-4 w-4 mr-1" /> {t("inventory.ledger_export_csv")}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => void loadLedger()} disabled={ledgerLoading}>
+                  <ArrowsClockwise className="h-4 w-4 mr-1" /> {t("common.refresh")}
+                </Button>
+              </div>
+            </div>
+
+            <Card className="min-w-0 overflow-hidden">
+              <CardContent className="p-0 overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t("inventory.ledger_col_time")}</TableHead>
+                      <TableHead>{t("inventory.ledger_col_product")}</TableHead>
+                      <TableHead>{t("inventory.ledger_col_location")}</TableHead>
+                      <TableHead>{t("inventory.ledger_col_type")}</TableHead>
+                      <TableHead className="text-right">{t("inventory.ledger_col_qty")}</TableHead>
+                      <TableHead>{t("inventory.ledger_col_change")}</TableHead>
+                      <TableHead>{t("inventory.ledger_col_ref")}</TableHead>
+                      <TableHead>{t("inventory.ledger_col_operator")}</TableHead>
+                      <TableHead>{t("inventory.ledger_col_note")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {ledgerLoading ? (
+                      <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">{t("common.loading")}</TableCell></TableRow>
+                    ) : ledgerRows.length === 0 ? (
+                      <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">{t("inventory.ledger_empty")}</TableCell></TableRow>
+                    ) : ledgerRows.map((tx) => {
+                      const loc = [tx.store_name, tx.warehouse_name].filter(Boolean).join(" · ")
+                      const delta = Number(tx.after_stock) - Number(tx.before_stock)
+                      const refHref = tx.reference_id
+                        ? tx.reference_type === "purchase_order"
+                          ? `/admin/purchase-orders/${tx.reference_id}`
+                          : tx.reference_type === "order"
+                            ? `/admin/orders/${tx.reference_id}`
+                            : tx.reference_type === "stock_transfer"
+                              ? "/admin/warehouses"
+                              : null
+                        : null
+                      return (
+                        <TableRow key={tx.id}>
+                          <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                            {new Date(tx.created_at).toLocaleString()}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            <div className="font-medium truncate max-w-[200px]">{tx.product_title || tx.product_id?.slice(0, 8) || "—"}</div>
+                            {(tx.variant_title || tx.variant_sku) && (
+                              <div className="font-mono text-muted-foreground">
+                                {[tx.variant_title, tx.variant_sku].filter(Boolean).join(" / ")}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {loc || (
+                              <Badge variant="outline" className="text-[11px] border-amber-300 text-amber-700">
+                                {t("inventory.location_unattributed")}
+                              </Badge>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${typeColor[tx.type] || "bg-gray-50 text-gray-600"}`}>
+                              {typeLabel[tx.type] || tx.type}
+                            </span>
+                          </TableCell>
+                          <TableCell className={`text-right font-mono text-xs font-semibold ${delta > 0 ? "text-emerald-700" : delta < 0 ? "text-red-600" : ""}`}>
+                            {delta > 0 ? `+${delta}` : delta === 0 ? tx.quantity : delta}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs text-muted-foreground whitespace-nowrap">
+                            {tx.before_stock} → {tx.after_stock}
+                          </TableCell>
+                          <TableCell className="text-xs font-mono">
+                            {refHref ? (
+                              <Link href={refHref} className="text-blue-600 hover:underline">
+                                {tx.reference_type}:{String(tx.reference_id).slice(0, 8)}
+                              </Link>
+                            ) : tx.reference_type ? (
+                              <span className="text-muted-foreground">
+                                {tx.reference_type}{tx.reference_id ? `:${String(tx.reference_id).slice(0, 8)}` : ""}
+                              </span>
+                            ) : "—"}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{tx.operator_name || "—"}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground max-w-[200px] truncate" title={tx.note || undefined}>
+                            {tx.note || "—"}
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+            {ledgerTotal > ledgerPageSize && (
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>
+                  {translate(locale, "inventory.page_info", {
+                    page: ledgerPage,
+                    totalPages: Math.max(1, Math.ceil(ledgerTotal / ledgerPageSize)),
+                    total: ledgerTotal,
+                  })}
+                </span>
+                <div className="flex gap-2">
+                  <Button variant="outline" size="sm" disabled={ledgerPage <= 1} onClick={() => setLedgerPage((p) => Math.max(1, p - 1))}>
+                    {t("common.previous")}
+                  </Button>
+                  <Button variant="outline" size="sm" disabled={ledgerPage * ledgerPageSize >= ledgerTotal} onClick={() => setLedgerPage((p) => p + 1)}>
+                    {t("common.next")}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </TabsContent>
+
+          <TabsContent value="lots" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  placeholder={t("inventory.lots_search_placeholder")}
+                  value={lotSearch}
+                  onChange={(e) => { setLotSearch(e.target.value); setLotPage(1) }}
+                  className="w-72 h-9"
+                />
+                <Input type="date" value={lotFrom} onChange={(e) => { setLotFrom(e.target.value); setLotPage(1) }} className="w-36 h-9 text-xs" />
+                <Input type="date" value={lotTo} onChange={(e) => { setLotTo(e.target.value); setLotPage(1) }} className="w-36 h-9 text-xs" />
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={lotIncludeUnlabeled}
+                    onChange={(e) => { setLotIncludeUnlabeled(e.target.checked); setLotPage(1) }}
+                  />
+                  {t("inventory.lots_include_unlabeled")}
+                </label>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => void loadLots()} disabled={lotsLoading}>
+                <ArrowsClockwise className="h-4 w-4 mr-1" /> {t("common.refresh")}
+              </Button>
+            </div>
+
+            <Card className="min-w-0 overflow-hidden">
+              <CardContent className="p-0 overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t("inventory.lots_col_lot")}</TableHead>
+                      <TableHead>{t("inventory.ledger_col_product")}</TableHead>
+                      <TableHead>{t("inventory.lots_col_po")}</TableHead>
+                      <TableHead>{t("inventory.lots_col_supplier")}</TableHead>
+                      <TableHead>{t("inventory.ledger_col_location")}</TableHead>
+                      <TableHead className="text-right">{t("inventory.lots_col_qty")}</TableHead>
+                      <TableHead className="text-right">{t("inventory.lots_col_cost")}</TableHead>
+                      <TableHead>{t("inventory.lots_col_received")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {lotsLoading ? (
+                      <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">{t("common.loading")}</TableCell></TableRow>
+                    ) : lotRows.length === 0 ? (
+                      <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">{t("inventory.lots_empty")}</TableCell></TableRow>
+                    ) : lotRows.map((row) => (
+                      <TableRow key={row.id}>
+                        <TableCell className="font-mono text-xs font-semibold">
+                          {row.lot_number || "—"}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <div className="font-medium truncate max-w-[200px]">{row.product_title || row.product_id.slice(0, 8)}</div>
+                          {(row.variant_title || row.variant_sku) && (
+                            <div className="font-mono text-muted-foreground">
+                              {[row.variant_title, row.variant_sku].filter(Boolean).join(" / ")}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          <Link href={`/admin/purchase-orders/${row.purchase_order_id}`} className="text-blue-600 hover:underline block">
+                            {row.po_number}
+                          </Link>
+                          <div className="text-muted-foreground">{row.receipt_number}</div>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {row.supplier_id ? (
+                            <Link href={`/admin/suppliers/${row.supplier_id}`} className="text-blue-600 hover:underline">
+                              {row.supplier_name || row.supplier_id.slice(0, 8)}
+                            </Link>
+                          ) : (row.supplier_name || "—")}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {[row.store_name, row.warehouse_name].filter(Boolean).join(" · ") || "—"}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs">
+                          <span className="text-emerald-700 font-semibold">{row.accepted_qty}</span>
+                          {row.rejected_qty > 0 && (
+                            <span className="text-red-600 ml-1">/ -{row.rejected_qty}</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs">
+                          {row.unit_cost} {row.currency}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                          {new Date(row.received_at).toLocaleString()}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+            {lotTotal > lotPageSize && (
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>
+                  {translate(locale, "inventory.page_info", {
+                    page: lotPage,
+                    totalPages: Math.max(1, Math.ceil(lotTotal / lotPageSize)),
+                    total: lotTotal,
+                  })}
+                </span>
+                <div className="flex gap-2">
+                  <Button variant="outline" size="sm" disabled={lotPage <= 1} onClick={() => setLotPage((p) => Math.max(1, p - 1))}>
+                    {t("common.previous")}
+                  </Button>
+                  <Button variant="outline" size="sm" disabled={lotPage * lotPageSize >= lotTotal} onClick={() => setLotPage((p) => p + 1)}>
+                    {t("common.next")}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </TabsContent>
+        </Tabs>
 
         {/* Inventory Valuation Dialog */}
         <Dialog open={valuationOpen} onOpenChange={setValuationOpen}>

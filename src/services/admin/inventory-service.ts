@@ -315,6 +315,13 @@ export interface TransactionLocationFilters {
   storeId?: string | null;
   locationScope?: 'exact' | 'all';
   unattributedOnly?: boolean;
+  type?: string;
+  referenceType?: string;
+  from?: string;
+  to?: string;
+  search?: string;
+  page?: number;
+  pageSize?: number;
 }
 
 export async function getStockTransactions(
@@ -350,6 +357,53 @@ export async function getStockTransactions(
         addNullableColumnMatch(where, params, 'tx.store_id', locationFilters.storeId);
       }
     }
+    if (locationFilters.type && locationFilters.type !== 'all') {
+      where.push('tx.type = ?');
+      params.push(locationFilters.type);
+    }
+    if (locationFilters.referenceType && locationFilters.referenceType !== 'all') {
+      where.push('tx.reference_type = ?');
+      params.push(locationFilters.referenceType);
+    }
+    if (locationFilters.from && /^\d{4}-\d{2}-\d{2}$/.test(locationFilters.from)) {
+      where.push('tx.created_at >= ?');
+      params.push(`${locationFilters.from} 00:00:00`);
+    }
+    if (locationFilters.to && /^\d{4}-\d{2}-\d{2}$/.test(locationFilters.to)) {
+      where.push('tx.created_at <= ?');
+      params.push(`${locationFilters.to} 23:59:59`);
+    }
+    const search = locationFilters.search?.trim();
+    if (search) {
+      const pattern = `%${search}%`;
+      where.push('(p.title LIKE ? OR v.title LIKE ? OR v.sku LIKE ? OR v.barcode LIKE ? OR tx.note LIKE ? OR tx.reference_id LIKE ?)');
+      params.push(pattern, pattern, pattern, pattern, pattern, pattern);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const baseJoins = `
+      FROM inventory_transactions tx
+      LEFT JOIN products p ON tx.product_id = p.id
+      LEFT JOIN product_variants v ON tx.variant_id = v.id
+      LEFT JOIN warehouses w ON tx.warehouse_id = w.id
+      LEFT JOIN stores s ON tx.store_id = s.id
+      LEFT JOIN staff st ON tx.operator_id = st.id
+      LEFT JOIN users u ON tx.operator_id = u.id
+    `;
+    const isPaginated = typeof locationFilters.page === 'number' && locationFilters.page > 0;
+    const effectiveLimit = isPaginated
+      ? Math.min(Math.max(1, locationFilters.pageSize || 30), 200)
+      : Math.min(Math.max(1, limit), 10000);
+    const offset = isPaginated ? (locationFilters.page! - 1) * effectiveLimit : 0;
+
+    let total: number | undefined;
+    if (isPaginated) {
+      const [countRows] = await db.$client.execute(
+        `SELECT COUNT(*) AS cnt ${baseJoins} ${whereSql}`,
+        params,
+      );
+      total = Number((countRows as Array<{ cnt: number }>)[0]?.cnt || 0);
+    }
+
     const [rows] = await db.$client.execute(
       `SELECT
         tx.*,
@@ -359,16 +413,18 @@ export async function getStockTransactions(
         v.barcode AS variant_barcode,
         w.name AS warehouse_name,
         s.name AS store_name,
+        COALESCE(st.name, u.name) AS operator_name,
         CASE WHEN tx.warehouse_id IS NULL AND tx.store_id IS NULL THEN 0 ELSE 1 END AS location_attributed
-      FROM inventory_transactions tx
-      LEFT JOIN products p ON tx.product_id = p.id
-      LEFT JOIN product_variants v ON tx.variant_id = v.id
-      LEFT JOIN warehouses w ON tx.warehouse_id = w.id
-      LEFT JOIN stores s ON tx.store_id = s.id
-      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-      ORDER BY tx.created_at DESC LIMIT ?`,
-      [...params, String(limit)]
+      ${baseJoins}
+      ${whereSql}
+      ORDER BY tx.created_at DESC LIMIT ?${isPaginated ? ' OFFSET ?' : ''}`,
+      isPaginated
+        ? [...params, String(effectiveLimit), String(offset)]
+        : [...params, String(effectiveLimit)],
     );
+    if (isPaginated) {
+      return { data: rows || [], total: total ?? 0, page: locationFilters.page!, pageSize: effectiveLimit, error: null };
+    }
     return { data: rows || [], error: null };
   } catch (error) {
     return { data: [], error };
@@ -563,8 +619,9 @@ export async function listTransactions(
   productId?: string,
   variantId?: string | null,
   locationFilters: TransactionLocationFilters = {},
+  limit = 100,
 ) {
-  return getStockTransactions(productId, 100, variantId, locationFilters);
+  return getStockTransactions(productId, limit, variantId, locationFilters);
 }
 
 // ==================== authenticated POS inventory boundary ====================
