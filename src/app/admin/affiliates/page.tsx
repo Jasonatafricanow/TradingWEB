@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useI18n } from "@/contexts/i18n-context";
 import { formatMoney } from "@/lib/format";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -40,17 +41,35 @@ interface PayoutData {
   created_at: string;
 }
 
+interface LedgerRow {
+  id: string;
+  affiliate_id: string;
+  affiliate_nickname?: string | null;
+  affiliate_code?: string | null;
+  order_id: string;
+  order_no?: string | null;
+  kind: string;
+  commission: string;
+  rate: string;
+  status: string;
+  available_at?: string | null;
+  created_at: string;
+}
+
 export default function AdminAffiliatesPage() {
   const { t } = useI18n();
   const [affiliates, setAffiliates] = useState<AffiliateData[]>([]);
   const [payouts, setPayouts] = useState<PayoutData[]>([]);
+  const [ledger, setLedger] = useState<LedgerRow[]>([]);
+  const [payoutStatusFilter, setPayoutStatusFilter] = useState<"all" | "pending" | "paid" | "cancelled">("all");
   const [loading, setLoading] = useState(true);
 
   const load = async () => {
     try {
-      const [aRes, pRes] = await Promise.all([
+      const [aRes, pRes, lRes] = await Promise.all([
         apiFetch("/api/admin/affiliates"),
-        apiFetch("/api/admin/affiliates/payouts"),
+        apiFetch("/api/admin/affiliates/payouts?status=all"),
+        apiFetch("/api/admin/affiliates/ledger").catch(() => null),
       ]);
       const [aJson, pJson] = await Promise.all([
         aRes.json().catch(() => ({})),
@@ -60,6 +79,10 @@ export default function AdminAffiliatesPage() {
       if (!pRes.ok) throw new Error(getErrorMessage(pJson.error, "Failed to load payouts"));
       setAffiliates(aJson.data || []);
       setPayouts(pJson.data || []);
+      if (lRes?.ok) {
+        const lJson = await lRes.json().catch(() => ({}));
+        setLedger(Array.isArray(lJson.data) ? lJson.data : []);
+      }
     } catch (err) { toast.error(err instanceof Error ? err.message : "Failed to load"); }
     finally { setLoading(false); }
   };
@@ -105,15 +128,29 @@ export default function AdminAffiliatesPage() {
   };
 
   const handlePayout = async (id: string, action: "approve" | "reject") => {
+    let reference: string | undefined;
+    if (action === "approve") {
+      const entered = window.prompt(t("affiliates.payout_ref_prompt"));
+      if (entered === null) return;
+      if (entered.trim()) reference = entered.trim();
+    } else if (!window.confirm(t("affiliates.payout_reject_confirm"))) {
+      return;
+    }
     try {
       const res = await apiFetch(`/api/admin/affiliates/payouts/${id}/${action}`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reference ? { reference } : {}),
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok) { toast.success(action === "approve" ? "Payout approved" : "Payout rejected"); load(); }
       else { toast.error(getErrorMessage(json.error, "Operation failed")); }
     } catch { toast.error("Network error"); }
   };
+
+  const filteredPayouts = payouts.filter((p) =>
+    payoutStatusFilter === "all" ? true : p.status === payoutStatusFilter,
+  );
 
   const pendingReviews = affiliates.filter(a => a.status === "pending");
   const totalEarned = affiliates.reduce((s, a) => s + parseFloat(a.total_earned || "0"), 0);
@@ -175,6 +212,7 @@ export default function AdminAffiliatesPage() {
             <TabsTrigger value="review">Review ({pendingReviews.length})</TabsTrigger>
             <TabsTrigger value="affiliates">All ({affiliates.length})</TabsTrigger>
             <TabsTrigger value="payouts">Payouts ({payouts.length})</TabsTrigger>
+            <TabsTrigger value="ledger">{t("affiliates.tab_ledger")} ({ledger.length})</TabsTrigger>
             <TabsTrigger value="fraud">Deactivated ({deactivated.length})</TabsTrigger>
           </TabsList>
 
@@ -212,13 +250,23 @@ export default function AdminAffiliatesPage() {
             ) : (
               <Card><CardContent className="p-0">
                 <Table><TableHeader><TableRow>
-                  <TableHead>Code</TableHead><TableHead>Nickname</TableHead><TableHead>Rate</TableHead><TableHead>Balance</TableHead><TableHead>Total</TableHead><TableHead>Status</TableHead><TableHead>Actions</TableHead>
+                  <TableHead>Code</TableHead><TableHead>Nickname</TableHead><TableHead>Rate</TableHead><TableHead>{t("affiliates.col_clicks")}</TableHead><TableHead>Balance</TableHead><TableHead>Total</TableHead><TableHead>Status</TableHead><TableHead>Actions</TableHead>
                 </TableRow></TableHeader>
                 <TableBody>{affiliates.filter(a => a.status !== "pending").map(a => (
                   <TableRow key={a.id}>
                     <TableCell><code className="text-xs">{a.code}</code></TableCell>
-                    <TableCell>{a.nickname}</TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1.5">
+                        <span>{a.nickname}</span>
+                        {a.user_id?.startsWith("manual-") && (
+                          <Badge variant="outline" className="text-[10px] border-amber-300 text-amber-700">
+                            {t("affiliates.unbound_badge")}
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
                     <TableCell>{a.rate || a.commission_rate || "0"}%</TableCell>
+                    <TableCell className="font-mono text-xs">{a.clicks ?? 0} / {a.conversions ?? 0}</TableCell>
                     <TableCell>${formatMoney(a.balance)}</TableCell>
                     <TableCell>${formatMoney(a.total_earned)}</TableCell>
                     <TableCell><Badge variant={a.status === "active" ? "default" : "destructive"}>{a.status}</Badge></TableCell>
@@ -237,26 +285,88 @@ export default function AdminAffiliatesPage() {
           </TabsContent>
 
           <TabsContent value="payouts">
-            {payouts.length === 0 ? (
+            <div className="mb-3 flex flex-wrap gap-1.5">
+              {(["all", "pending", "paid", "cancelled"] as const).map((statusKey) => (
+                <Button
+                  key={statusKey}
+                  size="sm"
+                  variant={payoutStatusFilter === statusKey ? "default" : "outline"}
+                  onClick={() => setPayoutStatusFilter(statusKey)}
+                >
+                  {statusKey === "all"
+                    ? t("affiliates.payout_filter_all")
+                    : statusKey === "pending"
+                      ? t("affiliates.payout_filter_pending")
+                      : statusKey === "paid"
+                        ? t("affiliates.payout_filter_paid")
+                        : t("affiliates.payout_filter_cancelled")}
+                </Button>
+              ))}
+            </div>
+            {filteredPayouts.length === 0 ? (
               <Card><CardContent className="py-8 text-center text-muted-foreground">No payout requests</CardContent></Card>
             ) : (
               <Card><CardContent className="p-0">
                 <Table><TableHeader><TableRow>
                   <TableHead>Affiliate</TableHead><TableHead>Amount</TableHead><TableHead>Status</TableHead><TableHead>Time</TableHead><TableHead>Actions</TableHead>
                 </TableRow></TableHeader>
-                <TableBody>{payouts.map(p => (
+                <TableBody>{filteredPayouts.map(p => (
                   <TableRow key={p.id}>
                     <TableCell>{p.nickname || p.affiliate_nickname || p.affiliates?.nickname || p.affiliate_id?.slice(0, 8)}</TableCell>
                     <TableCell>${formatMoney(p.commission || p.amount)}</TableCell>
-                    <TableCell><Badge variant={p.status === "pending" ? "outline" : "default"}>{p.status}</Badge></TableCell>
+                    <TableCell><Badge variant={p.status === "pending" ? "outline" : p.status === "paid" ? "default" : "secondary"}>{p.status}</Badge></TableCell>
                     <TableCell>{new Date(p.created_at).toLocaleDateString()}</TableCell>
                     <TableCell className="flex gap-1">
-                      <Button variant="ghost" size="sm" onClick={() => handlePayout(p.id, "approve")}>
-                        <CheckCircle className="h-4 w-4 text-green-500" />
-                      </Button>
-                      <Button variant="ghost" size="sm" onClick={() => handlePayout(p.id, "reject")}>
-                        <XCircle className="h-4 w-4 text-red-500" />
-                      </Button>
+                      {p.status === "pending" && (
+                        <>
+                          <Button variant="ghost" size="sm" onClick={() => handlePayout(p.id, "approve")}>
+                            <CheckCircle className="h-4 w-4 text-green-500" />
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => handlePayout(p.id, "reject")}>
+                            <XCircle className="h-4 w-4 text-red-500" />
+                          </Button>
+                        </>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}</TableBody></Table>
+              </CardContent></Card>
+            )}
+          </TabsContent>
+
+          <TabsContent value="ledger">
+            {ledger.length === 0 ? (
+              <Card><CardContent className="py-8 text-center text-muted-foreground">{t("affiliates.ledger_empty")}</CardContent></Card>
+            ) : (
+              <Card><CardContent className="p-0 overflow-x-auto">
+                <Table><TableHeader><TableRow>
+                  <TableHead>{t("affiliates.tab_ledger")}</TableHead>
+                  <TableHead>{t("affiliates.col_order")}</TableHead>
+                  <TableHead>{t("affiliates.col_kind")}</TableHead>
+                  <TableHead>{t("affiliates.col_commission")}</TableHead>
+                  <TableHead>{t("shipping.col_status")}</TableHead>
+                  <TableHead>{t("affiliates.col_available")}</TableHead>
+                </TableRow></TableHeader>
+                <TableBody>{ledger.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell>
+                      <div className="font-medium text-sm">{row.affiliate_nickname || row.affiliate_id.slice(0, 8)}</div>
+                      {row.affiliate_code && <code className="text-xs text-muted-foreground">{row.affiliate_code}</code>}
+                    </TableCell>
+                    <TableCell>
+                      <Link href={`/admin/orders/${row.order_id}`} className="font-mono text-xs text-blue-600 hover:underline">
+                        {row.order_no || row.order_id.slice(0, 8)}
+                      </Link>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={row.kind === "reversal" ? "destructive" : "outline"}>{row.kind}</Badge>
+                    </TableCell>
+                    <TableCell className={`font-mono font-medium ${Number(row.commission) < 0 ? "text-red-600" : "text-emerald-700"}`}>
+                      ${formatMoney(row.commission)}
+                    </TableCell>
+                    <TableCell><Badge variant="secondary">{row.status}</Badge></TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {row.available_at ? new Date(row.available_at).toLocaleDateString() : new Date(row.created_at).toLocaleDateString()}
                     </TableCell>
                   </TableRow>
                 ))}</TableBody></Table>

@@ -12,12 +12,15 @@ export async function POST(
     await requireStaffRole(request, ["admin", "operator"]);
     const actor = await requireUser(request);
     const { id } = await params
+    const body = (await request.json().catch(() => ({}))) as { reference?: unknown; note?: unknown } | null
+    const reference = typeof body?.reference === "string" ? body.reference.trim().slice(0, 120) : null
     const data = await approvePayout(id)
     await logActionSafely({
       userId: actor.id,
       action: "affiliate.payout_approve",
       entityType: "affiliate_payout",
       entityId: id,
+      details: { reference },
     })
     return NextResponse.json({ data })
   } catch (err) {

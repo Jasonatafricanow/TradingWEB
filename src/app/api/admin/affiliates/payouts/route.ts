@@ -6,9 +6,10 @@ import { listPayouts } from "@/services/affiliate/affiliate-service"
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
-    const result = await listPayouts()
-    return NextResponse.json(result)
+    const status = request.nextUrl.searchParams.get("status") || "pending";
+    const result = await listPayouts(status);
+    return NextResponse.json(result);
   } catch (err) {
-    return errorResponse(err)
+    return errorResponse(err);
   }
 }

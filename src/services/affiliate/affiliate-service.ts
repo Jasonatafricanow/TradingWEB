@@ -27,7 +27,19 @@ export async function adminCreateAffiliate(input: {
   }
   const code = generateAffiliateCode(input.nickname);
   const id = randomUUID();
-  const userId = `manual-${randomUUID().slice(0, 8)}`;
+  let userId = `manual-${randomUUID().slice(0, 8)}`;
+  try {
+    const [matchedUsers] = await db.$client.execute(
+      'SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1',
+      [input.email.trim().toLowerCase()]
+    );
+    const matched = (matchedUsers as Array<{ id?: string }>)[0];
+    if (matched?.id) {
+      userId = String(matched.id);
+    }
+  } catch {
+    // Fallback to placeholder id if users lookup fails
+  }
   const rate = rateNum.toFixed(2);
   const status = input.status || 'active';
   try {
@@ -171,11 +183,51 @@ export async function reviewAffiliate(id: string, status: 'active' | 'suspended'
   return (rows as Record<string, any>[])[0];
 }
 
-export async function listPayouts() {
+export async function listPayouts(status: string = 'pending') {
   try {
+    const allowed = new Set(['pending', 'paid', 'cancelled']);
+    if (status === 'all') {
+      const [rows] = await db.$client.execute(
+        'SELECT r.*, a.nickname, a.nickname AS affiliate_nickname, a.code FROM referrals r LEFT JOIN affiliates a ON r.affiliate_id = a.id WHERE r.order_id LIKE ? ESCAPE ? ORDER BY r.created_at DESC LIMIT 200',
+        ['PAYOUT\\_%', '\\']
+      );
+      return { data: rows || [], error: null };
+    }
+    const effectiveStatus = allowed.has(status) ? status : 'pending';
     const [rows] = await db.$client.execute(
-      'SELECT r.*, a.nickname, a.nickname AS affiliate_nickname, a.code FROM referrals r LEFT JOIN affiliates a ON r.affiliate_id = a.id WHERE r.status = ? AND r.order_id LIKE ? ESCAPE ? ORDER BY r.created_at DESC',
-      ['pending', 'PAYOUT\\_%', '\\']
+      'SELECT r.*, a.nickname, a.nickname AS affiliate_nickname, a.code FROM referrals r LEFT JOIN affiliates a ON r.affiliate_id = a.id WHERE r.status = ? AND r.order_id LIKE ? ESCAPE ? ORDER BY r.created_at DESC LIMIT 200',
+      [effectiveStatus, 'PAYOUT\\_%', '\\']
+    );
+    return { data: rows || [], error: null };
+  } catch (error) {
+    return { data: [], error };
+  }
+}
+
+export async function listAffiliateLedger(options: { affiliateId?: string; status?: string; limit?: number } = {}) {
+  try {
+    const conditions = ["r.kind IN ('commission', 'reversal')"];
+    const params: string[] = [];
+    if (options.affiliateId) {
+      conditions.push('r.affiliate_id = ?');
+      params.push(options.affiliateId);
+    }
+    if (options.status && ['pending', 'approved', 'paid', 'cancelled', 'reversed'].includes(options.status)) {
+      conditions.push('r.status = ?');
+      params.push(options.status);
+    }
+    const limit = Math.min(200, Math.max(1, Math.trunc(options.limit || 100)));
+    const [rows] = await db.$client.execute(
+      `SELECT r.id, r.affiliate_id, r.order_id, r.kind, r.commission, r.rate, r.status, r.available_at, r.created_at,
+        a.nickname AS affiliate_nickname, a.code AS affiliate_code,
+        o.order_no
+       FROM referrals r
+       LEFT JOIN affiliates a ON a.id = r.affiliate_id
+       LEFT JOIN orders o ON o.id = r.order_id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY r.created_at DESC
+       LIMIT ${limit}`,
+      params,
     );
     return { data: rows || [], error: null };
   } catch (error) {
