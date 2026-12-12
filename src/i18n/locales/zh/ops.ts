@@ -630,4 +630,12 @@ export const zhOps = {
   "orders.manual_items_required": "请至少添加 1 件商品",
   "orders.manual_remove_item": "移除",
   "orders.manual_total": "合计金额",
+  "pos.select_approver": "选择审批主管 / 管理员",
+  "tasks.shortfall_summary": "实售 {sold} · 缺口 {shortfall}",
+  "tasks.shortfall_handed_over": "货已当面交付（门店现提）",
+  "tasks.shortfall_owed": "货仍欠客待履约（{method}）",
+  "tasks.shortfall_clock_ahead": "设备时钟超前",
+  "tasks.open_inventory": "去调整库存 →",
+  "tasks.prev_page": "上一页",
+  "tasks.next_page": "下一页",
 } as const satisfies Record<keyof typeof enOps, string>;

@@ -65,6 +65,7 @@ export default function PosPage() {
   const [cashCount, setCashCount] = useState("0.00");
   const [managerId, setManagerId] = useState("");
   const [managerPin, setManagerPin] = useState("");
+  const [approvers, setApprovers] = useState<Array<{ id: string; name: string; role: string }>>([]);
   const [approvalHash, setApprovalHash] = useState<string | null>(null);
   const pendingRequest = useRef<PosCheckoutRequestV1 | null>(null);
   const [sessionBusy, setSessionBusy] = useState(false);
@@ -127,8 +128,26 @@ export default function PosPage() {
       setOperatorId(session.operator.staffId); setOperatorToken(session.token);
       const shift = await apiData("/api/admin/pos/shifts/current", undefined, session.token);
       setShiftId(shift?.id || null); toast.success(t("pos.operator_verified"));
+      apiData(`/api/admin/pos/approvers?store_id=${encodeURIComponent(storeId)}`, undefined, session.token)
+        .then((list) => { if (Array.isArray(list)) setApprovers(list); })
+        .catch(() => { setApprovers([]); });
     } catch (error) { toast.error(error instanceof Error ? error.message : t("pos.login_failed")); }
     finally { setPin(""); setSessionBusy(false); }
+  };
+  const switchOperator = async () => {
+    const activeToken = operatorToken;
+    setOperatorToken("");
+    setShiftId(null);
+    setApprovalHash(null);
+    setApprovers([]);
+    setManagerId("");
+    setManagerPin("");
+    if (activeToken) {
+      await apiFetch("/api/admin/pos/operator-sessions/current", {
+        method: "DELETE",
+        headers: posHeaders(activeToken),
+      }).catch(() => {});
+    }
   };
   const changeShift = async () => {
     if (sessionBusy) return;
@@ -337,11 +356,24 @@ export default function PosPage() {
           <span className="text-sm">{t("pos.operator_label")} {operatorId} · {shiftId ? t("pos.shift_status_open") : t("pos.shift_status_closed")}</span>
           <Input className="w-40" aria-label={shiftId ? t("pos.closing_cash") : t("pos.opening_float")} value={cashCount} onChange={e => setCashCount(e.target.value)} />
           <Button disabled={sessionBusy || checkingOut} onClick={changeShift}>{shiftId ? t("pos.close_shift") : t("pos.open_shift")}</Button>
-          <Button variant="outline" onClick={() => setOperatorToken("")}>{t("pos.switch_operator")}</Button>
+          <Button variant="outline" onClick={() => void switchOperator()}>{t("pos.switch_operator")}</Button>
         </div>}
         {approvalHash && <div className="space-y-2">
           <p className="text-sm">{t("pos.discount_needs_approval")}</p>
-          <Input placeholder={t("pos.manager_staff_id")} value={managerId} onChange={e => setManagerId(e.target.value)} />
+          {approvers.length > 0 ? (
+            <Select value={managerId} onValueChange={setManagerId}>
+              <SelectTrigger><SelectValue placeholder={t("pos.select_approver")} /></SelectTrigger>
+              <SelectContent>
+                {approvers.map((approver) => (
+                  <SelectItem key={approver.id} value={approver.id}>
+                    {approver.name} ({approver.role})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <Input placeholder={t("pos.manager_staff_id")} value={managerId} onChange={e => setManagerId(e.target.value)} />
+          )}
           <Input placeholder={t("pos.manager_pin")} type="password" value={managerPin} onChange={e => setManagerPin(e.target.value)} autoComplete="off" />
           <Button disabled={checkingOut} onClick={approveDiscount}>{t("pos.approve_and_complete")}</Button>
           <Button variant="outline" disabled={checkingOut} onClick={() => setApprovalHash(null)}>{t("pos.cancel_approval")}</Button>

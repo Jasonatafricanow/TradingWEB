@@ -630,4 +630,12 @@ export const ptOps = {
   "orders.manual_items_required": "Adicione pelo menos um item",
   "orders.manual_remove_item": "Remover",
   "orders.manual_total": "Total calculado",
+  "pos.select_approver": "Selecionar gerente / administrador",
+  "tasks.shortfall_summary": "Vendido {sold} · Défice {shortfall}",
+  "tasks.shortfall_handed_over": "Mercadoria já entregue (em loja)",
+  "tasks.shortfall_owed": "Mercadoria ainda devida ({method})",
+  "tasks.shortfall_clock_ahead": "Relógio do dispositivo adiantado",
+  "tasks.open_inventory": "Ajustar estoque →",
+  "tasks.prev_page": "Anterior",
+  "tasks.next_page": "Próxima",
 } as const satisfies Record<keyof typeof enOps, string>;
