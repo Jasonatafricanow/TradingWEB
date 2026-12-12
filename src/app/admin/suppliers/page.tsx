@@ -34,8 +34,40 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Eye, PencilSimple, Plus, Power, Truck } from "@phosphor-icons/react";
+import { Download, Eye, PencilSimple, Plus, Power, Truck } from "@phosphor-icons/react";
 import { toast } from "sonner";
+
+interface ApInvoiceItemRow {
+  id: string;
+  product_id: string;
+  product_title?: string | null;
+  variant_title?: string | null;
+  variant_sku?: string | null;
+  billed_qty: number;
+  billed_unit_price: string;
+  billed_line_total: string;
+  accepted_qty: number;
+  rejected_qty: number;
+  variance_amount: string;
+  variance_reason?: string | null;
+}
+
+interface ApInvoiceRow {
+  id: string;
+  supplier_id: string;
+  supplier_name?: string | null;
+  purchase_order_id: string;
+  po_number?: string | null;
+  invoice_number: string;
+  currency: string;
+  invoice_date?: string | null;
+  billed_total: string;
+  accepted_value: string;
+  variance_amount: string;
+  status: "matched" | "pending_review" | "resolved";
+  created_at: string;
+  items?: ApInvoiceItemRow[];
+}
 
 interface SupplierRow {
   id: string;
@@ -118,6 +150,69 @@ export default function AdminSuppliersPage() {
 
   const [legacyPOs, setLegacyPOs] = useState<LegacyPurchaseOrderRow[]>([]);
   const [legacyWarehouses, setLegacyWarehouses] = useState<LegacyWarehouseRow[]>([]);
+  const [apInvoices, setApInvoices] = useState<ApInvoiceRow[]>([]);
+  const [apLoading, setApLoading] = useState(false);
+  const [apStatus, setApStatus] = useState("all");
+  const [apFrom, setApFrom] = useState("");
+  const [apTo, setApTo] = useState("");
+  const [apDetail, setApDetail] = useState<ApInvoiceRow | null>(null);
+
+  const loadApInvoices = useCallback(async () => {
+    setApLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (apStatus !== "all") params.set("status", apStatus);
+      if (apFrom) params.set("from", apFrom);
+      if (apTo) params.set("to", apTo);
+      const query = params.toString() ? `?${params.toString()}` : "";
+      const res = await apiFetch(`/api/admin/supplier-invoices${query}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) throw new Error(readErrorMessage(json, t("pos.load_failed")));
+      setApInvoices(Array.isArray(json.data) ? (json.data as ApInvoiceRow[]) : []);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("pos.load_failed"));
+    } finally {
+      setApLoading(false);
+    }
+  }, [apStatus, apFrom, apTo, t]);
+
+  useEffect(() => {
+    void loadApInvoices();
+  }, [loadApInvoices]);
+
+  const exportApCsv = async () => {
+    try {
+      const params = new URLSearchParams();
+      if (apStatus !== "all") params.set("status", apStatus);
+      if (apFrom) params.set("from", apFrom);
+      if (apTo) params.set("to", apTo);
+      const query = params.toString() ? `?${params.toString()}` : "";
+      const res = await apiFetch(`/api/admin/supplier-invoices/export${query}`);
+      if (!res.ok) throw new Error(t("pos.load_failed"));
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "supplier-invoices.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("pos.load_failed"));
+    }
+  };
+
+  const openApDetail = async (inv: ApInvoiceRow) => {
+    setApDetail(inv);
+    try {
+      const res = await apiFetch(`/api/admin/supplier-invoices/${encodeURIComponent(inv.id)}`);
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.data) {
+        setApDetail(json.data as ApInvoiceRow);
+      }
+    } catch {
+      /* keep summary items */
+    }
+  };
   const [legacySuppliers, setLegacySuppliers] = useState<Array<{ id: string; code: string; name: string; is_active: boolean }>>([]);
   const [poMatchChoice, setPoMatchChoice] = useState<Record<string, string>>({});
   const [whMatchChoice, setWhMatchChoice] = useState<Record<string, string>>({});
@@ -341,6 +436,9 @@ export default function AdminSuppliersPage() {
           <TabsTrigger value="directory">
             <Truck className="h-4 w-4 mr-1.5" /> {t("suppliers.tab_directory")} ({suppliers.length})
           </TabsTrigger>
+          <TabsTrigger value="invoices">
+            {t("suppliers.tab_invoices")} ({apInvoices.length})
+          </TabsTrigger>
           <TabsTrigger value="legacy">
             {t("suppliers.tab_legacy")} ({pendingLegacyCount})
           </TabsTrigger>
@@ -535,7 +633,141 @@ export default function AdminSuppliersPage() {
 
           <p className="text-xs text-muted-foreground">{t("suppliers.vendor_note")}</p>
         </TabsContent>
+
+        <TabsContent value="invoices" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={apStatus} onValueChange={setApStatus}>
+                <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t("suppliers.filter_all")}</SelectItem>
+                  <SelectItem value="pending_review">{t("recon.status_pending_review")}</SelectItem>
+                  <SelectItem value="matched">{t("recon.status_matched")}</SelectItem>
+                  <SelectItem value="resolved">{t("recon.status_resolved")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <Input type="date" className="w-36" value={apFrom} onChange={(e) => setApFrom(e.target.value)} aria-label={t("recon.date_from")} />
+              <Input type="date" className="w-36" value={apTo} onChange={(e) => setApTo(e.target.value)} aria-label={t("recon.date_to")} />
+              {(apFrom || apTo) && (
+                <Button size="sm" variant="ghost" onClick={() => { setApFrom(""); setApTo(""); }}>
+                  {t("recon.clear_dates")}
+                </Button>
+              )}
+            </div>
+            <Button size="sm" variant="outline" onClick={() => void exportApCsv()}>
+              <Download className="h-4 w-4 mr-1" /> {t("suppliers.ap_export_csv")}
+            </Button>
+          </div>
+
+          <Card>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t("recon.invoice_number")}</TableHead>
+                    <TableHead>{t("suppliers.ap_supplier_col")}</TableHead>
+                    <TableHead>#</TableHead>
+                    <TableHead>{t("recon.invoice_date")}</TableHead>
+                    <TableHead>{t("suppliers.status")}</TableHead>
+                    <TableHead>{t("recon.billed_total")}</TableHead>
+                    <TableHead>{t("recon.accepted_value")}</TableHead>
+                    <TableHead>{t("recon.variance_amount")}</TableHead>
+                    <TableHead>{t("suppliers.actions")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {apLoading ? (
+                    <TableRow>
+                      <TableCell colSpan={9} className="text-center py-8 text-muted-foreground">
+                        {t("common.loading")}
+                      </TableCell>
+                    </TableRow>
+                  ) : apInvoices.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={9} className="text-center py-8 text-muted-foreground">
+                        {t("recon.empty")}
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    apInvoices.map((inv) => (
+                      <TableRow key={inv.id}>
+                        <TableCell className="font-mono text-xs font-medium">{inv.invoice_number}</TableCell>
+                        <TableCell className="text-xs">
+                          <Link href={`/admin/suppliers/${inv.supplier_id}`} className="text-blue-600 hover:underline">
+                            {inv.supplier_name || inv.supplier_id.slice(0, 8)}
+                          </Link>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          <Link href={`/admin/purchase-orders/${inv.purchase_order_id}`} className="text-blue-600 hover:underline">
+                            {inv.po_number || inv.purchase_order_id.slice(0, 8)}
+                          </Link>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{(inv.invoice_date || inv.created_at || "").slice(0, 10)}</TableCell>
+                        <TableCell>
+                          <Badge variant={inv.status === "pending_review" ? "destructive" : inv.status === "resolved" ? "secondary" : "default"}>
+                            {inv.status === "pending_review"
+                              ? t("recon.status_pending_review")
+                              : inv.status === "resolved"
+                                ? t("recon.status_resolved")
+                                : t("recon.status_matched")}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{inv.billed_total} {inv.currency}</TableCell>
+                        <TableCell className="font-mono text-xs text-emerald-700">{inv.accepted_value} {inv.currency}</TableCell>
+                        <TableCell className="font-mono text-xs font-semibold text-amber-700">{inv.variance_amount} {inv.currency}</TableCell>
+                        <TableCell>
+                          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => void openApDetail(inv)}>
+                            <Eye className="h-3.5 w-3.5 mr-1" /> {t("suppliers.ap_view_lines")}
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </TabsContent>
       </Tabs>
+
+      <Dialog open={apDetail !== null} onOpenChange={(open) => { if (!open) setApDetail(null); }}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t("suppliers.ap_lines_title")} · {apDetail?.invoice_number}</DialogTitle>
+          </DialogHeader>
+          {apDetail && (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t("suppliers.ap_col_item")}</TableHead>
+                  <TableHead>{t("suppliers.ap_col_billed")}</TableHead>
+                  <TableHead>{t("suppliers.ap_col_accepted")}</TableHead>
+                  <TableHead>{t("suppliers.ap_col_rejected")}</TableHead>
+                  <TableHead>{t("suppliers.ap_col_variance")}</TableHead>
+                  <TableHead>{t("suppliers.ap_col_reason")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(apDetail.items || []).map((line) => (
+                  <TableRow key={line.id}>
+                    <TableCell className="text-xs">
+                      <div className="font-medium">{line.product_title || line.product_id.slice(0, 8)}</div>
+                      {(line.variant_title || line.variant_sku) && (
+                        <div className="text-muted-foreground">{[line.variant_title, line.variant_sku].filter(Boolean).join(" · ")}</div>
+                      )}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{line.billed_qty} × {line.billed_unit_price}</TableCell>
+                    <TableCell className="font-mono text-xs text-emerald-700">{line.accepted_qty}</TableCell>
+                    <TableCell className="font-mono text-xs text-red-600">{line.rejected_qty}</TableCell>
+                    <TableCell className="font-mono text-xs font-semibold text-amber-700">{line.variance_amount} {apDetail.currency}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{line.variance_reason || "—"}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={dialogOpen} onOpenChange={(open) => { if (!saving) setDialogOpen(open); }}>
         <DialogContent className="max-w-lg">

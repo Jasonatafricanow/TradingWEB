@@ -6,6 +6,14 @@ import Link from "next/link";
 import { useI18n } from "@/contexts/i18n-context";
 import { translate } from "@/i18n";
 import { apiFetch, downloadAuthenticatedFile } from "@/lib/client-api";
+import { CURRENCIES } from "@/config/currency";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { CatalogSkuPicker, EntityTimelineCard, PageHeader, type CatalogSkuOption } from "../../_components";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -168,6 +176,24 @@ export default function AdminSupplierDetailPage() {
   const [resolveTarget, setResolveTarget] = useState<ReconciliationInvoiceRow | null>(null);
   const [resolutionNote, setResolutionNote] = useState("");
   const [resolving, setResolving] = useState(false);
+  const [approvalToken, setApprovalToken] = useState("");
+  const [invoiceDetail, setInvoiceDetail] = useState<{
+    invoice_number: string;
+    currency: string;
+    items?: Array<{
+      id: string;
+      product_id: string;
+      product_title?: string | null;
+      variant_title?: string | null;
+      variant_sku?: string | null;
+      billed_qty: number;
+      billed_unit_price: string;
+      accepted_qty: number;
+      rejected_qty: number;
+      variance_amount: string;
+      variance_reason?: string | null;
+    }>;
+  } | null>(null);
   const [selectedSku, setSelectedSku] = useState<CatalogSkuOption | null>(null);
   const [quoteForm, setQuoteForm] = useState({
     supplier_sku: "",
@@ -177,6 +203,7 @@ export default function AdminSupplierDetailPage() {
     unit_price: "",
     currency: "MZN",
     lead_time_days: "",
+    effective_from: "",
     is_preferred: true,
     notes: "",
   });
@@ -300,13 +327,17 @@ export default function AdminSupplierDetailPage() {
     try {
       const res = await apiFetch(`/api/admin/supplier-invoices/${encodeURIComponent(resolveTarget.id)}`, {
         method: "POST",
-        body: JSON.stringify({ resolution_note: resolutionNote.trim() }),
+        body: JSON.stringify({
+          resolution_note: resolutionNote.trim(),
+          ...(approvalToken.trim() ? { supervisor_approval_token: approvalToken.trim() } : {}),
+        }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) throw new Error(json.error?.message || json.error || t("recon.resolve_failed"));
       toast.success(t("recon.variance_resolved"));
       setResolveTarget(null);
       setResolutionNote("");
+      setApprovalToken("");
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("recon.resolve_failed"));
@@ -373,6 +404,7 @@ export default function AdminSupplierDetailPage() {
           unit_price: Number(quoteForm.unit_price),
           currency: quoteForm.currency || "MZN",
           lead_time_days: quoteForm.lead_time_days ? Number(quoteForm.lead_time_days) : null,
+          effective_from: quoteForm.effective_from || null,
           is_preferred: quoteForm.is_preferred,
           notes: quoteForm.notes || null,
         }),
@@ -392,6 +424,7 @@ export default function AdminSupplierDetailPage() {
         unit_price: "",
         currency: "MZN",
         lead_time_days: "",
+        effective_from: "",
         is_preferred: true,
         notes: "",
       });
@@ -604,7 +637,11 @@ export default function AdminSupplierDetailPage() {
               ) : (
                 detail.purchaseOrders.map((po) => (
                   <TableRow key={po.id}>
-                    <TableCell className="font-mono text-xs">{po.number}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      <Link href={`/admin/purchase-orders/${po.id}`} className="text-blue-600 hover:underline">
+                        {po.number}
+                      </Link>
+                    </TableCell>
                     <TableCell className="text-sm">{po.supplier}</TableCell>
                     <TableCell><Badge variant="outline">{po.status}</Badge></TableCell>
                   </TableRow>
@@ -850,20 +887,39 @@ export default function AdminSupplierDetailPage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {inv.status === "pending_review" && (
+                      <div className="flex items-center gap-1">
                         <Button
                           size="sm"
-                          variant="outline"
+                          variant="ghost"
                           className="h-7 px-2 text-xs"
-                          onClick={() => {
-                            setResolveTarget(inv);
-                            setResolutionNote("");
+                          onClick={async () => {
+                            try {
+                              const res = await apiFetch(`/api/admin/supplier-invoices/${encodeURIComponent(inv.id)}`);
+                              const json = await res.json().catch(() => ({}));
+                              if (res.ok && json.data) setInvoiceDetail(json.data);
+                            } catch {
+                              toast.error(t("pos.load_failed"));
+                            }
                           }}
                         >
-                          <CheckCircle className="h-3.5 w-3.5 mr-1" />
-                          {t("recon.resolve_variance")}
+                          {t("suppliers.ap_view_lines")}
                         </Button>
-                      )}
+                        {inv.status === "pending_review" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => {
+                              setResolveTarget(inv);
+                              setResolutionNote("");
+                              setApprovalToken("");
+                            }}
+                          >
+                            <CheckCircle className="h-3.5 w-3.5 mr-1" />
+                            {t("recon.resolve_variance")}
+                          </Button>
+                        )}
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))
@@ -909,6 +965,21 @@ export default function AdminSupplierDetailPage() {
               <div className="space-y-1">
                 <Label>{t("suppliers.sourcing_lead_time")}</Label>
                 <Input type="number" min="0" value={quoteForm.lead_time_days} onChange={(e) => setQuoteForm((p) => ({ ...p, lead_time_days: e.target.value }))} />
+              </div>
+              <div className="space-y-1">
+                <Label>{t("suppliers.quote_currency")}</Label>
+                <Select value={quoteForm.currency} onValueChange={(v) => setQuoteForm((p) => ({ ...p, currency: v }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {CURRENCIES.map((c) => (
+                      <SelectItem key={c.code} value={c.code}>{c.code}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>{t("suppliers.quote_effective_from")}</Label>
+                <Input type="date" value={quoteForm.effective_from} onChange={(e) => setQuoteForm((p) => ({ ...p, effective_from: e.target.value }))} />
               </div>
             </div>
             {quoteForm.unit_price && Number(quoteForm.pack_size || 1) > 0 && (
@@ -1067,6 +1138,14 @@ export default function AdminSupplierDetailPage() {
                 placeholder={t("recon.resolve_note_placeholder")}
               />
             </div>
+            <div className="space-y-1">
+              <Label>{t("recon.approval_token_label")}</Label>
+              <Input
+                value={approvalToken}
+                onChange={(e) => setApprovalToken(e.target.value)}
+                placeholder={t("recon.approval_token_placeholder")}
+              />
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setResolveTarget(null)} disabled={resolving}>{t("common.cancel")}</Button>
@@ -1074,6 +1153,45 @@ export default function AdminSupplierDetailPage() {
               {t("recon.resolve_variance")}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={invoiceDetail !== null} onOpenChange={(o) => { if (!o) setInvoiceDetail(null); }}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t("suppliers.ap_lines_title")} · {invoiceDetail?.invoice_number}</DialogTitle>
+          </DialogHeader>
+          {invoiceDetail && (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t("suppliers.ap_col_item")}</TableHead>
+                  <TableHead>{t("suppliers.ap_col_billed")}</TableHead>
+                  <TableHead>{t("suppliers.ap_col_accepted")}</TableHead>
+                  <TableHead>{t("suppliers.ap_col_rejected")}</TableHead>
+                  <TableHead>{t("suppliers.ap_col_variance")}</TableHead>
+                  <TableHead>{t("suppliers.ap_col_reason")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(invoiceDetail.items || []).map((line) => (
+                  <TableRow key={line.id}>
+                    <TableCell className="text-xs">
+                      <div className="font-medium">{line.product_title || line.product_id.slice(0, 8)}</div>
+                      {(line.variant_title || line.variant_sku) && (
+                        <div className="text-muted-foreground">{[line.variant_title, line.variant_sku].filter(Boolean).join(" · ")}</div>
+                      )}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{line.billed_qty} × {line.billed_unit_price}</TableCell>
+                    <TableCell className="font-mono text-xs text-emerald-700">{line.accepted_qty}</TableCell>
+                    <TableCell className="font-mono text-xs text-red-600">{line.rejected_qty}</TableCell>
+                    <TableCell className="font-mono text-xs font-semibold text-amber-700">{line.variance_amount} {invoiceDetail.currency}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{line.variance_reason || "—"}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
         </DialogContent>
       </Dialog>
     </div>
