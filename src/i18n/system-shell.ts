@@ -18,6 +18,7 @@ export const SYSTEM_SHELL_KEYS = {
   "payment-methods": "nav.payment_methods",
   categories: "nav.categories",
   customers: "nav.customers",
+  chat: "nav.chat",
   reviews: "nav.reviews",
   recommendations: "nav.recommendations",
   coupons: "nav.coupons",

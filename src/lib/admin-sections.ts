@@ -42,6 +42,8 @@ const API_SEGMENT_SECTION: Record<string, AdminSection> = {
   maintenance: "settings",
   media: "media",
   memberships: "memberships",
+  notifications: "notifications",
+  "ops-health": "version",
   orders: "orders",
   "payment-methods": "payment-methods",
   pos: "pos",

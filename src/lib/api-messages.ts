@@ -104,6 +104,8 @@ export const API_MESSAGES = {
   posStoreForbidden: "Access denied for this store",
   campaignInvalid: "Campaign name and valid type are required",
   campaignNotFound: "Campaign not found",
+  broadcastTitleRequired: "Announcement title is required",
+  staffNotFound: "Staff member not found",
 } as const;
 
 export const IMPORT_MESSAGES = {
