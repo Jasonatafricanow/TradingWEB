@@ -100,6 +100,8 @@ export const API_MESSAGES = {
   chatConversationNotFound: "Conversation not found",
   chatMessageRequired: "Message content is required",
   chatStatusInvalid: "Invalid conversation status",
+  posSessionNotFound: "Active POS operator session not found",
+  posStoreForbidden: "Access denied for this store",
 } as const;
 
 export const IMPORT_MESSAGES = {
