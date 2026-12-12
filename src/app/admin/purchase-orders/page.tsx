@@ -518,7 +518,16 @@ export default function AdminPurchaseOrdersPage() {
           },
         ]}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={overdueOnly ? "destructive" : "outline"}
+              className="h-8 text-xs"
+              onClick={() => { setOverdueOnly((v) => !v); setPage(1); }}
+            >
+              {t("po.filter_overdue")}
+            </Button>
             <Input type="date" className="h-8 w-36 text-xs" value={etaFrom} onChange={(e) => { setEtaFrom(e.target.value); setPage(1); }} />
             <Input type="date" className="h-8 w-36 text-xs" value={etaTo} onChange={(e) => { setEtaTo(e.target.value); setPage(1); }} />
           </div>
