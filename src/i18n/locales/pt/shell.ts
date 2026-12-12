@@ -35,6 +35,7 @@ export const ptShell = {
   "nav.reviews": "Avaliações",
   "nav.recommendations": "Recomendações",
   "nav.customers": "Clientes",
+  "nav.chat": "Atendimento",
   "nav.memberships": "Associações",
   "nav.coupons": "Cupons",
   "nav.affiliates": "Afiliados",

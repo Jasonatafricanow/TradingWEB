@@ -2,6 +2,7 @@ import type React from "react";
 import {
   Bell,
   ChartBar,
+  ChatCircleDots,
   ClipboardText,
   CloudArrowDown,
   CreditCard,
@@ -92,6 +93,7 @@ export const ADMIN_NAV_GROUPS = [
     labelKey: "nav.group.customers",
     items: [
       { id: "customers", labelKey: "nav.customers", href: "/admin/customers", icon: UserCircle },
+      { id: "chat", labelKey: "nav.chat", href: "/admin/chat", icon: ChatCircleDots },
       { id: "memberships", labelKey: "nav.memberships", href: "/admin/memberships", icon: Crown },
       { id: "wallets", labelKey: "nav.wallets", href: "/admin/wallets", icon: Wallet },
     ],
@@ -151,16 +153,16 @@ const ROLE_MENUS: Record<string, readonly string[]> = {
     "suppliers", "purchase-orders", "stores", "shipments", "shipping-templates", "customers", "reviews",
     "recommendations", "media", "seed", "briefing", "inventory", "staff",
     "settings", "imports", "redirects", "payment-methods", "version",
-    "wallets", "promotions", "role-permissions",
+    "wallets", "promotions", "role-permissions", "chat",
   ],
   operator: [
     "dashboard", "tasks", "products", "orders", "pos", "categories", "sales", "traffic",
-    "coupons", "refunds", "email-templates", "abandoned-carts", "customers",
+    "coupons", "refunds", "email-templates", "abandoned-carts", "customers", "chat",
     "reviews", "briefing", "inventory", "imports", "redirects", "stores", "suppliers", "purchase-orders",
     "shipments", "payment-methods",
   ],
   // Refund APIs are admin/operator only; support must not see a menu that always 403s.
-  support: ["dashboard", "orders", "customers", "reviews", "briefing"],
+  support: ["dashboard", "orders", "customers", "chat", "reviews", "briefing"],
 };
 
 export function filterNavigationForRole(
