@@ -36,6 +36,15 @@ function normalizeStaffUpdate(input: unknown): StaffUpdate {
   if (typeof body.phone === "string") update.phone = body.phone.trim().slice(0, 50)
   if (typeof body.role === "string" && ALLOWED_ROLES.has(body.role)) update.role = body.role
   if (typeof body.is_active === "boolean") update.is_active = body.is_active
+  if (body.user_id !== undefined) {
+    if (body.user_id === null || body.user_id === "") {
+      update.user_id = null
+    } else if (typeof body.user_id === "string" && body.user_id.trim().length > 0 && body.user_id.trim().length <= 36) {
+      update.user_id = body.user_id.trim()
+    } else {
+      throw new StaffValidationError("user_id must be null or a non-empty string up to 36 characters")
+    }
+  }
   if (body.store_id !== undefined) {
     if (body.store_id === null) {
       update.store_id = null
@@ -103,7 +112,8 @@ export async function PUT(
         return NextResponse.json({ error: "Cannot change your own role or deactivate yourself" }, { status: 400 })
       }
       if (
-        update.store_id !== undefined
+        update.user_id !== undefined
+        || update.store_id !== undefined
         || update.pos_enabled !== undefined
         || update.pos_permissions !== undefined
         || update.pos_pin !== undefined
@@ -144,6 +154,15 @@ export async function PUT(
     })
     return NextResponse.json({ data })
   } catch (err) {
+    if (err instanceof Error && err.message.includes("已绑定其他员工")) {
+      return NextResponse.json({ error: err.message }, { status: 409 })
+    }
+    if (err instanceof Error && (
+      err.message.includes("绑定用户")
+      || err.message.includes("员工邮箱必须与绑定用户邮箱一致")
+    )) {
+      return NextResponse.json({ error: err.message }, { status: 400 })
+    }
     return errorResponse(err)
   }
 }
@@ -182,6 +201,15 @@ export async function DELETE(
     })
     return NextResponse.json({ success: true })
   } catch (err) {
+    if (err instanceof Error && err.message.includes("已绑定其他员工")) {
+      return NextResponse.json({ error: err.message }, { status: 409 })
+    }
+    if (err instanceof Error && (
+      err.message.includes("绑定用户")
+      || err.message.includes("员工邮箱必须与绑定用户邮箱一致")
+    )) {
+      return NextResponse.json({ error: err.message }, { status: 400 })
+    }
     return errorResponse(err)
   }
 }

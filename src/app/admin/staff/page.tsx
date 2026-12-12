@@ -28,6 +28,7 @@ import { buildStaffPosUpdate } from "./staff-pos-form"
 
 interface Staff {
   id: string
+  user_id?: string | null
   name: string
   email: string
   role: "admin" | "manager" | "operator" | "support"
@@ -40,6 +41,20 @@ interface Staff {
   pos_permissions?: string[]
   pos_pin_configured?: boolean
 }
+
+const POS_PERMISSION_OPTIONS = [
+  { id: "checkout", labelKey: "staff.pos_perm_checkout" },
+  { id: "refund", labelKey: "staff.pos_perm_refund" },
+  { id: "exchange", labelKey: "staff.pos_perm_exchange" },
+  { id: "discount", labelKey: "staff.pos_perm_discount" },
+  { id: "stock_adjust", labelKey: "staff.pos_perm_stock_adjust" },
+  { id: "inventory_read", labelKey: "staff.pos_perm_inventory_read" },
+  { id: "inventory_adjust", labelKey: "staff.pos_perm_inventory_adjust" },
+  { id: "inventory_transfer", labelKey: "staff.pos_perm_inventory_transfer" },
+  { id: "purchase_order_read", labelKey: "staff.pos_perm_purchase_order_read" },
+  { id: "purchase_order_create", labelKey: "staff.pos_perm_purchase_order_create" },
+  { id: "purchase_order_receive", labelKey: "staff.pos_perm_purchase_order_receive" },
+] as const
 
 interface Store {
   id: string
@@ -95,6 +110,9 @@ export default function AdminStaffPage() {
   const [email, setEmail] = useState("")
   const [role, setRole] = useState("support")
   const [phone, setPhone] = useState("")
+  const [addStoreId, setAddStoreId] = useState("")
+  const [addUserId, setAddUserId] = useState("")
+  const [lookingUpUser, setLookingUpUser] = useState(false)
 
   // Edit dialog
   const [editDialogOpen, setEditDialogOpen] = useState(false)
@@ -103,11 +121,57 @@ export default function AdminStaffPage() {
   const [editEmail, setEditEmail] = useState("")
   const [editRole, setEditRole] = useState("support")
   const [editPhone, setEditPhone] = useState("")
+  const [editUserId, setEditUserId] = useState("")
   const [editPosEnabled, setEditPosEnabled] = useState(false)
   const [editStoreId, setEditStoreId] = useState("")
   const [editPosPermissions, setEditPosPermissions] = useState<string[]>([])
   const [editPosPin, setEditPosPin] = useState("")
   const [editPosPinConfirm, setEditPosPinConfirm] = useState("")
+
+  const getRolePermissionItems = (targetRole: string): { scope: string; desc: string }[] => {
+    if (targetRole === "manager") {
+      return [{ scope: t("staff.role_manager_scope"), desc: t("staff.role_manager_desc") }]
+    }
+    if (targetRole === "operator") {
+      return [
+        ...(rolePermissions.operator ?? []).slice(0, 3),
+        { scope: "禁区", desc: t("staff.role_operator_restriction") },
+      ]
+    }
+    if (targetRole === "support") {
+      return [{ scope: t("staff.role_support_scope"), desc: t("staff.role_support_desc") }]
+    }
+    return rolePermissions[targetRole] ?? []
+  }
+
+  const handleLookupUser = async (targetEmail: string, onFound: (id: string) => void) => {
+    const cleaned = targetEmail.trim().toLowerCase()
+    if (!cleaned || !cleaned.includes("@")) {
+      toast.error(t("staff.lookup_user_not_found"))
+      return
+    }
+    setLookingUpUser(true)
+    try {
+      const res = await apiFetch(`/api/admin/staff?lookup_email=${encodeURIComponent(cleaned)}`)
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, t("staff.lookup_user_failed")))
+      const matched = json.data as { id: string; email: string; is_active: boolean } | null
+      if (!matched) {
+        toast.error(t("staff.lookup_user_not_found"))
+        return
+      }
+      if (!matched.is_active) {
+        toast.error(t("staff.lookup_user_inactive"))
+        return
+      }
+      onFound(matched.id)
+      toast.success(translate(locale, "staff.lookup_user_found", { email: matched.email }))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("staff.lookup_user_failed"))
+    } finally {
+      setLookingUpUser(false)
+    }
+  }
 
   // Role info popover
   const [showRoleInfo, setShowRoleInfo] = useState<string | null>(null)
@@ -153,7 +217,14 @@ export default function AdminStaffPage() {
     try {
       const res = await apiFetch("/api/admin/staff", {
         method: "POST",
-        body: JSON.stringify({ name, email, role, phone }),
+        body: JSON.stringify({
+          name,
+          email,
+          role,
+          phone,
+          user_id: addUserId.trim() || undefined,
+          store_id: addStoreId || null,
+        }),
       })
       if (!res.ok) {
         const err = await res.json()
@@ -165,6 +236,8 @@ export default function AdminStaffPage() {
       setEmail("")
       setRole("support")
       setPhone("")
+      setAddStoreId("")
+      setAddUserId("")
       loadStaff()
     } catch (err) {
       toast.error(err instanceof Error ? (err as Error).message : "添加失败")
@@ -181,14 +254,26 @@ export default function AdminStaffPage() {
         pin: editPosPin,
         pinConfirm: editPosPinConfirm,
       }, { pos_pin_configured: editingStaff.pos_pin_configured === true })
+      const normalizedEditUserId = editUserId.trim() || null
+      const userBindingChanged = normalizedEditUserId !== (editingStaff.user_id ?? null)
       const securityChanged = posUpdate.pos_pin !== undefined
         || posUpdate.pos_enabled !== editingStaff.pos_enabled
         || posUpdate.store_id !== (editingStaff.store_id ?? null)
         || JSON.stringify(posUpdate.pos_permissions) !== JSON.stringify(editingStaff.pos_permissions ?? [])
+        || userBindingChanged
       if (securityChanged && !window.confirm("修改 POS 安全配置会立即注销该员工现有的收银会话。是否继续？")) return
+      const payload: Record<string, unknown> = {
+        name: editName,
+        role: editRole,
+        phone: editPhone,
+        ...posUpdate,
+      }
+      if (userBindingChanged) {
+        payload.user_id = normalizedEditUserId
+      }
       const res = await apiFetch(`/api/admin/staff/${editingStaff.id}`, {
         method: "PUT",
-        body: JSON.stringify({ name: editName, role: editRole, phone: editPhone, ...posUpdate }),
+        body: JSON.stringify(payload),
       })
       if (!res.ok) {
         const err = await res.json()
@@ -218,6 +303,7 @@ export default function AdminStaffPage() {
     setEditEmail(s.email)
     setEditRole(s.role)
     setEditPhone(s.phone || "")
+    setEditUserId(s.user_id || "")
     setEditPosEnabled(s.pos_enabled === true)
     setEditStoreId(s.store_id ?? "")
     setEditPosPermissions(s.pos_permissions ?? [])
@@ -374,7 +460,7 @@ export default function AdminStaffPage() {
                     </div>
                     {showRoleInfo === "new" && (
                       <div className="mb-2 p-2 bg-blue-50 rounded text-xs space-y-1">
-                        {rolePermissions[role]?.map((p, i) => (
+                        {getRolePermissionItems(role).map((p, i) => (
                           <div key={i} className="flex gap-1">
                             <span className="font-medium text-blue-700 shrink-0">• {p.scope}:</span>
                             <span className="text-blue-600">{p.desc}</span>
@@ -397,6 +483,40 @@ export default function AdminStaffPage() {
                   <div>
                     <Label>电话（可选）</Label>
                     <Input value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  </div>
+                  <div>
+                    <Label>{t("staff.store_label")}</Label>
+                    <Select value={addStoreId || "__none"} onValueChange={(value) => setAddStoreId(value === "__none" ? "" : value)}>
+                      <SelectTrigger>
+                        <SelectValue placeholder={t("staff.store_placeholder")} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none">{t("staff.store_unassigned")}</SelectItem>
+                        {stores.map((store) => (
+                          <SelectItem key={store.id} value={store.id}>{store.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>{t("staff.user_binding_label")}</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        value={addUserId}
+                        onChange={(e) => setAddUserId(e.target.value)}
+                        placeholder={t("staff.user_binding_placeholder")}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={lookingUpUser || !email.trim()}
+                        onClick={() => handleLookupUser(email, setAddUserId)}
+                      >
+                        {t("staff.lookup_user")}
+                      </Button>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{t("staff.user_binding_hint")}</p>
                   </div>
                   <Button onClick={handleAdd} className="w-full">确认添加</Button>
                 </div>
@@ -439,6 +559,14 @@ export default function AdminStaffPage() {
                           <div>
                             <div className="font-medium">{s.name}</div>
                             <div className="text-xs text-muted-foreground">{s.email}</div>
+                            <div className="mt-0.5">
+                              <Badge
+                                variant={s.user_id ? "secondary" : "outline"}
+                                className={s.user_id ? "text-[10px] text-emerald-700" : "text-[10px] text-amber-700 border-amber-300"}
+                              >
+                                {s.user_id ? t("staff.user_bound") : t("staff.user_unbound")}
+                              </Badge>
+                            </div>
                           </div>
                         </div>
                       </TableCell>
@@ -458,7 +586,7 @@ export default function AdminStaffPage() {
                         </div>
                         {showRoleInfo === s.id && (
                           <div className="mt-1 p-2 bg-blue-50 rounded text-xs space-y-1">
-                            {rolePermissions[s.role]?.map((p, i) => (
+                            {getRolePermissionItems(s.role).map((p, i) => (
                               <div key={i} className="flex gap-1">
                                 <span className="font-medium text-blue-700 shrink-0">• {p.scope}:</span>
                                 <span className="text-blue-600">{p.desc}</span>
@@ -551,7 +679,7 @@ export default function AdminStaffPage() {
                 </div>
                 {showRoleInfo === "edit" && (
                   <div className="mb-2 p-2 bg-blue-50 rounded text-xs space-y-1">
-                    {rolePermissions[editRole]?.map((p, i) => (
+                    {getRolePermissionItems(editRole).map((p, i) => (
                       <div key={i} className="flex gap-1">
                         <span className="font-medium text-blue-700 shrink-0">• {p.scope}:</span>
                         <span className="text-blue-600">{p.desc}</span>
@@ -575,6 +703,36 @@ export default function AdminStaffPage() {
                 <Label>电话</Label>
                 <Input value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
               </div>
+              <div className="space-y-1.5">
+                <Label>{t("staff.user_binding_label")}</Label>
+                <div className="flex gap-2">
+                  <Input
+                    value={editUserId}
+                    onChange={(e) => setEditUserId(e.target.value)}
+                    placeholder={t("staff.user_binding_placeholder")}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={lookingUpUser || !editEmail.trim()}
+                    onClick={() => handleLookupUser(editEmail, setEditUserId)}
+                  >
+                    {t("staff.lookup_user")}
+                  </Button>
+                  {editUserId && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setEditUserId("")}
+                    >
+                      {t("staff.unbind_user")}
+                    </Button>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">{t("staff.user_binding_hint")}</p>
+              </div>
               <div className="space-y-4 rounded-lg border p-4">
                 <div className="flex items-center justify-between gap-4">
                   <div>
@@ -597,21 +755,25 @@ export default function AdminStaffPage() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <Label>收银权限</Label>
-                    <p className="text-xs text-muted-foreground">允许创建并提交 POS 结账。</p>
+                <div className="space-y-2">
+                  <Label>{t("staff.pos_permissions_title")}</Label>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {POS_PERMISSION_OPTIONS.map((perm) => (
+                      <div key={perm.id} className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5">
+                        <span className="text-xs">{t(perm.labelKey)}</span>
+                        <Switch
+                          checked={editPosPermissions.includes(perm.id)}
+                          onCheckedChange={(checked) =>
+                            setEditPosPermissions((prev) =>
+                              checked
+                                ? (prev.includes(perm.id) ? prev : [...prev, perm.id])
+                                : prev.filter((permission) => permission !== perm.id)
+                            )
+                          }
+                        />
+                      </div>
+                    ))}
                   </div>
-                  <Switch
-                    checked={editPosPermissions.includes("checkout")}
-                    onCheckedChange={(checked) =>
-                      setEditPosPermissions((prev) =>
-                        checked
-                          ? (prev.includes("checkout") ? prev : [...prev, "checkout"])
-                          : prev.filter((permission) => permission !== "checkout")
-                      )
-                    }
-                  />
                 </div>
                 <div className="flex items-center justify-between">
                   <Label>员工 PIN</Label>

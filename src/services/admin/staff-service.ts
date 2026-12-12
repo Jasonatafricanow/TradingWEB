@@ -58,6 +58,7 @@ export interface StaffUpdate {
   name?: string
   role?: string
   phone?: string
+  user_id?: string | null
   is_active?: boolean
   store_id?: string | null
   pos_enabled?: boolean
@@ -92,6 +93,10 @@ export async function applyStaffUpdate(
       values[field] = input[field];
     }
   }
+  const userBindingChanged = input.user_id !== undefined && input.user_id !== (current.user_id ?? null);
+  if (userBindingChanged) {
+    values.user_id = input.user_id;
+  }
 
   const security = planStaffPosUpdate(current, input, hashPosPin);
   Object.assign(values, security.values);
@@ -99,7 +104,7 @@ export async function applyStaffUpdate(
     ? await repository.update(id, values)
     : current;
 
-  if (security.revokeSessions) {
+  if (security.revokeSessions || userBindingChanged) {
     await repository.revokeActiveSessions(id, now);
   }
   return toPublicStaff(updated);
@@ -109,7 +114,7 @@ type StaffDatabase = typeof db | Parameters<Parameters<typeof db.transaction>[0]
 
 export async function resolveExplicitStaffUserId(
   database: typeof db,
-  input: StaffInput,
+  input: Pick<StaffInput, 'email' | 'user_id'> & { excludeStaffId?: string },
 ): Promise<string | null> {
   const requestedUserId = input.user_id?.trim() || null;
   if (!requestedUserId) return null;
@@ -124,7 +129,42 @@ export async function resolveExplicitStaffUserId(
   if (user.email.trim().toLowerCase() !== input.email.trim().toLowerCase()) {
     throw new Error('员工邮箱必须与绑定用户邮箱一致');
   }
+  const [boundRows] = await database.$client.execute(
+    'SELECT id FROM staff WHERE user_id = ? LIMIT 1',
+    [user.id],
+  );
+  const existingStaff = (boundRows as { id: string }[])[0];
+  if (existingStaff && existingStaff.id !== input.excludeStaffId) {
+    throw new Error('该用户账号已绑定其他员工');
+  }
   return user.id;
+}
+
+export async function lookupUserByEmail(email: string): Promise<{
+  id: string;
+  email: string;
+  name: string | null;
+  is_active: boolean;
+} | null> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized || !normalized.includes('@')) return null;
+  if (IS_DEMO_MODE) {
+    const match = MOCK_STAFF.find((s) => s.email.toLowerCase() === normalized && s.user_id);
+    if (!match?.user_id) return null;
+    return { id: match.user_id, email: match.email, name: match.name, is_active: match.is_active };
+  }
+  const [rows] = await db.$client.execute(
+    'SELECT id, email, name, is_active FROM users WHERE LOWER(email) = ? LIMIT 1',
+    [normalized],
+  );
+  const user = (rows as { id: string; email: string; name: string | null; is_active: boolean | number }[])[0];
+  if (!user) return null;
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name ?? null,
+    is_active: Boolean(user.is_active),
+  };
 }
 
 function databaseRepository(database: StaffDatabase): StaffUpdateRepository {
@@ -251,7 +291,18 @@ export async function updateStaff(id: string, input: StaffUpdate) {
       };
       return applyStaffUpdate(id, input, repository);
     }
-    return await db.transaction(async (tx) => applyStaffUpdate(id, input, databaseRepository(tx)));
+    let normalizedInput = input;
+    if (input.user_id !== undefined && input.user_id !== null) {
+      const [targetRow] = await db.select({ email: staff.email }).from(staff).where(eq(staff.id, id)).limit(1);
+      if (!targetRow) throw new Error('Staff not found');
+      const resolvedUserId = await resolveExplicitStaffUserId(db, {
+        email: targetRow.email,
+        user_id: input.user_id,
+        excludeStaffId: id,
+      });
+      normalizedInput = { ...input, user_id: resolvedUserId };
+    }
+    return await db.transaction(async (tx) => applyStaffUpdate(id, normalizedInput, databaseRepository(tx)));
   } catch (error) {
     throw error;
   }

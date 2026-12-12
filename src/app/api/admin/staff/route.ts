@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware"
 import { logActionSafely } from "@/services/admin/audit-service"
-import { listStaff, createStaff } from "@/services/admin/staff-service"
+import { listStaff, createStaff, lookupUserByEmail } from "@/services/admin/staff-service"
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
 import { getStore } from "@/services/admin/store-service"
 import { API_MESSAGES } from "@/lib/api-messages"
@@ -13,6 +13,11 @@ const ALLOWED_ROLES = new Set(["admin", "manager", "operator", "support"])
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ['admin']);
+    const lookupEmail = request.nextUrl.searchParams.get("lookup_email");
+    if (lookupEmail !== null) {
+      const user = await lookupUserByEmail(lookupEmail);
+      return NextResponse.json({ data: user });
+    }
     const actor = await requireUser(request);
     const allowedStoreId = await resolveStaffStoreScope(actor);
     const result = await listStaff(allowedStoreId);
@@ -91,7 +96,10 @@ export async function POST(request: NextRequest) {
     })
     return NextResponse.json({ data })
   } catch (err) {
-    if (err instanceof Error && err.message.includes("已被注册")) {
+    if (err instanceof Error && (
+      err.message.includes("已被注册")
+      || err.message.includes("已绑定其他员工")
+    )) {
       return NextResponse.json({ error: err.message }, { status: 409 })
     }
     if (err instanceof Error && (
