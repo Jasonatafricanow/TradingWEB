@@ -102,6 +102,8 @@ export const API_MESSAGES = {
   chatStatusInvalid: "Invalid conversation status",
   posSessionNotFound: "Active POS operator session not found",
   posStoreForbidden: "Access denied for this store",
+  campaignInvalid: "Campaign name and valid type are required",
+  campaignNotFound: "Campaign not found",
 } as const;
 
 export const IMPORT_MESSAGES = {
