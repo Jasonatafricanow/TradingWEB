@@ -54,6 +54,12 @@ export async function GET(request: NextRequest) {
       const field = row.key.slice(dotIdx + 1);
       result.site[field] = parseSettingValue(row.value);
     }
+    if (!result.site.siteName && typeof result.site.name === "string") {
+      result.site.siteName = result.site.name;
+    }
+    if (!result.site.contactEmail && typeof result.site.supportEmail === "string") {
+      result.site.contactEmail = result.site.supportEmail;
+    }
 
     return NextResponse.json({ data: result });
   } catch (err) {
@@ -71,7 +77,15 @@ export async function PUT(request: NextRequest) {
     if (!body?.site || typeof body.site !== "object" || Array.isArray(body.site)) {
       return NextResponse.json({ error: API_MESSAGES.siteSettingsRequired }, { status: 400 });
     }
-    for (const [field, value] of Object.entries(body.site as Record<string, unknown>)) {
+    const siteEntries = { ...(body.site as Record<string, unknown>) };
+    // Keep public storefront keys (site.name / site.supportEmail) synchronized with admin keys.
+    if (siteEntries.siteName !== undefined && siteEntries.name === undefined) {
+      siteEntries.name = siteEntries.siteName;
+    }
+    if (siteEntries.contactEmail !== undefined && siteEntries.supportEmail === undefined) {
+      siteEntries.supportEmail = siteEntries.contactEmail;
+    }
+    for (const [field, value] of Object.entries(siteEntries)) {
       const stored = value === null || value === undefined ? "" : String(value);
       await db.$client.execute(
         "INSERT INTO `site_settings` (`key`, `value`) VALUES (?, ?) " +

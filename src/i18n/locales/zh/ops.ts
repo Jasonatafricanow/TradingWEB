@@ -575,4 +575,5 @@ export const zhOps = {
   "admin.access_denied_desc": "当前角色无权访问此后台页面。",
   "admin.staff_check_failed": "无法验证员工权限，请重试。",
   "admin.retry_verify": "重试",
+  "briefing.manual_desc": "使用当前后台管理员登录态立即生成昨日简报（无需在浏览器输入 CRON_SECRET）。",
 } as const satisfies Record<keyof typeof enOps, string>;
