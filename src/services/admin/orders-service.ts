@@ -197,6 +197,30 @@ export async function getOrderViewCounts(storeId?: string | null): Promise<Recor
 }
 
 export async function getOrderStats(storeId?: string | null) {
+  const { IS_DEMO_MODE } = await import("@/config/constants");
+  if (IS_DEMO_MODE) {
+    const m = await import("@/lib/demo/commerce");
+    const demoOrders = m.demoListOrders();
+    const total = demoOrders.length;
+    const pending = demoOrders.filter((o) => ["pending", "paid", "processing"].includes(o.status)).length;
+    const monthRevenue = demoOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
+    const byStatus = new Map<string, { status: string; count: number; revenue: number }>();
+    for (const o of demoOrders) {
+      const cur = byStatus.get(o.status) ?? { status: o.status, count: 0, revenue: 0 };
+      cur.count += 1;
+      cur.revenue += Number(o.total_amount || 0);
+      byStatus.set(o.status, cur);
+    }
+    return {
+      total,
+      pending,
+      todayOrders: Math.min(3, total),
+      todayRevenue: Math.round((monthRevenue / Math.max(1, total)) * Math.min(3, total) * 100) / 100,
+      monthOrders: total,
+      monthRevenue: Math.round(monthRevenue * 100) / 100,
+      statusBreakdown: Array.from(byStatus.values()),
+    };
+  }
   try {
     const storeWhere = storeId ? " WHERE store_id = ?" : "";
     const storeAnd = storeId ? " AND store_id = ?" : "";

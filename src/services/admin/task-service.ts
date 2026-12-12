@@ -387,6 +387,15 @@ export async function listAdminTasks(filters: {
   pageSize?: number;
   allowedStoreId?: string | null;
 } = {}) {
+  const { IS_DEMO_MODE } = await import("@/config/constants");
+  if (IS_DEMO_MODE) {
+    return {
+      data: [],
+      total: 0,
+      page: filters.page || 1,
+      pageSize: filters.pageSize || 50,
+    };
+  }
   if (filters.sync !== false) {
     await syncOpenAdminTasks();
   }

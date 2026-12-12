@@ -25,6 +25,8 @@ export function computeZoneShipping(
 }
 
 export async function listDeliveryZones(activeOnly = false) {
+  const { IS_DEMO_MODE } = await import("@/config/constants");
+  if (IS_DEMO_MODE) return [];
   try {
     const query = activeOnly
       ? db.select().from(deliveryZones).where(eq(deliveryZones.is_active, true)).orderBy(asc(deliveryZones.sort_order))

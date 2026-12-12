@@ -52,6 +52,8 @@ function effectiveShipmentStoreId(row: { shipments: { store_id: string | null };
 }
 
 export async function listShipments(allowedStoreId?: string | null) {
+  const { IS_DEMO_MODE } = await import('@/config/constants');
+  if (IS_DEMO_MODE) return { data: [], error: null };
   try {
     const baseQuery = db
       .select()
