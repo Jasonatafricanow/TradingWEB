@@ -463,7 +463,6 @@ export async function updateAdminOrder(id: string, data: Record<string, unknown>
     if (data.buyer_name !== undefined) updates.buyer_name = data.buyer_name;
     if (data.buyer_email !== undefined) updates.buyer_email = data.buyer_email;
     if (data.buyer_phone !== undefined) updates.buyer_phone = data.buyer_phone;
-    if (data.tracking_number !== undefined) updates.tracking_number = data.tracking_number;
     if (data.payment_method !== undefined) updates.payment_method = data.payment_method || null;
     if (data.payment_id !== undefined) updates.payment_id = data.payment_id;
     updates.updated_at = new Date();

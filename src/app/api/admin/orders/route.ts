@@ -3,9 +3,12 @@ import { requireUser, requireStaffRole, errorResponse, AuthError } from "@/servi
 import { listOrdersPaginated, listAllOrders, getOrderViewCounts } from "@/services/admin/orders-service";
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import { db } from "@/lib/db";
-import { orders, stores } from "@/storage/database/shared/schema";
-import { eq } from "drizzle-orm";
+import { orders, orderItems, orderTimeline, products, stores } from "@/storage/database/shared/schema";
+import { eq, inArray } from "drizzle-orm";
 import { emptyToNull, moneyOrZero, dateOrNull } from "@/lib/sanitize";
+import { allocateInventory } from "@/services/inventory/inventory-allocation-service";
+import { logActionSafely } from "@/services/admin/audit-service";
+import { TIMELINE_MESSAGES } from "@/lib/api-messages";
 import { ValidationError } from "@/lib/errors";
 import { randomUUID } from "node:crypto";
 
@@ -159,6 +162,47 @@ export async function POST(request: NextRequest) {
       phone: body.buyer_phone || null,
     } : null;
 
+    interface RawManualOrderItem {
+      product_id?: unknown;
+      variant_id?: unknown;
+      product_title?: unknown;
+      sku?: unknown;
+      quantity?: unknown;
+      unit_price?: unknown;
+    }
+    const rawItems: RawManualOrderItem[] = Array.isArray(body.items) ? body.items : [];
+    const normalizedItems = rawItems.map((item, idx) => {
+      const productId = typeof item.product_id === "string" ? item.product_id.trim() : "";
+      if (!productId) throw new ValidationError(`Item #${idx + 1} requires product_id`);
+      const quantity = Number(item.quantity);
+      if (!Number.isInteger(quantity) || quantity <= 0) {
+        throw new ValidationError(`Item #${idx + 1} quantity must be a positive integer`);
+      }
+      const unitPrice = Number(item.unit_price);
+      if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+        throw new ValidationError(`Item #${idx + 1} unit_price must be a non-negative number`);
+      }
+      const variantId = typeof item.variant_id === "string" && item.variant_id.trim() ? item.variant_id.trim() : null;
+      const title = typeof item.product_title === "string" && item.product_title.trim() ? item.product_title.trim().slice(0, 255) : productId;
+      const sku = typeof item.sku === "string" && item.sku.trim() ? item.sku.trim().slice(0, 100) : null;
+      return {
+        productId,
+        variantId,
+        title,
+        sku,
+        quantity,
+        unitPriceCents: Math.round(unitPrice * 100),
+      };
+    });
+
+    const shippingCostStr = moneyOrZero(body.shipping_cost);
+    const itemsTotalCents = normalizedItems.reduce((sum, item) => sum + item.unitPriceCents * item.quantity, 0);
+    const computedTotal = normalizedItems.length > 0 && (body.total_amount === undefined || body.total_amount === null || body.total_amount === "")
+      ? ((itemsTotalCents + Math.round(Number(shippingCostStr) * 100)) / 100).toFixed(2)
+      : moneyOrZero(body.total_amount);
+
+    const allowShortfall = body.allow_shortfall === true && (user.role === "admin" || user.role === "manager");
+
     const orderData = {
       id: orderId,
       order_no: orderNo,
@@ -168,21 +212,89 @@ export async function POST(request: NextRequest) {
       status,
       payment_status: paymentStatus,
       financial_status: financialStatus,
+      payment_method: emptyToNull(body.payment_method),
       currency: typeof body.currency === "string" && body.currency.trim() ? body.currency.trim().toUpperCase() : "USD",
-      total_amount: moneyOrZero(body.total_amount),
+      total_amount: computedTotal,
       buyer_email: emptyToNull(body.buyer_email),
       buyer_name: emptyToNull(body.buyer_name),
       buyer_phone: emptyToNull(body.buyer_phone),
       delivery_zone_id: emptyToNull(body.delivery_zone_id),
-      shipping_cost: moneyOrZero(body.shipping_cost),
+      shipping_cost: shippingCostStr,
       delivery_date: dateOrNull(body.delivery_date),
       delivery_time_slot: emptyToNull(body.delivery_time_slot),
       shipping_address: shippingAddress as any,
       notes: emptyToNull(body.notes),
+      ...(paymentStatus === "paid" ? { paid_at: new Date() } : {}),
     };
 
-    await db.insert(orders).values(orderData);
-    
+    await db.transaction(async (tx) => {
+      await tx.insert(orders).values(orderData);
+      if (normalizedItems.length > 0) {
+        const productIds = [...new Set(normalizedItems.map((item) => item.productId))];
+        const productRows = await tx
+          .select({ id: products.id, type: products.type })
+          .from(products)
+          .where(inArray(products.id, productIds));
+        const productTypeMap = new Map(productRows.map((p) => [p.id, p.type || "physical"]));
+
+        await tx.insert(orderItems).values(
+          normalizedItems.map((item) => ({
+            id: randomUUID(),
+            order_id: orderId,
+            product_id: item.productId,
+            variant_id: item.variantId,
+            product_title: item.title,
+            product_title_en: item.title,
+            product_type: productTypeMap.get(item.productId) || "physical",
+            quantity: item.quantity,
+            unit_price: (item.unitPriceCents / 100).toFixed(2),
+            subtotal: ((item.unitPriceCents * item.quantity) / 100).toFixed(2),
+          })),
+        );
+        if (paymentStatus === "paid") {
+          await allocateInventory({
+            storeId: resolvedStoreId,
+            lines: normalizedItems.map((item) => ({
+              productId: item.productId,
+              variantId: item.variantId,
+              productType: productTypeMap.get(item.productId) || "physical",
+              title: item.title,
+              quantity: item.quantity,
+            })),
+            operatorId: user.staffId || user.id,
+            referenceType: "order",
+            referenceId: orderId,
+            note: `Manual admin order ${orderNo}`,
+            allowShortfall,
+          }, undefined, tx);
+        }
+      }
+      await tx.insert(orderTimeline).values({
+        id: randomUUID(),
+        order_id: orderId,
+        action: "created",
+        description: TIMELINE_MESSAGES.manualOrderCreated(normalizedItems.length),
+        new_value: status,
+        operator_id: user.staffId || user.id,
+      });
+    });
+
+    await logActionSafely({
+      userId: user.id,
+      action: "order.create_manual",
+      entityType: "order",
+      entityId: orderId,
+      details: {
+        order_no: orderNo,
+        status,
+        payment_status: paymentStatus,
+        total_amount: computedTotal,
+        currency: orderData.currency,
+        item_count: normalizedItems.length,
+        store_id: resolvedStoreId,
+      },
+    });
+
     const [row] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
     return NextResponse.json({ data: row });
   } catch (err: any) {

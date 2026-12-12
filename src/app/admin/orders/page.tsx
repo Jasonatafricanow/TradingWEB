@@ -3,8 +3,27 @@
 import { useEffect, useState, useCallback } from "react";
 import { useI18n } from "@/contexts/i18n-context";
 import { PageHeader, DataTable, FilterBar, type ColumnDef } from "../_components";
+import { CatalogSkuPicker, type CatalogSkuOption } from "../_components/CatalogSkuPicker";
+import { CURRENCIES } from "@/config/currency";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { apiFetch } from "@/lib/client-api";
+import { getErrorMessage } from "@/lib/error-message";
+import { Plus, Trash } from "@phosphor-icons/react";
 import { toast } from "sonner";
+
+interface ManualOrderLine {
+  product_id: string;
+  variant_id: string | null;
+  product_title: string;
+  sku: string | null;
+  quantity: number;
+  unit_price: string;
+}
 
 // ── Types ──
 interface OrderItem {
@@ -89,6 +108,94 @@ export default function AdminOrdersPage() {
   const [total, setTotal] = useState(0);
   const pageSize = 20;
 
+  // Manual order creation dialog state
+  const [createOpen, setCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [manualBuyerName, setManualBuyerName] = useState("");
+  const [manualBuyerEmail, setManualBuyerEmail] = useState("");
+  const [manualBuyerPhone, setManualBuyerPhone] = useState("");
+  const [manualCurrency, setManualCurrency] = useState("USD");
+  const [manualStatus, setManualStatus] = useState<"pending" | "paid">("pending");
+  const [manualPaymentMethod, setManualPaymentMethod] = useState("offline_bank");
+  const [manualShippingCost, setManualShippingCost] = useState("0");
+  const [manualNotes, setManualNotes] = useState("");
+  const [manualLines, setManualLines] = useState<ManualOrderLine[]>([]);
+
+  const handleAddManualSku = (sku: CatalogSkuOption) => {
+    setManualLines((prev) => {
+      const idx = prev.findIndex((l) => l.product_id === sku.product_id && l.variant_id === sku.variant_id);
+      if (idx >= 0) {
+        return prev.map((l, i) => (i === idx ? { ...l, quantity: l.quantity + 1 } : l));
+      }
+      return [
+        ...prev,
+        {
+          product_id: sku.product_id,
+          variant_id: sku.variant_id,
+          product_title: sku.variant_title ? `${sku.product_title} (${sku.variant_title})` : sku.product_title,
+          sku: sku.sku,
+          quantity: 1,
+          unit_price: Number(sku.price || 0).toFixed(2),
+        },
+      ];
+    });
+  };
+
+  const manualComputedTotal = (
+    manualLines.reduce((sum, l) => sum + Math.max(0, Number(l.unit_price || 0)) * Math.max(1, l.quantity), 0)
+    + Math.max(0, Number(manualShippingCost || 0))
+  ).toFixed(2);
+
+  const handleCreateManualOrder = async () => {
+    if (manualLines.length === 0) {
+      toast.error(t("orders.manual_items_required"));
+      return;
+    }
+    setCreating(true);
+    try {
+      const res = await apiFetch("/api/admin/orders", {
+        method: "POST",
+        body: JSON.stringify({
+          buyer_name: manualBuyerName.trim() || undefined,
+          buyer_email: manualBuyerEmail.trim() || undefined,
+          buyer_phone: manualBuyerPhone.trim() || undefined,
+          currency: manualCurrency,
+          status: manualStatus,
+          payment_status: manualStatus === "paid" ? "paid" : "unpaid",
+          payment_method: manualPaymentMethod || undefined,
+          shipping_cost: manualShippingCost || "0",
+          notes: manualNotes.trim() || undefined,
+          items: manualLines.map((l) => ({
+            product_id: l.product_id,
+            variant_id: l.variant_id,
+            product_title: l.product_title,
+            sku: l.sku,
+            quantity: l.quantity,
+            unit_price: Number(l.unit_price || 0),
+          })),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) {
+        throw new Error(getErrorMessage(json.error, t("orders.manual_create_failed")));
+      }
+      toast.success(t("orders.manual_created"));
+      setCreateOpen(false);
+      setManualBuyerName("");
+      setManualBuyerEmail("");
+      setManualBuyerPhone("");
+      setManualShippingCost("0");
+      setManualNotes("");
+      setManualLines([]);
+      void fetchOrders();
+      void fetchViewCounts();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("orders.manual_create_failed"));
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const changeView = (v: string) => {
     setView(v);
     setPage(1);
@@ -132,7 +239,16 @@ export default function AdminOrdersPage() {
 
   return (
     <>
-      <PageHeader title={t("admin.orders")} description="Track and manage customer orders" />
+      <PageHeader
+        title={t("admin.orders")}
+        description="Track and manage customer orders"
+        actions={
+          <Button size="sm" onClick={() => setCreateOpen(true)}>
+            <Plus className="h-4 w-4 mr-1" />
+            {t("orders.create_manual_btn")}
+          </Button>
+        }
+      />
 
       {/* Saved Views */}
       <div className="mb-4 flex flex-wrap gap-1 border-b border-gray-200">
@@ -184,6 +300,123 @@ export default function AdminOrdersPage() {
         pagination={{ page, pageSize, total, onPageChange: setPage }}
         onRowClick={(r) => window.location.href = `/admin/orders/${r.id}`}
       />
+
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t("orders.create_manual_title")}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <Label>{t("orders.manual_buyer_name")}</Label>
+                <Input value={manualBuyerName} onChange={(e) => setManualBuyerName(e.target.value)} />
+              </div>
+              <div>
+                <Label>{t("orders.manual_buyer_email")}</Label>
+                <Input type="email" value={manualBuyerEmail} onChange={(e) => setManualBuyerEmail(e.target.value)} />
+              </div>
+              <div>
+                <Label>{t("orders.manual_buyer_phone")}</Label>
+                <Input value={manualBuyerPhone} onChange={(e) => setManualBuyerPhone(e.target.value)} />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <Label>{t("orders.manual_currency")}</Label>
+                <Select value={manualCurrency} onValueChange={setManualCurrency}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {CURRENCIES.map((c) => (
+                      <SelectItem key={c.code} value={c.code}>{c.code}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>{t("orders.manual_status")}</Label>
+                <Select value={manualStatus} onValueChange={(v) => setManualStatus(v as "pending" | "paid")}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pending">{t("orders.manual_status_pending")}</SelectItem>
+                    <SelectItem value="paid">{t("orders.manual_status_paid")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>{t("orders.manual_payment_method")}</Label>
+                <Input value={manualPaymentMethod} onChange={(e) => setManualPaymentMethod(e.target.value)} />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label>{t("orders.manual_add_sku")}</Label>
+              <CatalogSkuPicker onSelect={handleAddManualSku} />
+              {manualLines.length > 0 && (
+                <div className="space-y-2 rounded-lg border p-3">
+                  {manualLines.map((line, idx) => (
+                    <div key={`${line.product_id}-${line.variant_id || "base"}`} className="flex flex-wrap items-center gap-2 text-sm">
+                      <div className="flex-1 min-w-[160px] truncate font-medium">{line.product_title}</div>
+                      <Input
+                        type="number"
+                        min={1}
+                        className="w-20"
+                        value={line.quantity}
+                        aria-label={t("orders.manual_qty")}
+                        onChange={(e) => {
+                          const qty = Math.max(1, Math.trunc(Number(e.target.value) || 1));
+                          setManualLines((prev) => prev.map((l, i) => (i === idx ? { ...l, quantity: qty } : l)));
+                        }}
+                      />
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        className="w-28"
+                        value={line.unit_price}
+                        aria-label={t("orders.manual_unit_price")}
+                        onChange={(e) =>
+                          setManualLines((prev) => prev.map((l, i) => (i === idx ? { ...l, unit_price: e.target.value } : l)))
+                        }
+                      />
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label={t("orders.manual_remove_item")}
+                        onClick={() => setManualLines((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash className="h-4 w-4 text-red-500" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <Label>{t("orders.manual_shipping_cost")}</Label>
+                <Input type="number" step="0.01" min={0} value={manualShippingCost} onChange={(e) => setManualShippingCost(e.target.value)} />
+              </div>
+              <div className="flex flex-col justify-end text-right">
+                <span className="text-xs text-muted-foreground">{t("orders.manual_total")}</span>
+                <span className="text-lg font-bold font-mono">{manualCurrency} {manualComputedTotal}</span>
+              </div>
+            </div>
+
+            <div>
+              <Label>{t("orders.manual_notes")}</Label>
+              <Textarea rows={2} value={manualNotes} onChange={(e) => setManualNotes(e.target.value)} />
+            </div>
+
+            <Button className="w-full" disabled={creating} onClick={() => void handleCreateManualOrder()}>
+              {t("orders.manual_submit")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
