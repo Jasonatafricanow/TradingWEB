@@ -3,7 +3,7 @@ import { managerMayUse, type AdminSection } from "@/lib/admin-sections";
 import { loadManagerGrant } from "@/services/admin/role-permissions-service";
 
 export interface GlobalSearchResultItem {
-  kind: "product" | "sku" | "purchase_order" | "supplier" | "order";
+  kind: "product" | "sku" | "purchase_order" | "supplier" | "order" | "customer";
   id: string;
   title: string;
   subtitle: string;
@@ -13,10 +13,10 @@ export interface GlobalSearchResultItem {
 
 async function resolveAllowedKinds(role: string | undefined): Promise<Set<GlobalSearchResultItem["kind"]>> {
   if (role === "admin" || role === "operator") {
-    return new Set(["product", "sku", "purchase_order", "supplier", "order"]);
+    return new Set(["product", "sku", "purchase_order", "supplier", "order", "customer"]);
   }
   if (role === "support") {
-    return new Set(["order"]);
+    return new Set(["order", "customer"]);
   }
   if (role === "manager") {
     const grant = await loadManagerGrant();
@@ -26,6 +26,7 @@ async function resolveAllowedKinds(role: string | undefined): Promise<Set<Global
       ["purchase_order", "purchase-orders"],
       ["supplier", "suppliers"],
       ["order", "orders"],
+      ["customer", "customers"],
     ];
     const allowed = new Set<GlobalSearchResultItem["kind"]>();
     for (const [kind, sec] of mapSection) {
@@ -203,6 +204,32 @@ export async function searchAdminEntities(input: {
               subtitle: [r.buyer_email, r.total_amount].filter(Boolean).join(" · ") || String(r.id),
               badge: String(r.status || "order"),
               href: `/admin/orders/${String(r.id)}`,
+            });
+          }
+        }),
+    );
+  }
+
+  if (allowed.has("customer")) {
+    queries.push(
+      db.$client
+        .execute(
+          `SELECT id, name, email, phone
+           FROM users
+           WHERE name LIKE ? OR email LIKE ? OR phone LIKE ?
+           ORDER BY created_at DESC
+           LIMIT ?`,
+          [likePattern, likePattern, likePattern, String(limit)],
+        )
+        .then(([rows]) => {
+          for (const r of (rows as Array<Record<string, unknown>>) || []) {
+            results.push({
+              kind: "customer",
+              id: String(r.id),
+              title: String(r.name || r.email || r.id),
+              subtitle: [r.email, r.phone].filter(Boolean).join(" · ") || String(r.id),
+              badge: "customer",
+              href: `/admin/customers/${String(r.id)}`,
             });
           }
         }),

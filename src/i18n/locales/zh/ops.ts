@@ -1093,4 +1093,7 @@ export const zhOps = {
   "sales.dead_stock_last_sold": "最近售出",
   "sales.dead_stock_never": "从未售出",
   "sales.dead_stock_action_promo": "去建促销",
+  "search.quick_pages": "常用页面直达",
+  "search.badge_page": "页面",
+  "search.keyboard_hint": "↑↓ 切换 · Enter 跳转 · Esc 关闭",
 } as const satisfies Record<keyof typeof enOps, string>;

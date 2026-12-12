@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useI18n } from "@/contexts/i18n-context";
 import { apiFetch } from "@/lib/client-api";
+import { ADMIN_NAV_GROUPS, canRoleAccessAdminPath } from "@/components/admin-navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -24,13 +25,19 @@ interface SearchHit {
   href: string;
 }
 
-export function GlobalSearchPalette() {
+interface GlobalSearchPaletteProps {
+  staffRole?: string | null;
+  staffSections?: string[];
+}
+
+export function GlobalSearchPalette({ staffRole, staffSections }: GlobalSearchPaletteProps = {}) {
   const { t } = useI18n();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<SearchHit[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -42,6 +49,29 @@ export function GlobalSearchPalette() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  const navHits = useMemo<SearchHit[]>(() => {
+    const clean = query.trim().toLowerCase();
+    const list: SearchHit[] = [];
+    for (const group of ADMIN_NAV_GROUPS) {
+      const groupLabel = t(group.labelKey);
+      for (const item of group.items) {
+        if (staffRole && !canRoleAccessAdminPath(item.href, staffRole, staffSections)) continue;
+        const label = t(item.labelKey);
+        if (!clean || label.toLowerCase().includes(clean) || item.id.toLowerCase().includes(clean) || item.href.toLowerCase().includes(clean) || groupLabel.toLowerCase().includes(clean)) {
+          list.push({
+            kind: "page",
+            id: item.id,
+            title: label,
+            subtitle: `${groupLabel} · ${item.href}`,
+            badge: t("search.badge_page"),
+            href: item.href,
+          });
+        }
+      }
+    }
+    return clean ? list.slice(0, 6) : list.slice(0, 10);
+  }, [query, staffRole, staffSections, t]);
 
   useEffect(() => {
     const clean = query.trim();
@@ -66,10 +96,34 @@ export function GlobalSearchPalette() {
     return () => clearTimeout(timer);
   }, [open, query]);
 
+  const combinedHits = useMemo(() => {
+    if (!query.trim()) return navHits;
+    return [...navHits, ...results];
+  }, [query, navHits, results]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query, results.length, open]);
+
   const jumpTo = (href: string) => {
     setOpen(false);
     setQuery("");
     router.push(href);
+  };
+
+  const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (combinedHits.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % combinedHits.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + combinedHits.length) % combinedHits.length);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const target = combinedHits[activeIndex] || combinedHits[0];
+      if (target) jumpTo(target.href);
+    }
   };
 
   return (
@@ -100,21 +154,26 @@ export function GlobalSearchPalette() {
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={handleInputKeyDown}
               placeholder={t("search.placeholder")}
             />
+            {!query.trim() && (
+              <div className="text-[11px] font-medium text-muted-foreground px-1">{t("search.quick_pages")}</div>
+            )}
             <div className="max-h-80 overflow-y-auto divide-y rounded-md border">
-              {!query.trim() ? (
-                <div className="p-4 text-xs text-muted-foreground">{t("search.min_chars")}</div>
-              ) : loading ? (
+              {loading && combinedHits.length === 0 ? (
                 <div className="p-4 text-xs text-muted-foreground">{t("common.loading")}</div>
-              ) : results.length === 0 ? (
+              ) : combinedHits.length === 0 ? (
                 <div className="p-4 text-xs text-muted-foreground">{t("search.empty")}</div>
               ) : (
-                results.map((hit) => (
+                combinedHits.map((hit, idx) => (
                   <button
                     key={`${hit.kind}:${hit.id}`}
                     type="button"
-                    className="w-full flex items-center justify-between gap-3 px-3 py-2.5 text-left hover:bg-muted/60 transition-colors"
+                    className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 text-left transition-colors ${
+                      idx === activeIndex ? "bg-blue-50/70" : "hover:bg-muted/60"
+                    }`}
+                    onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => jumpTo(hit.href)}
                   >
                     <div className="min-w-0">
@@ -127,6 +186,10 @@ export function GlobalSearchPalette() {
                   </button>
                 ))
               )}
+            </div>
+            <div className="text-[11px] text-muted-foreground flex items-center justify-between px-1">
+              <span>{t("search.keyboard_hint")}</span>
+              {loading && <span>{t("common.loading")}</span>}
             </div>
           </div>
         </DialogContent>
