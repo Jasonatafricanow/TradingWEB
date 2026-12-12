@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { asc, and, eq, isNull } from "drizzle-orm";
-import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
+import { AuthError, requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { logActionSafely } from "@/services/admin/audit-service";
 import { DELIVERY_METHODS } from "@/config/delivery-methods";
 import { db } from "@/lib/db";
 import { listProductTypes } from "@/services/admin/product-type-service";
@@ -31,12 +32,18 @@ export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
 
+    const includeInactive = request.nextUrl.searchParams.get("includeInactive") === "true";
+
     let customMethods: Array<Record<string, unknown>> = [];
     try {
       const rows = await db
         .select()
         .from(deliveryMethods)
-        .where(and(eq(deliveryMethods.is_active, true), isNull(deliveryMethods.deleted_at)))
+        .where(
+          includeInactive
+            ? isNull(deliveryMethods.deleted_at)
+            : and(eq(deliveryMethods.is_active, true), isNull(deliveryMethods.deleted_at)),
+        )
         .orderBy(asc(deliveryMethods.sort_order));
 
       customMethods = rows.map((row) => ({
@@ -46,7 +53,7 @@ export async function GET(request: NextRequest) {
         label_en: row.label_en,
         applicable_types: row.applicable_types,
         sort_order: row.sort_order,
-        is_active: true,
+        is_active: row.is_active,
         is_builtin: false,
       }));
     } catch {
@@ -69,6 +76,10 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin"]);
+    const actor = await requireUser(request);
+    if (actor.role !== "admin") {
+      throw new AuthError("Admin role required", 403);
+    }
 
     const body = await request.json();
     const code = normalizeText(body.code, 64).toLowerCase();
@@ -127,6 +138,14 @@ export async function POST(request: NextRequest) {
       applicable_types: types,
       sort_order: sortOrder,
       is_active: true,
+    });
+
+    await logActionSafely({
+      userId: actor.id,
+      action: "delivery_method.create",
+      entityType: "delivery_method",
+      entityId: id,
+      details: { code, label, applicable_types: types },
     });
 
     return NextResponse.json({

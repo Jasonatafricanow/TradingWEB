@@ -23,7 +23,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "sonner"
 import { PageHeader, CatalogSkuPicker, type CatalogSkuOption } from "../_components";
-import { ArrowsClockwise, ArrowsLeftRight, Eye, Package, Plus, Truck, Warehouse, X } from "@phosphor-icons/react";
+import { ArrowsClockwise, ArrowsLeftRight, Eye, Package, PencilSimple, Plus, Truck, Warehouse, X } from "@phosphor-icons/react";
 
 interface Warehouse {
   id: string; name: string; location?: string; is_active: boolean; type?: string
@@ -95,6 +95,12 @@ export default function AdminWarehousesPage() {
   const [location, setLocation] = useState("")
   const [whType, setWhType] = useState("warehouse")
 
+  // Edit warehouse
+  const [editingWh, setEditingWh] = useState<Warehouse | null>(null)
+  const [editWhName, setEditWhName] = useState("")
+  const [editWhLocation, setEditWhLocation] = useState("")
+  const [editWhSaving, setEditWhSaving] = useState(false)
+
   // Multi-SKU Transfer
   const [transferOpen, setTransferOpen] = useState(false)
   const [transferring, setTransferring] = useState(false)
@@ -165,6 +171,39 @@ export default function AdminWarehousesPage() {
       setAddOpen(false); setName(""); setLocation(""); setWhType("warehouse"); load()
     } catch (err) { toast.error(err instanceof Error ? (err as Error).message : "添加失败") }
     finally { setAdding(false) }
+  }
+
+  const openEditWh = (wh: Warehouse) => {
+    setEditingWh(wh)
+    setEditWhName(wh.name)
+    setEditWhLocation(wh.location || "")
+  }
+
+  const handleEditWh = async () => {
+    if (!editingWh) return
+    if (!editWhName.trim()) return toast.error(t("warehouses.name_required"))
+    setEditWhSaving(true)
+    try {
+      const res = await apiFetch("/api/admin/warehouses", {
+        method: "PUT",
+        body: JSON.stringify({
+          id: editingWh.id,
+          name: editWhName.trim(),
+          location: editWhLocation.trim() || null,
+        }),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(extractErrorMessage(err, t("warehouses.edit_failed")))
+      }
+      toast.success(t("warehouses.edit_saved"))
+      setEditingWh(null)
+      load()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("warehouses.edit_failed"))
+    } finally {
+      setEditWhSaving(false)
+    }
   }
 
   const handleToggle = async (wh: Warehouse) => {
@@ -565,14 +604,31 @@ export default function AdminWarehousesPage() {
                     </CardHeader>
                     <CardContent>
                       <p className="text-sm text-muted-foreground">{wh.location || "未设置位置"}</p>
-                      <Button variant="ghost" size="sm" className="mt-2 text-xs" onClick={() => handleToggle(wh)}>
-                        {wh.is_active ? "禁用" : "启用"}
-                      </Button>
+                      <div className="mt-2 flex items-center gap-1">
+                        <Button variant="ghost" size="sm" className="text-xs" onClick={() => openEditWh(wh)}>
+                          <PencilSimple className="h-3.5 w-3.5 mr-1" /> {t("warehouses.edit_title")}
+                        </Button>
+                        <Button variant="ghost" size="sm" className="text-xs" onClick={() => handleToggle(wh)}>
+                          {wh.is_active ? "禁用" : "启用"}
+                        </Button>
+                      </div>
                     </CardContent>
                   </Card>
                 ))}
               </div>
             )}
+            <Dialog open={!!editingWh} onOpenChange={(open) => { if (!open) setEditingWh(null) }}>
+              <DialogContent>
+                <DialogHeader><DialogTitle>{t("warehouses.edit_title")}</DialogTitle></DialogHeader>
+                <div className="space-y-3">
+                  <div><Label>{t("warehouses.name_field")}</Label><Input value={editWhName} onChange={(e) => setEditWhName(e.target.value)} /></div>
+                  <div><Label>{t("warehouses.location_optional")}</Label><Input value={editWhLocation} onChange={(e) => setEditWhLocation(e.target.value)} /></div>
+                  <Button onClick={handleEditWh} className="w-full" disabled={editWhSaving}>
+                    {t("warehouses.edit_save")}
+                  </Button>
+                </div>
+              </DialogContent>
+            </Dialog>
           </TabsContent>
 
           <TabsContent value="suppliers">
