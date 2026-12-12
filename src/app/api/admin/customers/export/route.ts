@@ -2,6 +2,7 @@ import { csvStream } from "@/lib/csv";
 import { NextRequest, NextResponse } from "next/server";
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
+import { logActionSafely } from "@/services/admin/audit-service";
 import { db } from "@/lib/db";
 import {
   buildUsdConversionSql,
@@ -67,6 +68,13 @@ export async function GET(request: NextRequest) {
 
     const headers = ["Email", "Name", "Phone", "WhatsApp", "Total Orders", "Total Spent (USD)", "Last Order At", "Tags", "Tier"];
     const filename = tierWhere[tier] ? `customers-${tier}.csv` : "customers-all.csv";
+
+    await logActionSafely({
+      userId: user.id,
+      action: "customer.export",
+      entityType: "customer",
+      details: { tier: tier || "all", store_id: storeId },
+    });
 
     return new NextResponse(csvStream(headers, fetchPage), {
       headers: {

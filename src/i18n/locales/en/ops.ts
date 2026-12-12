@@ -569,4 +569,7 @@ export const enOps = {
   "staff.store_label": "Store",
   "staff.store_placeholder": "Select store",
   "staff.store_unassigned": "Unassigned",
+  "admin.access_denied_desc": "Your role does not have permission to open this admin page.",
+  "admin.staff_check_failed": "Could not verify staff permissions. Please retry.",
+  "admin.retry_verify": "Retry",
 } as const;

@@ -572,4 +572,7 @@ export const zhOps = {
   "staff.store_label": "所属门店",
   "staff.store_placeholder": "选择门店",
   "staff.store_unassigned": "未分配",
+  "admin.access_denied_desc": "当前角色无权访问此后台页面。",
+  "admin.staff_check_failed": "无法验证员工权限，请重试。",
+  "admin.retry_verify": "重试",
 } as const satisfies Record<keyof typeof enOps, string>;

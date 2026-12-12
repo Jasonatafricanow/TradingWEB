@@ -4,6 +4,7 @@ import { NotFoundError } from "@/lib/errors"
 import { IS_DEMO_MODE } from "@/config/constants"
 import { loadManagerGrant } from "@/services/admin/role-permissions-service"
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
+import { logActionSafely } from "@/services/admin/audit-service"
 import { parseStoreMetadata } from "@/services/admin/pos-store-config"
 import {
   getStore,
@@ -88,6 +89,13 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       ? body
       : sanitizeNonAdminStoreUpdate(body, existing.data.metadata)
     const data = await updateStore(id, payload)
+    await logActionSafely({
+      userId: user.id,
+      action: "store.update",
+      entityType: "store",
+      entityId: id,
+      details: { status: payload.status ?? existing.data.status },
+    })
     return NextResponse.json({ data })
   } catch (err) { return errorResponse(err) }
 }
@@ -101,6 +109,12 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     }
     const { id } = await params
     const data = await deleteStore(id)
+    await logActionSafely({
+      userId: user.id,
+      action: "store.delete",
+      entityType: "store",
+      entityId: id,
+    })
     return NextResponse.json({ data })
   } catch (err) { return errorResponse(err) }
 }

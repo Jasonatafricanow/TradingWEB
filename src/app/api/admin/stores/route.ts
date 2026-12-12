@@ -4,6 +4,7 @@ import { NotFoundError } from "@/lib/errors"
 import { IS_DEMO_MODE } from "@/config/constants"
 import { loadManagerGrant } from "@/services/admin/role-permissions-service"
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
+import { logActionSafely } from "@/services/admin/audit-service"
 import { parseStoreMetadata } from "@/services/admin/pos-store-config"
 import {
   listStores,
@@ -76,6 +77,13 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     if (!body.name) return NextResponse.json({ error: "name is required" }, { status: 400 })
     const data = await createStore(body)
+    await logActionSafely({
+      userId: user.id,
+      action: "store.create",
+      entityType: "store",
+      entityId: (data as { id?: string } | null)?.id,
+      details: { name: body.name },
+    })
     return NextResponse.json({ data })
   } catch (err) { return errorResponse(err) }
 }

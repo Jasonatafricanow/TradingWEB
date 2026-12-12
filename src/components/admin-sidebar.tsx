@@ -50,23 +50,30 @@ const roleLabelKeys: Record<string, TranslationKey> = {
   manager: "role.manager",
 };
 
-export function AdminSidebar() {
+export interface AdminSidebarStaffProps {
+  staffRole?: string | null;
+  staffName?: string | null;
+  staffSections?: string[];
+}
+
+export function AdminSidebar(props: AdminSidebarStaffProps = {}) {
   const pathname = usePathname();
   const { user, signOut } = useAuth();
   const router = useRouter();
   const { t, locale, setLocale } = useI18n();
-  const [staffRole, setStaffRole] = useState<string | null>(null);
-  const [staffName, setStaffName] = useState<string | null>(null);
-  const [staffSections, setStaffSections] = useState<string[] | undefined>(undefined);
+  const hasExternalStaff = props.staffRole !== undefined;
+  const [fetchedRole, setFetchedRole] = useState<string | null>(null);
+  const [fetchedName, setFetchedName] = useState<string | null>(null);
+  const [fetchedSections, setFetchedSections] = useState<string[] | undefined>(undefined);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(() =>
     initialExpandedGroupIds(pathname),
   );
 
   useEffect(() => {
+    if (hasExternalStaff) return;
     apiFetch("/api/admin/staff/me")
       .then((res) => {
         if (res.status === 401 || res.status === 403) {
-          // 非 staff 用户或无后台权限 → 跳回首页
           toast.error(t("errors.access_denied"));
           router.replace("/");
           return null;
@@ -75,13 +82,17 @@ export function AdminSidebar() {
       })
       .then((json) => {
         if (json?.data) {
-          setStaffRole(json.data.role);
-          setStaffName(json.data.name);
-          setStaffSections(Array.isArray(json.data.sections) ? json.data.sections : undefined);
+          setFetchedRole(json.data.role);
+          setFetchedName(json.data.name);
+          setFetchedSections(Array.isArray(json.data.sections) ? json.data.sections : undefined);
         }
       })
-      .catch(() => { /* 网络错误静默忽略，角色保持 null */ });
-  }, [router]);
+      .catch(() => { /* fail closed: role remains null */ });
+  }, [hasExternalStaff, router, t]);
+
+  const staffRole = hasExternalStaff ? (props.staffRole ?? null) : fetchedRole;
+  const staffName = hasExternalStaff ? (props.staffName ?? null) : fetchedName;
+  const staffSections = hasExternalStaff ? props.staffSections : fetchedSections;
 
   useEffect(() => {
     setExpandedGroupIds((current) => expandForPathname(current, pathname));
@@ -199,6 +210,7 @@ export function AdminSidebar() {
               <div className="px-3 py-1 flex items-center gap-2">
                 <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
                   staffRole === 'admin' ? 'bg-purple-100 text-purple-700' :
+                  staffRole === 'manager' ? 'bg-amber-100 text-amber-700' :
                   staffRole === 'operator' ? 'bg-blue-100 text-blue-700' :
                   'bg-green-100 text-green-700'
                 }`}>

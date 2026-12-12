@@ -1,7 +1,8 @@
 // GET /api/admin/affiliates — 推广者列表
 // POST /api/admin/affiliates — 手动创建推广者
 import { NextRequest, NextResponse } from "next/server"
-import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
+import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware"
+import { logActionSafely } from "@/services/admin/audit-service"
 import { listAffiliates, adminCreateAffiliate } from "@/services/affiliate/affiliate-service"
 import { ValidationError } from "@/lib/errors"
 
@@ -18,6 +19,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"])
+    const actor = await requireUser(request)
     const body = await request.json()
     const email = String(body.email || "").trim().toLowerCase()
     const nickname = String(body.nickname || "").trim()
@@ -36,6 +38,13 @@ export async function POST(request: NextRequest) {
       nickname,
       rate,
       status: body.status === "pending" ? "pending" : "active",
+    })
+    await logActionSafely({
+      userId: actor.id,
+      action: "affiliate.create",
+      entityType: "affiliate",
+      entityId: (data as { id?: string } | null)?.id,
+      details: { email, nickname, rate },
     })
     return NextResponse.json({ data })
   } catch (err) {

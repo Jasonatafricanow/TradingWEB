@@ -60,7 +60,7 @@ export async function markRecovered(userId: string, executor: Executor = db) {
 }
 
 export async function listAbandonedCarts(options: {
-  page?: number; pageSize?: number; search?: string; recovered?: boolean;
+  page?: number; pageSize?: number; search?: string; recovered?: boolean; storeId?: string | null;
 } = {}) {
   const page = Number.isFinite(options.page) ? Math.max(1, Math.trunc(options.page!)) : 1;
   const pageSize = Number.isFinite(options.pageSize) ? Math.min(200, Math.max(1, Math.trunc(options.pageSize!))) : 50;
@@ -76,6 +76,9 @@ export async function listAbandonedCarts(options: {
   }
   if (typeof options.recovered === 'boolean') {
     conditions.push(options.recovered ? sql`${abandonedCarts.recovered_at} IS NOT NULL` : isNull(abandonedCarts.recovered_at));
+  }
+  if (options.storeId) {
+    conditions.push(sql`EXISTS (SELECT 1 FROM orders so WHERE so.user_id = ${abandonedCarts.user_id} AND so.store_id = ${options.storeId})`);
   }
   const where = and(...conditions);
   const [count] = await db.select({ total: sql<number>`COUNT(*)` }).from(abandonedCarts).where(where);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GRANTABLE_SECTIONS, managerMayUse, normalizeManagerGrant, sectionForApiPath } from "../admin-sections";
-import { ADMIN_NAV_GROUPS, filterNavigationForRole } from "@/components/admin-navigation";
+import { ADMIN_NAV_GROUPS, canRoleAccessAdminPath, filterNavigationForRole } from "@/components/admin-navigation";
 
 describe("manager grants", () => {
   it("defaults to POS only", () => {
@@ -32,5 +32,15 @@ describe("manager grants", () => {
     const shown = filterNavigationForRole(ADMIN_NAV_GROUPS, "manager", ["orders", "pos"])
       .flatMap((group) => group.items.map((item) => item.id));
     expect(shown.sort()).toEqual(["orders", "pos"]);
+  });
+
+  it("fails closed when role is null and enforces route-level access", () => {
+    expect(filterNavigationForRole(ADMIN_NAV_GROUPS, null)).toEqual([]);
+    expect(canRoleAccessAdminPath("/admin", null)).toBe(false);
+    expect(canRoleAccessAdminPath("/admin/settings", "support")).toBe(false);
+    expect(canRoleAccessAdminPath("/admin/orders/123", "support")).toBe(true);
+    expect(canRoleAccessAdminPath("/admin/role-permissions", "manager", ["orders", "pos"])).toBe(false);
+    expect(canRoleAccessAdminPath("/admin/pos/report", "manager", ["pos"])).toBe(true);
+    expect(canRoleAccessAdminPath("/admin/settings", "admin")).toBe(true);
   });
 });
