@@ -115,4 +115,6 @@ export const TIMELINE_MESSAGES = {
     `Low stock (${stock}/${threshold}): ${title}${skuLabel} @ ${locName}`,
   overduePoTaskTitle: (poNumber: string, supplierName: string) =>
     `Overdue PO ${poNumber} (${supplierName})`,
+  manualOrderCreated: (itemCount: number) =>
+    `Manual order created by staff (${itemCount} items)`,
 } as const;

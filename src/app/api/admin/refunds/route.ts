@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse, AuthError } from "@/services/auth/auth-middleware"
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
-import { listRefunds, getRefund, createRefund, processRefund, confirmReturn, restockWebRefund, submitPayPalRefund, completeRefund } from "@/services/admin/refund-service"
+import { listRefunds, getRefund, createRefund, processRefund, confirmReturn, restockWebRefund, submitPayPalRefund, submitStripeRefund, completeRefund } from "@/services/admin/refund-service"
 
 // GET /api/admin/refunds?page=&pageSize=&status=&search=
 export async function GET(request: NextRequest) {
@@ -71,12 +71,12 @@ export async function PUT(request: NextRequest) {
       if (action === "payout") {
         const detail = await getRefund(id, allowedStoreId);
         const paymentMethod = (detail?.order as { payment_method?: string | null } | undefined)?.payment_method;
-        if (detail && paymentMethod && paymentMethod !== "paypal") {
-          data = await completeRefund(id, transaction_id, user.id, { allowedStoreId, adminNote: admin_note });
-        } else if (detail && !paymentMethod) {
-          data = await completeRefund(id, transaction_id, user.id, { allowedStoreId, adminNote: admin_note });
-        } else {
+        if (paymentMethod === "paypal") {
           data = await submitPayPalRefund(id, user.id, { allowedStoreId });
+        } else if (paymentMethod === "stripe") {
+          data = await submitStripeRefund(id, user.id, { allowedStoreId });
+        } else {
+          data = await completeRefund(id, transaction_id, user.id, { allowedStoreId, adminNote: admin_note });
         }
       } else {
         data = await completeRefund(id, transaction_id, user.id, { allowedStoreId, adminNote: admin_note });

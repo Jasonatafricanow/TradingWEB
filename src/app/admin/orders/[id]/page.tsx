@@ -73,6 +73,8 @@ interface OrderDetail {
   status: string;
   total_amount: string;
   wallet_amount?: string | null;
+  refunded_total?: string | null;
+  shipping_address?: Record<string, unknown> | null;
   currency: string;
   payment_method: string | null;
   payment_status: string | null;
@@ -218,7 +220,10 @@ export default function AdminOrderDetailPage() {
         setFulfillmentStatus(data.fulfillment_status || "");
         setOrderPaymentMethod(data.payment_method || "");
         setNotes(data.notes || "");
-        setTrackingNumber(data.tracking_number || "");
+        const firstTracking = Array.isArray(data.shipments) && data.shipments[0]?.tracking_number
+          ? String(data.shipments[0].tracking_number)
+          : "";
+        setTrackingNumber(firstTracking);
       } else {
         toast.error("Failed to load order");
       }
@@ -255,12 +260,8 @@ export default function AdminOrderDetailPage() {
       const res = await apiFetch("/api/admin/orders/" + id, {
         method: "PUT",
         body: JSON.stringify({
-          status,
-          paymentStatus,
-          fulfillmentStatus,
           payment_method: orderPaymentMethod || null,
           notes,
-          tracking_number: trackingNumber,
         }),
       });
       if (res.ok) {
@@ -276,6 +277,22 @@ export default function AdminOrderDetailPage() {
       toast.error("Failed to update order");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openInvoice = async () => {
+    try {
+      const { apiFetch } = await import("@/lib/client-api");
+      const res = await apiFetch("/api/orders/" + id + "/invoice");
+      if (!res.ok) throw new Error();
+      const html = await res.text();
+      const win = window.open("", "_blank", "noopener,noreferrer");
+      if (win) {
+        win.document.write(html);
+        win.document.close();
+      }
+    } catch {
+      toast.error(t("orders.invoice_failed"));
     }
   };
 
@@ -333,7 +350,10 @@ export default function AdminOrderDetailPage() {
     return prefix + formatMoney(amount);
   };
 
-  const refundableMax = (Number(order.total_amount || 0) + Number(order.wallet_amount || 0)).toFixed(2);
+  const refundableMax = Math.max(
+    0,
+    Number(order.total_amount || 0) + Number(order.wallet_amount || 0) - Number(order.refunded_total || 0),
+  ).toFixed(2);
 
   const fmtDate = (d: string) => {
     return new Date(d).toLocaleString("zh-CN", {
@@ -357,9 +377,14 @@ export default function AdminOrderDetailPage() {
               {order.status}
             </Badge>
           </div>
-          <Button variant="outline" size="sm" onClick={() => { loadOrder(); loadTimeline(); }}>
-            <ArrowsClockwise className="h-4 w-4 mr-1" /> Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => void openInvoice()}>
+              <FileText className="h-4 w-4 mr-1" /> {t("orders.print_invoice")}
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => { loadOrder(); loadTimeline(); }}>
+              <ArrowsClockwise className="h-4 w-4 mr-1" /> Refresh
+            </Button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -525,6 +550,32 @@ export default function AdminOrderDetailPage() {
           {/* Right Column - Actions & Timeline */}
           <div className="space-y-6">
 
+            {/* Shipping Address */}
+            {order.shipping_address && typeof order.shipping_address === "object" && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-lg">{t("orders.shipping_address_title")}</CardTitle>
+                </CardHeader>
+                <CardContent className="text-sm space-y-1 text-muted-foreground">
+                  {[
+                    (order.shipping_address as Record<string, unknown>).address_line1,
+                    (order.shipping_address as Record<string, unknown>).address_line2,
+                    [
+                      (order.shipping_address as Record<string, unknown>).city,
+                      (order.shipping_address as Record<string, unknown>).state,
+                      (order.shipping_address as Record<string, unknown>).zip,
+                    ].filter(Boolean).join(", "),
+                    (order.shipping_address as Record<string, unknown>).country,
+                    (order.shipping_address as Record<string, unknown>).phone,
+                  ]
+                    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+                    .map((line, idx) => (
+                      <p key={idx}>{line}</p>
+                    ))}
+                </CardContent>
+              </Card>
+            )}
+
             {/* Status Controls */}
             <Card>
               <CardHeader>
@@ -533,45 +584,14 @@ export default function AdminOrderDetailPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div>
-                  <label className="text-xs text-muted-foreground block mb-1">Order Status</label>
-                  <Select value={status} onValueChange={setStatus}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {ORDER_STATUS_SELECT_OPTIONS.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value}>{t(opt.key)}</SelectItem>
-                      ))}
-                      {status && !ORDER_STATUS_SELECT_OPTIONS.some((opt) => opt.value === status) && (
-                        <SelectItem value={status}>{status}</SelectItem>
-                      )}
-                    </SelectContent>
-                  </Select>
+                <div className="flex flex-wrap gap-2">
+                  <Badge variant="outline" className={statusColors[status] || ""}>
+                    {status || "—"}
+                  </Badge>
+                  <Badge variant="secondary">{paymentStatus || "—"}</Badge>
+                  <Badge variant="outline">{fulfillmentStatus || "—"}</Badge>
                 </div>
-                <div>
-                  <label className="text-xs text-muted-foreground block mb-1">Payment Status</label>
-                  <Select value={paymentStatus || "__none__"} onValueChange={(v) => setPaymentStatus(v === "__none__" ? "" : v)}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__none__">None</SelectItem>
-                      <SelectItem value="paid">Paid</SelectItem>
-                      <SelectItem value="unpaid">Unpaid</SelectItem>
-                      <SelectItem value="refunded">Refunded</SelectItem>
-                      <SelectItem value="partially_refunded">Partially Refunded</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground block mb-1">Fulfillment</label>
-                  <Select value={fulfillmentStatus || "__none__"} onValueChange={(v) => setFulfillmentStatus(v === "__none__" ? "" : v)}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__none__">None</SelectItem>
-                      <SelectItem value="fulfilled">Fulfilled</SelectItem>
-                      <SelectItem value="unfulfilled">Unfulfilled</SelectItem>
-                      <SelectItem value="partial">Partially Fulfilled</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+                <p className="text-xs text-muted-foreground">{t("orders.status_via_actions_hint")}</p>
                 <div>
                   <label className="text-xs text-muted-foreground block mb-1">Payment Method</label>
                   <Select value={orderPaymentMethod || "__none__"} onValueChange={(v) => setOrderPaymentMethod(v === "__none__" ? "" : v)}>
@@ -684,7 +704,9 @@ export default function AdminOrderDetailPage() {
                 )}
 
                 {/* 发起退款 */}
-                {order.payment_status === "paid" && (
+                {order.source === "pos" ? (
+                  <p className="pt-2 border-t text-xs text-muted-foreground">{t("orders.pos_refund_hint")}</p>
+                ) : (order.payment_status === "paid" || order.payment_status === "partially_refunded") && Number(refundableMax) > 0 && (
                   <div className="pt-2 border-t space-y-2">
                     <p className="text-xs text-muted-foreground">发起退款</p>
                     <Input

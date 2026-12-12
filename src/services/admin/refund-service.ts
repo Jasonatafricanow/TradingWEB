@@ -1,6 +1,7 @@
 import { applyRefundMoneyEffects } from '@/services/promotions/refund-effects';
 import { posTransaction } from "./pos-idempotency-service";
 import { PayPalProvider } from "@/services/payment/paypal-provider";
+import { StripeProvider } from "@/services/payment/stripe-provider";
 import { db } from '@/lib/db';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
@@ -394,6 +395,59 @@ export async function submitPayPalRefund(
   const result = await provider.refund({ paymentId: prepared.order.payment_id!, amount: Number(prepared.refund.amount),
     currency: prepared.order.currency || 'USD', refundId, reason: prepared.refund.reason });
   if (!result.success || !result.refundId) throw new PosApiError('REFUND_PENDING_VERIFICATION', 'Refund requires provider reconciliation; do not resubmit', 409);
+  return completeRefund(refundId, result.refundId, userId, options);
+}
+
+function stripeRefundProvider() {
+  const secretKey = process.env.STRIPE_SECRET_KEY || '';
+  if (!secretKey) throw new PosApiError('STRIPE_NOT_CONFIGURED', 'Stripe credentials are not configured', 503);
+  return new StripeProvider(
+    process.env.STRIPE_PUBLIC_KEY || '',
+    secretKey,
+    process.env.STRIPE_SANDBOX !== 'false',
+  );
+}
+
+export async function submitStripeRefund(
+  refundId: string,
+  userId: string,
+  options?: { allowedStoreId?: string | null },
+) {
+  const provider = stripeRefundProvider();
+  const prepared = await db.transaction(async tx => {
+    const [initial] = await tx.select().from(refunds).where(eq(refunds.id, refundId)).limit(1);
+    if (!initial) throw new PosApiError('REFUND_NOT_FOUND', 'Refund not found', 404);
+    const [order] = await tx.select().from(orders).where(eq(orders.id, initial.order_id)).for('update').limit(1);
+    const [refund] = await tx.select().from(refunds).where(eq(refunds.id, refundId)).for('update').limit(1);
+    if (!order || !refund || order.source === 'pos' || order.payment_method !== 'stripe' || !order.payment_id) {
+      throw new PosApiError('STRIPE_ORDER_REQUIRED', 'A captured Stripe order is required', 409);
+    }
+    if (options?.allowedStoreId && String(order.store_id || '') !== options.allowedStoreId) {
+      throw new AuthError('Access denied for this store refund', 403);
+    }
+    if (![RefundStatus.Approved, RefundStatus.Returned].includes(refund.status as typeof RefundStatus.Approved)) {
+      throw new PosApiError('INVALID_REFUND_STATE', 'Refund must be approved and not already submitted', 409);
+    }
+    if (parseMoneyToCents(refund.amount) <= 0 || parseMoneyToCents(refund.amount) + parseMoneyToCents(order.refunded_total || '0.00') > parseMoneyToCents(order.total_amount)) {
+      throw new PosApiError('REFUND_EXCEEDS_TOTAL', 'Invalid remaining refund amount', 409);
+    }
+    await tx.update(refunds).set({ status: 'processing', processed_by: userId, processed_at: new Date() }).where(eq(refunds.id, refundId));
+    await logAction({
+      userId,
+      action: 'refund.payout_submit',
+      entityType: 'refund',
+      entityId: refundId,
+      details: { order_id: order.id, order_no: order.order_no, amount: refund.amount, currency: order.currency || 'USD', provider: 'stripe' },
+    }, tx);
+    return { order, refund };
+  });
+  const result = await provider.refund({
+    paymentId: prepared.order.payment_id!,
+    amount: Number(prepared.refund.amount),
+  });
+  if (!result.success || !result.refundId) {
+    throw new PosApiError('REFUND_PENDING_VERIFICATION', result.message || 'Stripe refund requires reconciliation; do not resubmit', 409);
+  }
   return completeRefund(refundId, result.refundId, userId, options);
 }
 
