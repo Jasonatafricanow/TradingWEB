@@ -1,7 +1,9 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import Link from "next/link"
 import { useI18n } from "@/contexts/i18n-context"
+import { translate } from "@/i18n"
 import { apiFetch } from "@/lib/client-api"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -19,7 +21,7 @@ import {
   AreaChart, Area, Legend,
 } from "@/components/charts"
 import { toast } from "sonner"
-import { ArrowsClockwise, CurrencyDollar, Download, Percent, ShoppingCart, Storefront, TrendUp, Trophy } from "@phosphor-icons/react";
+import { ArrowsClockwise, CurrencyDollar, Download, Percent, ShoppingCart, Storefront, TrendUp, Trophy, Warning } from "@phosphor-icons/react";
 
 interface SalesSummary {
   totalRevenue: number
@@ -37,7 +39,24 @@ interface ProductRank {
   product_type: string
   total_quantity: number
   total_revenue: number
+  total_cost?: number
+  gross_profit?: number
+  margin_percent?: number | null
   order_count: number
+}
+
+interface DeadStockItem {
+  product_id: string
+  variant_id: string | null
+  product_title: string
+  variant_title: string | null
+  sku: string | null
+  stock_units: number
+  unit_cost: number
+  unit_price: number
+  tied_up_cost: number
+  retail_value: number
+  last_sold_at: string | null
 }
 
 interface RevenueTrend {
@@ -56,10 +75,12 @@ interface ChannelBreakdown {
 }
 
 export default function AdminSalesPage() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const [days, setDays] = useState("30")
   const [summary, setSummary] = useState<SalesSummary | null>(null)
   const [ranks, setRanks] = useState<ProductRank[]>([])
+  const [rankSort, setRankSort] = useState<"revenue" | "profit">("revenue")
+  const [deadStock, setDeadStock] = useState<DeadStockItem[]>([])
   const [trend, setTrend] = useState<RevenueTrend[]>([])
   const [channels, setChannels] = useState<ChannelBreakdown[]>([])
   const [loading, setLoading] = useState(true)
@@ -72,6 +93,7 @@ export default function AdminSalesPage() {
       if (json.data) {
         setSummary(json.data.summary)
         setRanks(json.data.productRanks || [])
+        setDeadStock(json.data.deadStock || [])
         setTrend(json.data.revenueTrend || [])
         setChannels(json.data.channelBreakdown || [])
       }
@@ -84,6 +106,40 @@ export default function AdminSalesPage() {
 
   useEffect(() => { loadData() }, [loadData])
 
+  const sortedRanks = useMemo(() => {
+    const copy = [...ranks]
+    if (rankSort === "profit") {
+      copy.sort((a, b) => (b.gross_profit ?? 0) - (a.gross_profit ?? 0))
+    } else {
+      copy.sort((a, b) => b.total_revenue - a.total_revenue)
+    }
+    return copy
+  }, [ranks, rankSort])
+
+  const estGrossProfit = useMemo(
+    () => ranks.reduce((s, r) => s + Number(r.gross_profit ?? 0), 0),
+    [ranks],
+  )
+  const deadStockTiedCost = useMemo(
+    () => deadStock.reduce((s, d) => s + Number(d.tied_up_cost ?? 0), 0),
+    [deadStock],
+  )
+
+  const handleExportDeadStock = async () => {
+    try {
+      const res = await apiFetch(`/api/admin/sales?days=${days}&format=dead_stock_csv`)
+      const blob = await res.blob()
+      const url = window.URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = `dead_stock_${days}d.csv`
+      a.click()
+      window.URL.revokeObjectURL(url)
+    } catch {
+      toast.error(t("inventory.export_failed"))
+    }
+  }
+
   const handleExport = async () => {
     try {
       const res = await apiFetch(`/api/admin/sales?days=${days}&format=csv`)
@@ -95,7 +151,7 @@ export default function AdminSalesPage() {
       a.click()
       window.URL.revokeObjectURL(url)
     } catch {
-      toast.error("导出失败")
+      toast.error(t("inventory.export_failed"))
     }
   }
 
@@ -158,7 +214,7 @@ export default function AdminSalesPage() {
         </div>
 
         {/* Summary Cards */}
-        <div className="grid grid-cols-4 gap-4 mb-6">
+        <div className="grid grid-cols-2 lg:grid-cols-6 gap-4 mb-6">
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm text-muted-foreground flex items-center gap-1">
@@ -207,6 +263,33 @@ export default function AdminSalesPage() {
             <CardContent>
               <div className="text-2xl font-bold">
                 {((summary?.refundRate || 0) * 100).toFixed(1)}%
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm text-muted-foreground flex items-center gap-1">
+                <TrendUp className="h-3 w-3" /> {t("sales.kpi_gross_profit")}
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold text-blue-700">
+                ${formatMoney(estGrossProfit)}
+              </div>
+            </CardContent>
+          </Card>
+          <Card className={deadStock.length > 0 ? "border-amber-300" : ""}>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm text-muted-foreground flex items-center gap-1">
+                <Warning className="h-3 w-3 text-amber-600" /> {t("sales.kpi_dead_stock")}
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className={`text-2xl font-bold ${deadStock.length > 0 ? "text-amber-700" : ""}`}>
+                ${formatMoney(deadStockTiedCost)}
+              </div>
+              <div className="mt-1 text-xs text-muted-foreground">
+                {translate(locale, "sales.kpi_dead_stock_sub", { count: deadStock.length, days })}
               </div>
             </CardContent>
           </Card>
@@ -295,12 +378,32 @@ export default function AdminSalesPage() {
           </CardContent>
         </Card>
 
-        {/* Product Sales Ranking */}
-        <Card>
-          <CardHeader>
+        {/* Product Sales & Gross Profit Ranking */}
+        <Card className="mb-6">
+          <CardHeader className="flex flex-row items-center justify-between gap-2">
             <CardTitle className="text-base">商品销量排行</CardTitle>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={rankSort === "revenue" ? "default" : "outline"}
+                className="h-8 text-xs"
+                onClick={() => setRankSort("revenue")}
+              >
+                {t("sales.sort_revenue")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={rankSort === "profit" ? "default" : "outline"}
+                className="h-8 text-xs"
+                onClick={() => setRankSort("profit")}
+              >
+                {t("sales.sort_profit")}
+              </Button>
+            </div>
           </CardHeader>
-          <CardContent className="p-0">
+          <CardContent className="p-0 overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -309,18 +412,21 @@ export default function AdminSalesPage() {
                   <TableHead>类型</TableHead>
                   <TableHead>销量</TableHead>
                   <TableHead>收入</TableHead>
+                  <TableHead>{t("sales.col_cost")}</TableHead>
+                  <TableHead>{t("sales.col_profit")}</TableHead>
+                  <TableHead>{t("sales.col_margin")}</TableHead>
                   <TableHead>订单数</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {ranks.length === 0 ? (
+                {sortedRanks.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
+                    <TableCell colSpan={9} className="text-center py-8 text-muted-foreground">
                       {loading ? "加载中..." : "暂无销售数据"}
                     </TableCell>
                   </TableRow>
                 ) : (
-                  ranks.slice(0, 50).map((item, i) => (
+                  sortedRanks.slice(0, 50).map((item, i) => (
                     <TableRow key={item.product_id}>
                       <TableCell className="font-bold text-muted-foreground">{i + 1}</TableCell>
                       <TableCell className="font-medium">{item.product_title}</TableCell>
@@ -333,14 +439,96 @@ export default function AdminSalesPage() {
                               : "虚拟商品"}
                         </Badge>
                       </TableCell>
-                      <TableCell>{item.total_quantity}</TableCell>
-                      <TableCell className="text-green-600 font-medium">
+                      <TableCell className="font-mono text-xs">{item.total_quantity}</TableCell>
+                      <TableCell className="text-green-600 font-medium font-mono text-xs">
                         ${formatMoney(item.total_revenue)}
                       </TableCell>
-                      <TableCell>{item.order_count}</TableCell>
+                      <TableCell className="text-muted-foreground font-mono text-xs">
+                        ${formatMoney(item.total_cost ?? 0)}
+                      </TableCell>
+                      <TableCell className={`font-medium font-mono text-xs ${(item.gross_profit ?? 0) < 0 ? "text-red-600" : "text-blue-700"}`}>
+                        ${formatMoney(item.gross_profit ?? 0)}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {item.margin_percent !== null && item.margin_percent !== undefined ? (
+                          <span className={item.margin_percent < 0 ? "text-red-600" : item.margin_percent < 20 ? "text-amber-600" : "text-emerald-700"}>
+                            {item.margin_percent.toFixed(1)}%
+                          </span>
+                        ) : "—"}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">{item.order_count}</TableCell>
                     </TableRow>
                   ))
                 )}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+
+        {/* Slow-Moving / Dead Stock Alert */}
+        <Card className={deadStock.length > 0 ? "border-amber-200" : ""}>
+          <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base flex items-center gap-2">
+                <Warning className="h-4 w-4 text-amber-600" />
+                {translate(locale, "sales.dead_stock_title", { days })}
+              </CardTitle>
+              <p className="text-xs text-muted-foreground mt-1">{t("sales.dead_stock_desc")}</p>
+            </div>
+            {deadStock.length > 0 && (
+              <Button variant="outline" size="sm" onClick={() => void handleExportDeadStock()}>
+                <Download className="h-4 w-4 mr-1" /> {t("sales.dead_stock_export")}
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="p-0 overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t("inventory.ledger_col_product")}</TableHead>
+                  <TableHead className="text-right">{t("sales.dead_stock_units")}</TableHead>
+                  <TableHead className="text-right">{t("sales.dead_stock_tied_cost")}</TableHead>
+                  <TableHead className="text-right">{t("sales.dead_stock_retail")}</TableHead>
+                  <TableHead>{t("sales.dead_stock_last_sold")}</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {deadStock.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
+                      {t("sales.dead_stock_empty")}
+                    </TableCell>
+                  </TableRow>
+                ) : deadStock.map((row) => (
+                  <TableRow key={`${row.product_id}-${row.variant_id || "default"}`}>
+                    <TableCell className="text-xs">
+                      <div className="font-medium">{row.product_title}</div>
+                      {(row.variant_title || row.sku) && (
+                        <div className="font-mono text-muted-foreground">
+                          {[row.variant_title, row.sku].filter(Boolean).join(" / ")}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right font-mono text-xs font-semibold">{row.stock_units}</TableCell>
+                    <TableCell className="text-right font-mono text-xs font-semibold text-amber-700">
+                      ${formatMoney(row.tied_up_cost)}
+                    </TableCell>
+                    <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                      ${formatMoney(row.retail_value)}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                      {row.last_sold_at ? new Date(row.last_sold_at).toLocaleDateString() : t("sales.dead_stock_never")}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Link href="/admin/promotions">
+                        <Button variant="outline" size="sm" className="h-7 text-xs">
+                          {t("sales.dead_stock_action_promo")}
+                        </Button>
+                      </Link>
+                    </TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
           </CardContent>
