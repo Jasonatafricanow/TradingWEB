@@ -19,14 +19,35 @@ export async function GET(request: NextRequest | Request) {
     const variantId = params.has("variant_id")
       ? (params.get("variant_id") || null)
       : undefined
-    const warehouseId = params.has("warehouse_id")
+    let warehouseId = params.has("warehouse_id")
       ? (params.get("warehouse_id") || null)
       : undefined
-    const storeId = params.has("store_id")
+    let storeId = params.has("store_id")
       ? (params.get("store_id") || null)
       : undefined
+    let unattributedOnly = params.get("unattributed_only") === "1" || params.get("unattributed_only") === "true"
+    const locationParam = params.get("location")
+    if (locationParam && locationParam !== "all") {
+      if (locationParam.startsWith("warehouse:")) {
+        warehouseId = locationParam.slice("warehouse:".length)
+      } else if (locationParam.startsWith("store:")) {
+        storeId = locationParam.slice("store:".length)
+      } else if (locationParam === "unattributed") {
+        unattributedOnly = true
+      }
+    }
     const locationScope = params.get("location_scope") === "exact" ? "exact" : "all"
-    const unattributedOnly = params.get("unattributed_only") === "1" || params.get("unattributed_only") === "true"
+    const type = params.get("type") || undefined
+    const referenceType = params.get("reference_type") || undefined
+    const from = params.get("from") || undefined
+    const to = params.get("to") || undefined
+    const search = params.get("search") || undefined
+    const pageRaw = params.get("page")
+    const page = pageRaw ? Math.max(1, Number.parseInt(pageRaw, 10) || 1) : undefined
+    const pageSizeRaw = params.get("pageSize")
+    const pageSize = pageSizeRaw ? Math.min(200, Math.max(1, Number.parseInt(pageSizeRaw, 10) || 30)) : undefined
+    const limitRaw = params.get("limit")
+    const limit = limitRaw ? Math.min(500, Math.max(1, Number.parseInt(limitRaw, 10) || 100)) : 100
 
     if (allowedStoreId && unattributedOnly) {
       throw new ForbiddenError(API_MESSAGES.storeAccessDenied);
@@ -42,7 +63,14 @@ export async function GET(request: NextRequest | Request) {
       storeId: scoped.storeId,
       locationScope,
       unattributedOnly: allowedStoreId ? false : unattributedOnly,
-    })
+      type,
+      referenceType,
+      from,
+      to,
+      search,
+      page,
+      pageSize,
+    }, limit)
     return NextResponse.json(result)
   } catch (err) {
     return errorResponse(err)
