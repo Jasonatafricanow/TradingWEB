@@ -985,16 +985,36 @@ export async function getSkuInTransitSummary(filters: {
     .from(inventory)
     .where(invConditions.length > 0 ? and(...invConditions) : undefined);
 
-  const inTransitTotal = poRows.reduce(
-    (sum, r) => sum + Math.max(0, Number(r.ordered_qty || 0) - Number(r.received_qty || 0) - Number(r.rejected_qty || 0)),
-    0,
-  );
+  const bySkuMap = new Map<
+    string,
+    { product_id: string; variant_id: string | null; warehouse_id: string | null; in_transit_qty: number }
+  >();
+  let inTransitTotal = 0;
+  for (const r of poRows) {
+    const qty = Math.max(0, Number(r.ordered_qty || 0) - Number(r.received_qty || 0) - Number(r.rejected_qty || 0));
+    inTransitTotal += qty;
+    if (qty > 0) {
+      const key = `${r.product_id}|${r.variant_id || ""}|${r.warehouse_id || ""}`;
+      const prev = bySkuMap.get(key);
+      if (prev) {
+        prev.in_transit_qty += qty;
+      } else {
+        bySkuMap.set(key, {
+          product_id: r.product_id,
+          variant_id: r.variant_id ?? null,
+          warehouse_id: r.warehouse_id ?? null,
+          in_transit_qty: qty,
+        });
+      }
+    }
+  }
   const availableStock = invRows.reduce((sum, r) => sum + Number(r.stock || 0), 0);
 
   return {
     in_transit_qty: inTransitTotal,
     available_stock: availableStock,
     open_po_lines: poRows.length,
+    by_sku: Array.from(bySkuMap.values()),
   };
 }
 

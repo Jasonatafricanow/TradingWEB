@@ -1,6 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
+import { useI18n } from "@/contexts/i18n-context"
+import { translate } from "@/i18n"
 import { apiFetch } from "@/lib/client-api"
 import { toast } from "sonner"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -17,8 +19,10 @@ import {
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
-import { ArrowsClockwise, LinkSimple, Plus, Trash } from "@phosphor-icons/react"
+import { ArrowsClockwise, LinkSimple, PencilSimple, Plus, ToggleLeft, ToggleRight, Trash } from "@phosphor-icons/react"
 import { PageHeader } from "../_components"
+
+const REDIRECT_PAGE_SIZE = 50
 
 interface UrlRedirect {
   id: string
@@ -47,8 +51,10 @@ function formatTs(value?: string | null) {
 }
 
 export default function AdminRedirectsPage() {
+  const { t, locale } = useI18n()
   const [rows, setRows] = useState<UrlRedirect[]>([])
   const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
   const [search, setSearch] = useState("")
   const [loading, setLoading] = useState(true)
   const [open, setOpen] = useState(false)
@@ -59,12 +65,18 @@ export default function AdminRedirectsPage() {
     source: "manual",
     source_store: "",
     source_id: "",
+    is_active: true,
   })
+
+  const totalPages = Math.max(1, Math.ceil(total / REDIRECT_PAGE_SIZE))
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const params = new URLSearchParams({ pageSize: "50" })
+      const params = new URLSearchParams({
+        page: String(page),
+        pageSize: String(REDIRECT_PAGE_SIZE),
+      })
       if (search.trim()) params.set("search", search.trim())
       const res = await apiFetch(`/api/admin/redirects?${params.toString()}`)
       const json = (await res.json()) as RedirectListResponse
@@ -75,11 +87,53 @@ export default function AdminRedirectsPage() {
     } finally {
       setLoading(false)
     }
-  }, [search])
+  }, [page, search])
 
   useEffect(() => {
     load()
   }, [load])
+
+  const openCreate = () => {
+    setForm({ old_path: "", new_path: "", status_code: "301", source: "manual", source_store: "", source_id: "", is_active: true })
+    setOpen(true)
+  }
+
+  const openEdit = (row: UrlRedirect) => {
+    setForm({
+      old_path: row.old_path,
+      new_path: row.new_path,
+      status_code: String(row.status_code || 301),
+      source: row.source || "manual",
+      source_store: row.source_store || "",
+      source_id: row.source_id || "",
+      is_active: row.is_active,
+    })
+    setOpen(true)
+  }
+
+  const toggleActive = async (row: UrlRedirect) => {
+    try {
+      const res = await apiFetch("/api/admin/redirects", {
+        method: "PUT",
+        body: JSON.stringify({
+          old_path: row.old_path,
+          new_path: row.new_path,
+          status_code: row.status_code,
+          source: row.source || "manual",
+          source_store: row.source_store || undefined,
+          source_id: row.source_id || undefined,
+          is_active: !row.is_active,
+        }),
+      })
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}))
+        throw new Error(json.error || t("redirects.toggle_failed"))
+      }
+      load()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("redirects.toggle_failed"))
+    }
+  }
 
   const save = async () => {
     if (!form.old_path || !form.new_path) {
@@ -96,6 +150,7 @@ export default function AdminRedirectsPage() {
           source: form.source || "manual",
           source_store: form.source_store || undefined,
           source_id: form.source_id || undefined,
+          is_active: form.is_active,
         }),
       })
       if (!res.ok) {
@@ -104,7 +159,7 @@ export default function AdminRedirectsPage() {
       }
       toast.success("URL 跳转已保存")
       setOpen(false)
-      setForm({ old_path: "", new_path: "", status_code: "301", source: "manual", source_store: "", source_id: "" })
+      setForm({ old_path: "", new_path: "", status_code: "301", source: "manual", source_store: "", source_id: "", is_active: true })
       load()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "保存失败")
@@ -136,7 +191,7 @@ export default function AdminRedirectsPage() {
             </Button>
             <Dialog open={open} onOpenChange={setOpen}>
               <DialogTrigger asChild>
-                <Button size="sm"><Plus className="h-4 w-4 mr-1" /> 新增跳转</Button>
+                <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> 新增跳转</Button>
               </DialogTrigger>
               <DialogContent>
                 <DialogHeader><DialogTitle>新增/更新 URL 跳转</DialogTitle></DialogHeader>
@@ -193,7 +248,7 @@ export default function AdminRedirectsPage() {
           <div className="flex gap-2">
             <Input
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => { setSearch(e.target.value); setPage(1) }}
               placeholder="搜索旧路径 / 新路径 / source_id"
               className="max-w-md"
             />
@@ -233,7 +288,22 @@ export default function AdminRedirectsPage() {
                   <TableCell className="font-mono text-xs">{row.old_path}</TableCell>
                   <TableCell className="font-mono text-xs">{row.new_path}</TableCell>
                   <TableCell>
-                    <Badge variant={row.is_active ? "default" : "secondary"}>{row.status_code}</Badge>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant={row.is_active ? "default" : "secondary"}>{row.status_code}</Badge>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-1"
+                        title={row.is_active ? t("redirects.active_label") : t("redirects.inactive_label")}
+                        onClick={() => void toggleActive(row)}
+                      >
+                        {row.is_active ? (
+                          <ToggleRight className="h-5 w-5 text-green-600" />
+                        ) : (
+                          <ToggleLeft className="h-5 w-5 text-gray-400" />
+                        )}
+                      </Button>
+                    </div>
                   </TableCell>
                   <TableCell className="text-xs">
                     {row.source || "manual"}
@@ -241,7 +311,10 @@ export default function AdminRedirectsPage() {
                   </TableCell>
                   <TableCell className="text-right font-mono">{row.hits}</TableCell>
                   <TableCell className="text-xs text-muted-foreground">{formatTs(row.last_hit_at)}</TableCell>
-                  <TableCell className="text-right">
+                  <TableCell className="text-right whitespace-nowrap">
+                    <Button variant="ghost" size="sm" title={t("redirects.edit_title")} onClick={() => openEdit(row)}>
+                      <PencilSimple className="h-4 w-4" />
+                    </Button>
                     <Button variant="ghost" size="sm" className="text-red-600" onClick={() => remove(row)}>
                       <Trash className="h-4 w-4" />
                     </Button>
@@ -250,6 +323,21 @@ export default function AdminRedirectsPage() {
               ))}
             </TableBody>
           </Table>
+          {total > REDIRECT_PAGE_SIZE && (
+            <div className="mt-4 flex items-center justify-between border-t pt-3">
+              <span className="text-xs text-muted-foreground">
+                {translate(locale, "redirects.page_info", { page, totalPages })}
+              </span>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  {t("redirects.prev_page")}
+                </Button>
+                <Button variant="outline" size="sm" disabled={page >= totalPages || loading} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
+                  {t("redirects.next_page")}
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

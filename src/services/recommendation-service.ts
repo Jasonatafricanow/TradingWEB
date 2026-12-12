@@ -4,6 +4,8 @@ import { products, orders, productRecommendations } from '@/storage/database/sha
 import { pageViews } from '@/storage/database/shared/schema';
 import { orderItems } from '@/storage/database/shared/schema';
 import { sanitizePublicProduct } from '@/services/products/product-service';
+import { ConflictError, ValidationError } from '@/lib/errors';
+import { API_MESSAGES } from '@/lib/api-messages';
 import { randomUUID } from 'node:crypto';
 
 export async function getRecommendations(productId: string, limit = 6) {
@@ -103,7 +105,25 @@ export async function getRecommendations(productId: string, limit = 6) {
 }
 
 export async function setManualRecommendation(productId: string, recommendedId: string, sortOrder = 0) {
+  if (productId === recommendedId) {
+    throw new ValidationError(API_MESSAGES.recommendationSelfNotAllowed);
+  }
   try {
+    const existing = await db
+      .select({ id: productRecommendations.id })
+      .from(productRecommendations)
+      .where(
+        and(
+          eq(productRecommendations.product_id, productId),
+          eq(productRecommendations.recommended_product_id, recommendedId),
+          eq(productRecommendations.type, 'manual'),
+        ),
+      )
+      .limit(1);
+    if (existing.length > 0) {
+      throw new ConflictError(API_MESSAGES.recommendationDuplicate);
+    }
+
     const id = randomUUID();
     await db.insert(productRecommendations).values({
       id,
@@ -129,10 +149,25 @@ export async function removeRecommendation(id: string) {
 
 export async function getManualRecommendations(productId: string) {
   try {
-    const data = await db.select().from(productRecommendations)
+    const rows = await db
+      .select({
+        rec: productRecommendations,
+        prod: {
+          id: products.id,
+          title: products.title,
+          price: products.price,
+          status: products.status,
+        },
+      })
+      .from(productRecommendations)
+      .leftJoin(products, eq(productRecommendations.recommended_product_id, products.id))
       .where(and(eq(productRecommendations.product_id, productId), eq(productRecommendations.type, 'manual')))
       .orderBy(productRecommendations.sort_order);
-    return { data: data || [], error: null };
+    const data = rows.map((row) => ({
+      ...row.rec,
+      recommended: row.prod?.id ? row.prod : null,
+    }));
+    return { data, error: null };
   } catch (error) {
     return { data: [], error };
   }

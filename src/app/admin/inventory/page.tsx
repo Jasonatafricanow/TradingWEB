@@ -20,7 +20,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import { toast } from "sonner"
-import { ArrowsClockwise, MapPin, Package, Plus, Storefront, Warning, Warehouse } from "@phosphor-icons/react"
+import { ArrowsClockwise, DownloadSimple, MapPin, Package, Plus, Storefront, Truck, Warning, Warehouse } from "@phosphor-icons/react"
 
 const NONE = "__none__"
 
@@ -137,6 +137,10 @@ export default function AdminInventoryPage() {
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
   const [lowStockOnly, setLowStockOnly] = useState(false)
+  const [locationFilter, setLocationFilter] = useState("all")
+  const [inTransitTotal, setInTransitTotal] = useState(0)
+  const [inTransitBySku, setInTransitBySku] = useState<Map<string, number>>(new Map())
+  const [exporting, setExporting] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [actionType, setActionType] = useState<ActionType>("in")
   const [selectedProduct, setSelectedProduct] = useState("")
@@ -167,13 +171,52 @@ export default function AdminInventoryPage() {
 
   const loadInventory = async () => {
     try {
-      const res = await apiFetch("/api/admin/inventory")
+      const [res, transitRes] = await Promise.all([
+        apiFetch("/api/admin/inventory"),
+        apiFetch("/api/admin/purchase-orders?summary=in_transit").catch(() => null),
+      ])
       const json = await res.json()
       setInventory(json.data || [])
+      if (transitRes?.ok) {
+        const tJson = await transitRes.json().catch(() => ({}))
+        const summary = tJson?.data as {
+          in_transit_qty?: number
+          by_sku?: Array<{ product_id: string; variant_id: string | null; warehouse_id: string | null; in_transit_qty: number }>
+        } | undefined
+        setInTransitTotal(Number(summary?.in_transit_qty || 0))
+        const nextMap = new Map<string, number>()
+        for (const row of summary?.by_sku || []) {
+          const exactKey = `${row.product_id}|${row.variant_id || ""}|${row.warehouse_id || ""}`
+          nextMap.set(exactKey, (nextMap.get(exactKey) || 0) + Number(row.in_transit_qty || 0))
+        }
+        setInTransitBySku(nextMap)
+      }
     } catch {
       toast.error("加载库存失败")
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleExportCsv = async () => {
+    setExporting(true)
+    try {
+      const params = new URLSearchParams()
+      if (locationFilter !== "all") params.set("location", locationFilter)
+      if (lowStockOnly) params.set("low_stock_only", "true")
+      if (search.trim()) params.set("search", search.trim())
+      const res = await apiFetch(`/api/admin/inventory/export?${params.toString()}`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const url = URL.createObjectURL(await res.blob())
+      const link = document.createElement("a")
+      link.href = url
+      link.download = "inventory-export.csv"
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 60000)
+    } catch {
+      toast.error(t("inventory.export_failed"))
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -243,10 +286,13 @@ export default function AdminInventoryPage() {
     const keyword = search.trim().toLowerCase()
     return inventory.filter((item) => {
       if (lowStockOnly && item.stock > item.low_stock_threshold) return false
+      if (locationFilter === "unattributed" && (item.store_id || item.warehouse_id)) return false
+      if (locationFilter.startsWith("store:") && item.store_id !== locationFilter.slice("store:".length)) return false
+      if (locationFilter.startsWith("warehouse:") && item.warehouse_id !== locationFilter.slice("warehouse:".length)) return false
       if (keyword && !recordSearchText(item).includes(keyword)) return false
       return true
     })
-  }, [inventory, search, lowStockOnly])
+  }, [inventory, search, lowStockOnly, locationFilter])
 
   const lowStockItems = inventory.filter((item) => item.stock > 0 && item.stock <= item.low_stock_threshold)
   const outOfStockItems = inventory.filter((item) => item.stock <= 0)
@@ -418,7 +464,7 @@ export default function AdminInventoryPage() {
           <p className="text-muted-foreground mt-1">按商品、变体、门店和仓库管理可售库存。</p>
         </div>
 
-        <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-4">
+        <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm text-muted-foreground">库存行</CardTitle>
@@ -457,6 +503,16 @@ export default function AdminInventoryPage() {
               </div>
             </CardContent>
           </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm text-muted-foreground flex items-center gap-1">
+                <Truck className="h-3.5 w-3.5" /> {t("inventory.in_transit_kpi")}
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold text-blue-600">{inTransitTotal}</div>
+            </CardContent>
+          </Card>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4 min-w-0">
@@ -467,6 +523,21 @@ export default function AdminInventoryPage() {
               onChange={(event) => setSearch(event.target.value)}
               className="w-full sm:w-80 max-w-full"
             />
+            <Select value={locationFilter} onValueChange={setLocationFilter}>
+              <SelectTrigger className="w-44 h-9">
+                <SelectValue placeholder={t("inventory.location_all")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t("inventory.location_all")}</SelectItem>
+                <SelectItem value="unattributed">{t("inventory.location_unattributed_filter")}</SelectItem>
+                {warehouses.map((w) => (
+                  <SelectItem key={`warehouse:${w.id}`} value={`warehouse:${w.id}`}>{w.name}</SelectItem>
+                ))}
+                {stores.map((s) => (
+                  <SelectItem key={`store:${s.id}`} value={`store:${s.id}`}>{s.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Button
               type="button"
               variant={lowStockOnly ? "default" : "outline"}
@@ -477,6 +548,9 @@ export default function AdminInventoryPage() {
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={exporting}>
+              <DownloadSimple className="h-4 w-4 mr-1" /> {t("inventory.export_csv")}
+            </Button>
             <Button variant="outline" size="sm" onClick={loadInventory}>
               <ArrowsClockwise className="h-4 w-4 mr-1" /> 刷新
             </Button>
@@ -609,6 +683,7 @@ export default function AdminInventoryPage() {
                   <TableHead>SKU / 条码</TableHead>
                   <TableHead>地点</TableHead>
                   <TableHead>当前库存</TableHead>
+                  <TableHead>{t("inventory.in_transit_col")}</TableHead>
                   <TableHead>预警阈值</TableHead>
                   <TableHead>状态</TableHead>
                   <TableHead>最后更新</TableHead>
@@ -618,7 +693,7 @@ export default function AdminInventoryPage() {
               <TableBody>
                 {filtered.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
+                    <TableCell colSpan={9} className="text-center py-8 text-muted-foreground">
                       暂无库存数据
                     </TableCell>
                   </TableRow>
@@ -652,6 +727,13 @@ export default function AdminInventoryPage() {
                           <span className={`font-bold ${isOut ? "text-red-600" : isLow ? "text-amber-600" : ""}`}>
                             {item.stock}
                           </span>
+                        </TableCell>
+                        <TableCell className="font-mono text-sm">
+                          {(() => {
+                            const exactKey = `${item.product_id}|${item.variant_id || ""}|${item.warehouse_id || ""}`
+                            const qty = inTransitBySku.get(exactKey) || 0
+                            return qty > 0 ? <Badge variant="outline" className="border-blue-300 text-blue-700">+{qty}</Badge> : <span className="text-muted-foreground">0</span>
+                          })()}
                         </TableCell>
                         <TableCell>
                           <Button

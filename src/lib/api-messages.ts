@@ -95,6 +95,8 @@ export const API_MESSAGES = {
   deliveryMethodTypesRequired: "at least one applicable type is required",
   deliveryMethodInvalidTypes: (types: string[]) => `invalid applicable type(s): ${types.join(", ")}`,
   exchangeRatesInvalid: "rates object with positive numeric values is required",
+  recommendationSelfNotAllowed: "A product cannot recommend itself",
+  recommendationDuplicate: "This recommendation already exists",
 } as const;
 
 export const IMPORT_MESSAGES = {
