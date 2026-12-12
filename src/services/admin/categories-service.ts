@@ -49,9 +49,18 @@ function cleanRequiredText(value: unknown, field: string): string {
 export async function listCategories() {
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) {
-    const { DEMO_CATEGORIES } = await import('@/lib/demo/catalog');
+    const { DEMO_CATEGORIES, DEMO_PRODUCTS } = await import('@/lib/demo/catalog');
+    const counts = new Map<string, number>();
+    for (const p of DEMO_PRODUCTS) {
+      const cid = String((p as { category_id?: string }).category_id || "");
+      if (cid) counts.set(cid, (counts.get(cid) || 0) + 1);
+    }
     return {
-      data: DEMO_CATEGORIES.map((c) => ({ ...c, product_count: 0 })),
+      data: DEMO_CATEGORIES.map((c) => ({
+        ...c,
+        is_active: (c as { is_active?: boolean }).is_active !== false,
+        product_count: counts.get(c.id) ?? 0,
+      })),
       error: null,
     } as never;
   }

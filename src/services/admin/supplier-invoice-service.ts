@@ -584,6 +584,8 @@ export async function listSupplierInvoices(filters: {
   dateTo?: string;
   allowedStoreId?: string | null;
 } = {}) {
+  const { IS_DEMO_MODE } = await import("@/config/constants");
+  if (IS_DEMO_MODE) return [];
   const conditions = [];
   if (filters.invoiceId) conditions.push(eq(supplierInvoices.id, filters.invoiceId));
   if (filters.supplierId) conditions.push(eq(supplierInvoices.supplier_id, filters.supplierId));

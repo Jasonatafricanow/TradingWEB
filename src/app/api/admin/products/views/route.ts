@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { IS_DEMO_MODE } from "@/config/constants";
 import { API_MESSAGES } from "@/lib/api-messages";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
 import {
@@ -10,6 +11,7 @@ import {
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    if (IS_DEMO_MODE) return NextResponse.json({ data: [] });
     const searchParams =
       "nextUrl" in request && request.nextUrl
         ? request.nextUrl.searchParams

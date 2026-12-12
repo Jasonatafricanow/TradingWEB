@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { IS_DEMO_MODE } from "@/config/constants";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
 import { ValidationError } from "@/lib/errors";
 import {
@@ -10,6 +11,11 @@ import {
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    if (IS_DEMO_MODE) {
+      return NextResponse.json({
+        data: { unlinkedPurchaseOrders: [], candidateWarehouses: [], suppliers: [] },
+      });
+    }
     const data = await listLegacyRecordsForMatching();
     return NextResponse.json({ data });
   } catch (err) {

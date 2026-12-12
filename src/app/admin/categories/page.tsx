@@ -270,9 +270,11 @@ export default function AdminCategoriesPage() {
                             {typeLabel(cat.type)}
                           </Badge>
                         </div>
-                        <div className="text-xs text-muted-foreground">
-                          {cat.name_en} / {cat.name_ja} / {cat.name_es}
-                        </div>
+                        {[cat.name_en, cat.name_ja, cat.name_es].filter(Boolean).length > 0 && (
+                          <div className="text-xs text-muted-foreground">
+                            {[cat.name_en, cat.name_ja, cat.name_es].filter(Boolean).join(" / ")}
+                          </div>
+                        )}
                         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                           <span>{t("admin.category_sort")}: {cat.sort_order}</span>
                           <span>•</span>

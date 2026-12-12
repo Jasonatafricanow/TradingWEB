@@ -99,7 +99,14 @@ export default function PromotionsPage() {
     apiFetch("/api/admin/promotions")
       .then((res) => res.ok ? res.json() : Promise.reject(new Error(String(res.status))))
       .then((json) => setSettings(json.data))
-      .catch(() => toast.error(t("programs.load_failed")))
+      .catch(() => {
+        toast.error(t("programs.load_failed"))
+        setSettings({
+          membership: { enabled: false, stackMode: "best" },
+          wallet: { enabled: false, maxPercent: 100, restoreGraceDays: 30 },
+          affiliate: { enabled: false, attributionDays: 30, holdDays: 14 },
+        })
+      })
     loadCampaigns()
   }, [t])
 

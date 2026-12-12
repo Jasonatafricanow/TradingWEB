@@ -98,8 +98,8 @@ export async function getSalesSummary(days = 30, storeId?: string | null): Promi
       totalRevenue,
       totalOrders,
       totalRefunds,
-      refundRate: Number(((totalRefunds / totalRevenue) * 100).toFixed(2)),
-      avgOrderValue: Number((totalRevenue / totalOrders).toFixed(2)),
+      refundRate: totalRevenue > 0 ? Number((totalRefunds / totalRevenue).toFixed(4)) : 0,
+      avgOrderValue: totalOrders > 0 ? Number((totalRevenue / totalOrders).toFixed(2)) : 0,
       baseCurrency: 'USD',
     };
   }
@@ -180,7 +180,7 @@ export async function getChannelBreakdown(days: number, storeId?: string | null)
     const m = await import('@/lib/demo/commerce');
     const total = m.demoRevenueSeries(days).reduce((s, d) => s + d.revenue, 0);
     const rows = [['web','Online Store',0.52],['pos','POS',0.18],['whatsapp','WhatsApp',0.12],['facebook','Facebook',0.09],['instagram','Instagram',0.06],['direct','Direct Visit',0.03]] as const;
-    return rows.map(([source,label,share]) => { const rev = Math.round(total*share); const ord = Math.max(1,Math.round(rev/172)); return { source, label, total_revenue: rev, total_orders: ord, avg_order_value: Number((rev/ord).toFixed(2)), revenue_share: Number((share*100).toFixed(1)) }; });
+    return rows.map(([source,label,share]) => { const rev = Math.round(total*share); const ord = Math.max(1,Math.round(rev/172)); return { source, label, total_revenue: rev, total_orders: ord, avg_order_value: Number((rev/ord).toFixed(2)), revenue_share: share }; });
   }
   const { rates } = await getEffectiveExchangeRates();
   const storeFilter = storeId ? ' AND store_id = ?' : '';
@@ -248,7 +248,24 @@ export async function getProductSalesRank(days: number, limit = 50, storeId?: st
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) {
     const m = await import('@/lib/demo/commerce');
-    return m.demoTopProducts(limit).map((p) => ({ product_id: p.id, product_title: p.title, product_type: p.type, total_quantity: p.quantity, total_revenue: Number(p.revenue), order_count: p.orders }));
+    return m.demoTopProducts(limit).map((p, idx) => {
+      const rev = Number(p.revenue);
+      const costRatio = 0.42 + ((idx % 5) * 0.06);
+      const cost = Math.round(rev * costRatio * 100) / 100;
+      const profit = Math.round((rev - cost) * 100) / 100;
+      const margin = rev > 0 ? Math.round(((rev - cost) / rev) * 1000) / 10 : null;
+      return {
+        product_id: p.id,
+        product_title: p.title,
+        product_type: p.type,
+        total_quantity: p.quantity,
+        total_revenue: rev,
+        total_cost: cost,
+        gross_profit: profit,
+        margin_percent: margin,
+        order_count: p.orders,
+      };
+    });
   }
   const { rates } = await getEffectiveExchangeRates();
   const storeFilterO = storeId ? ' AND o.store_id = ?' : '';
