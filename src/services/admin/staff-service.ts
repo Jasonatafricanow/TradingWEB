@@ -130,11 +130,11 @@ export async function resolveExplicitStaffUserId(
     throw new Error('员工邮箱必须与绑定用户邮箱一致');
   }
   const [boundRows] = await database.$client.execute(
-    'SELECT id FROM staff WHERE user_id = ? LIMIT 1',
+    'SELECT id, user_id FROM staff WHERE user_id = ? LIMIT 1',
     [user.id],
   );
-  const existingStaff = (boundRows as { id: string }[])[0];
-  if (existingStaff && existingStaff.id !== input.excludeStaffId) {
+  const existingStaff = (boundRows as { id?: string; user_id?: string | null }[])[0];
+  if (existingStaff && existingStaff.user_id === user.id && existingStaff.id !== input.excludeStaffId) {
     throw new Error('该用户账号已绑定其他员工');
   }
   return user.id;

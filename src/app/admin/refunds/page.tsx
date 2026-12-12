@@ -123,7 +123,21 @@ export default function AdminRefundsPage() {
   const [bulkIds, setBulkIds] = useState("")
   const [bulkNote, setBulkNote] = useState("")
   const [bulkRunning, setBulkRunning] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [selected, setSelected] = useState<Refund | null>(null)
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
+  }
+  const allOnPageSelected = refunds.length > 0 && refunds.every((r) => selectedIds.includes(r.id))
+  const toggleSelectAllOnPage = () => {
+    if (allOnPageSelected) {
+      const pageSet = new Set(refunds.map((r) => r.id))
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)))
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...refunds.map((r) => r.id)])])
+    }
+  }
 
   // Create form
   const [orderId, setOrderId] = useState("")
@@ -338,8 +352,8 @@ export default function AdminRefundsPage() {
             <Button variant="outline" size="sm" onClick={loadRefunds}>
               <ArrowsClockwise className="h-4 w-4 mr-1" /> 刷新
             </Button>
-            <Button variant="outline" size="sm" onClick={() => { setBulkOpen(true); setBulkAction("approved"); setBulkIds(""); setBulkNote(""); }}>
-              批量操作
+            <Button variant="outline" size="sm" onClick={() => { setBulkOpen(true); setBulkAction("approved"); setBulkIds(selectedIds.join("\n")); setBulkNote(""); }}>
+              批量操作{selectedIds.length > 0 ? ` (${selectedIds.length})` : ""}
             </Button>
             <Dialog open={createOpen} onOpenChange={setCreateOpen}>
               <DialogTrigger asChild>
@@ -439,6 +453,25 @@ export default function AdminRefundsPage() {
         {/* Table */}
         {(() => {
           const columns: ColumnDef<Refund>[] = [
+            {
+              id: "select",
+              header: (
+                <input
+                  type="checkbox"
+                  aria-label={t("bulk.select_all")}
+                  checked={allOnPageSelected}
+                  onChange={toggleSelectAllOnPage}
+                />
+              ),
+              accessor: (r) => (
+                <input
+                  type="checkbox"
+                  aria-label={t("bulk.select_row")}
+                  checked={selectedIds.includes(r.id)}
+                  onChange={() => toggleSelect(r.id)}
+                />
+              ),
+            },
             {
               header: "订单号",
               accessor: (r) => <span className="font-mono text-sm">{getRefundOrderNo(r)}</span>,
@@ -594,7 +627,24 @@ export default function AdminRefundsPage() {
                   </div>
                 </div>
                 <div className="space-y-2">
-                  {selected.order?.payment_method === "paypal" && ["approved", "returned"].includes(selected.status) && (
+                  {selected.status === "pending" && (
+                    <div className="space-y-2 p-3 border rounded-md bg-gray-50">
+                      <Input
+                        value={adminNote}
+                        onChange={(e) => setAdminNote(e.target.value)}
+                        placeholder={t("refund.admin_note_placeholder")}
+                      />
+                      <div className="flex gap-2">
+                        <Button size="sm" onClick={() => { void handleProcess(selected.id, "approved"); setDetailOpen(false); }}>
+                          {statusLabels.approved}
+                        </Button>
+                        <Button size="sm" variant="destructive" onClick={() => { void handleProcess(selected.id, "rejected"); setDetailOpen(false); }}>
+                          {statusLabels.rejected}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                  {["paypal", "stripe"].includes(selected.order?.payment_method || "") && ["approved", "returned"].includes(selected.status) && (
                     <Button onClick={() => handlePayout(selected.id)}>{t("admin.refunds.payout_button")}</Button>
                   )}
                   {((selected.order?.payment_method === "paypal" && selected.status === "processing") ||

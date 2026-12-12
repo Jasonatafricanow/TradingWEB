@@ -360,7 +360,7 @@ describe("Audit Round 5 — Daily Operations regressions (Orders, Refunds, Shipm
         }),
       );
       expect(okRes.status).toBe(200);
-      expect(state.dbInsertCalls[0]?.values).toMatchObject({
+      expect(state.txInsertCalls[0]?.values).toMatchObject({
         store_id: "store-a",
         status: "paid",
         payment_status: "paid",

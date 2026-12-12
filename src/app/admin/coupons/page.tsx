@@ -84,6 +84,20 @@ export default function AdminCouponsPage() {
   const [bulkActive, setBulkActive] = useState(true)
   const [bulkIds, setBulkIds] = useState("")
   const [bulkRunning, setBulkRunning] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
+  }
+  const allOnPageSelected = coupons.length > 0 && coupons.every((c) => selectedIds.includes(c.id))
+  const toggleSelectAllOnPage = () => {
+    if (allOnPageSelected) {
+      const pageSet = new Set(coupons.map((c) => c.id))
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)))
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...coupons.map((c) => c.id)])])
+    }
+  }
 
   const loadCoupons = useCallback(async () => {
     setLoading(true)
@@ -197,6 +211,7 @@ export default function AdminCouponsPage() {
       }
       setBulkOpen(false);
       setBulkIds("");
+      setSelectedIds([]);
       loadCoupons();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "批量操作失败");
@@ -344,8 +359,8 @@ export default function AdminCouponsPage() {
               <ArrowsClockwise className="h-4 w-4 mr-1" /> 刷新
             </Button>
 
-            <Button variant="outline" size="sm" onClick={() => { setBulkOpen(true); setBulkActive(true); setBulkIds(""); }}>
-              批量启用/禁用
+            <Button variant="outline" size="sm" onClick={() => { setBulkOpen(true); setBulkActive(true); setBulkIds(selectedIds.join("\n")); }}>
+              批量启用/禁用{selectedIds.length > 0 ? ` (${selectedIds.length})` : ""}
             </Button>
 
             <Button size="sm" onClick={() => { setBatchDialogOpen(true); setBatchResult(null); }}>
@@ -541,6 +556,25 @@ export default function AdminCouponsPage() {
             return { expired, maxed };
           };
           const columns: ColumnDef<Coupon>[] = [
+            {
+              id: "select",
+              header: (
+                <input
+                  type="checkbox"
+                  aria-label={translate("zh", "bulk.select_all")}
+                  checked={allOnPageSelected}
+                  onChange={toggleSelectAllOnPage}
+                />
+              ),
+              accessor: (c) => (
+                <input
+                  type="checkbox"
+                  aria-label={translate("zh", "bulk.select_row")}
+                  checked={selectedIds.includes(c.id)}
+                  onChange={() => toggleSelect(c.id)}
+                />
+              ),
+            },
             {
               header: "优惠码",
               accessor: (c) => <code className="px-2 py-1 bg-gray-100 rounded text-sm font-mono font-bold">{c.code}</code>,
