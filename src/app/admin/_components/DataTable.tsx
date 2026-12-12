@@ -57,7 +57,7 @@ export function DataTable<T>({
                     {col.header}
                   </th>
                 ))}
-                {rowActions && <th className="px-4 py-3 w-20" />}
+                {rowActions && <th className="px-3 py-3 sticky right-0 bg-gray-50/95 border-l border-gray-100" />}
               </tr>
             </thead>
             <tbody>
@@ -126,8 +126,8 @@ export function DataTable<T>({
                   </td>
                 ))}
                 {rowActions && (
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                  <td className="px-3 py-3 sticky right-0 bg-white border-l border-gray-100 shadow-[-4px_0_8px_-6px_rgba(0,0,0,0.12)]">
+                    <div className="flex items-center justify-end gap-0.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                       {rowActions(row)}
                     </div>
                   </td>

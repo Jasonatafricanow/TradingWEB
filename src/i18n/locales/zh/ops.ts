@@ -1133,4 +1133,6 @@ export const zhOps = {
   "dashboard.alert_month_revenue": "本月总收入",
   "categories.product_count": "{count} 件商品",
   "categories.view_products": "查看该分类下的商品",
+  "products.activate": "上架",
+  "products.deactivate": "下架",
 } as const satisfies Record<keyof typeof enOps, string>;

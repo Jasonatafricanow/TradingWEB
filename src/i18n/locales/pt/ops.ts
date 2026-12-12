@@ -1133,4 +1133,6 @@ export const ptOps = {
   "dashboard.alert_month_revenue": "Receita do Mês",
   "categories.product_count": "{count} produto(s)",
   "categories.view_products": "Ver produtos desta categoria",
+  "products.activate": "Publicar",
+  "products.deactivate": "Despublicar",
 } as const satisfies Record<keyof typeof enOps, string>;

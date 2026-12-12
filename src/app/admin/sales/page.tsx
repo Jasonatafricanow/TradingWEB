@@ -19,7 +19,7 @@ import {
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   AreaChart, Area, Legend,
-} from "@/components/charts"
+} from "recharts"
 import { toast } from "sonner"
 import { ArrowsClockwise, CurrencyDollar, Download, Percent, ShoppingCart, Storefront, TrendUp, Trophy, Warning } from "@phosphor-icons/react";
 
@@ -214,7 +214,7 @@ export default function AdminSalesPage() {
         </div>
 
         {/* Summary Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-6 gap-4 mb-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm text-muted-foreground flex items-center gap-1">

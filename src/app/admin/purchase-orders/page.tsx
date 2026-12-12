@@ -539,7 +539,7 @@ export default function AdminPurchaseOrdersPage() {
         columns={columns}
         keyExtractor={(r) => r.id}
         loading={loading}
-        emptyState={t("po.empty")}
+        emptyState={<div className="py-8 text-center text-sm text-muted-foreground">{t("po.empty")}</div>}
         pagination={{ page, pageSize, total, onPageChange: setPage }}
         rowActions={(row) => (
           <Link href={`/admin/purchase-orders/${row.id}`}>

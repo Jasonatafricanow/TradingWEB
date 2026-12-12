@@ -1130,4 +1130,6 @@ export const enOps = {
   "dashboard.alert_month_revenue": "Month Revenue",
   "categories.product_count": "{count} product(s)",
   "categories.view_products": "View products in category",
+  "products.activate": "Publish",
+  "products.deactivate": "Unpublish",
 } as const;

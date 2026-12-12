@@ -2246,31 +2246,31 @@ export default function AdminProductsPage() {
           return (
           <>
             <Button
-              variant="ghost" size="sm" className="h-8 w-8 p-0"
-              title={row.status === "active" ? "下架" : "上架"}
+              variant="ghost" size="sm" className="h-7 w-7 p-0"
+              title={row.status === "active" ? t("products.deactivate") : t("products.activate")}
               onClick={() => toggleStatus(productTarget)}
             >
               <Power className={`h-3.5 w-3.5 ${row.status === "active" ? "text-green-600" : "text-gray-400"}`} />
             </Button>
             <Button
-              variant="ghost" size="sm" className="h-8 w-8 p-0"
+              variant="ghost" size="sm" className="h-7 w-7 p-0"
               title={t("products.quick_pricing_btn")}
               onClick={() => openQuickPricing(row)}
             >
               <CurrencyDollar className="h-3.5 w-3.5 text-emerald-600" />
             </Button>
             <Button
-              variant="ghost" size="sm" className="h-8 w-8 p-0"
+              variant="ghost" size="sm" className="h-7 w-7 p-0"
               title={t("products.duplicate_action")}
               disabled={duplicatingId === productTarget.id}
               onClick={() => void duplicateProduct(productTarget)}
             >
               <Copy className="h-3.5 w-3.5 text-blue-600" />
             </Button>
-            <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => openEdit(productTarget)}>
+            <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => openEdit(productTarget)}>
               <PencilSimple className="h-3.5 w-3.5 text-gray-500" />
             </Button>
-            <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => openDelete(productTarget)}>
+            <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => openDelete(productTarget)}>
               <Trash className="h-3.5 w-3.5 text-red-500" />
             </Button>
           </>

@@ -100,15 +100,21 @@ export function openPrintableBarcodeLabels(items: PrintableLabelItem[], sheetTit
     .price { font-size: 16px; font-weight: 700; font-family: ui-monospace, monospace; margin: 4px 0; }
     .barcode { margin: 2px auto; max-width: 190px; }
     .code { font-size: 10px; font-family: ui-monospace, monospace; color: #374151; letter-spacing: 0.08em; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid #e5e7eb; }
+    .print-btn { background: #111827; color: #fff; border: 0; border-radius: 6px; padding: 6px 14px; font-size: 13px; cursor: pointer; }
     @media print {
       body { margin: 6mm; }
+      .toolbar { display: none; }
       .label { border-color: #d1d5db; }
     }
   </style>
 </head>
 <body>
+  <div class="toolbar">
+    <strong>${escapeHtml(sheetTitle)} (${items.length})</strong>
+    <button class="print-btn" onclick="window.print()">Print</button>
+  </div>
   <div class="grid">${cards}</div>
-  <script>window.onload = function () { window.print(); };</script>
 </body>
 </html>`;
 
