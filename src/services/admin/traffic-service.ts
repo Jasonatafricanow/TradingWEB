@@ -1,5 +1,5 @@
 import { db } from '@/lib/db';
-import { gte, and, sql } from 'drizzle-orm';
+import { gte, and, eq, sql } from 'drizzle-orm';
 import { pageViews, whatsappClicks, orders } from '@/storage/database/shared/schema';
 import { paidOrderWhere } from '@/services/orders/paid-criteria';
 import { randomUUID } from 'node:crypto';
@@ -84,7 +84,7 @@ export async function recordWhatsAppClick(data: WhatsAppClickRecord) {
   });
 }
 
-export async function getTrafficSummary(days: number = 30): Promise<TrafficSummary> {
+export async function getTrafficSummary(days: number = 30, storeId: string | null = null): Promise<TrafficSummary> {
   const safeDays = clampTrafficDays(days);
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) {
@@ -108,6 +108,16 @@ export async function getTrafficSummary(days: number = 30): Promise<TrafficSumma
     };
   }
   const since = new Date(Date.now() - safeDays * 86400000);
+  const webOrderScope = storeId
+    ? and(
+      gte(orders.created_at, since),
+      sql`(${orders.source} IS NULL OR ${orders.source} = 'web')`,
+      eq(orders.store_id, storeId),
+    )
+    : and(
+      gte(orders.created_at, since),
+      sql`(${orders.source} IS NULL OR ${orders.source} = 'web')`,
+    );
 
   const [
     [pvUvRows],
@@ -164,9 +174,9 @@ export async function getTrafficSummary(days: number = 30): Promise<TrafficSumma
       [since],
     ),
     db.select({ count: sql<number>`count(*)` }).from(orders)
-      .where(gte(orders.created_at, since)),
+      .where(webOrderScope),
     db.select({ count: sql<number>`count(*)` }).from(orders)
-      .where(and(gte(orders.created_at, since), paidOrderWhere())),
+      .where(and(webOrderScope, paidOrderWhere())),
   ]);
 
   const pvUv = ((pvUvRows as Array<{ pv?: number | string; uv?: number | string }>) || [])[0];

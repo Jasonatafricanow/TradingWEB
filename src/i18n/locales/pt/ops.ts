@@ -572,4 +572,7 @@ export const ptOps = {
   "staff.store_label": "Loja",
   "staff.store_placeholder": "Selecionar loja",
   "staff.store_unassigned": "Não atribuída",
+  "admin.access_denied_desc": "Sua função não tem permissão para abrir esta página administrativa.",
+  "admin.staff_check_failed": "Não foi possível verificar as permissões da equipe. Tente novamente.",
+  "admin.retry_verify": "Tentar novamente",
 } as const satisfies Record<keyof typeof enOps, string>;

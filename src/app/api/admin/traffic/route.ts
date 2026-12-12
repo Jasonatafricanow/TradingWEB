@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
+import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
 import { getTrafficSummary } from "@/services/admin/traffic-service"
 import { ValidationError } from "@/lib/errors"
 
@@ -7,7 +8,8 @@ import { ValidationError } from "@/lib/errors"
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
-    await requireUser(request)
+    const user = await requireUser(request)
+    const storeId = await resolveStaffStoreScope(user)
     const rawDays = request.nextUrl.searchParams.get("days")
     let days = 30
     if (rawDays !== null && rawDays.trim() !== "") {
@@ -17,7 +19,7 @@ export async function GET(request: NextRequest) {
       }
       days = Math.min(365, Math.max(1, Math.trunc(parsed)))
     }
-    const result = await getTrafficSummary(days)
+    const result = await getTrafficSummary(days, storeId)
     return NextResponse.json({ data: result })
   } catch (err) {
     return errorResponse(err)

@@ -60,6 +60,13 @@ export async function PATCH(
         return NextResponse.json({ error: "Invalid status" }, { status: 400 })
       }
       const data = await reviewAffiliate(id, body.status, admin.id)
+      await logActionSafely({
+        userId: admin.id,
+        action: "affiliate.status_update",
+        entityType: "affiliate",
+        entityId: id,
+        details: { status: body.status },
+      })
       return NextResponse.json({ data })
     }
 

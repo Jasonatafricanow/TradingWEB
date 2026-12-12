@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
+import { logActionSafely } from "@/services/admin/audit-service"
 import { updateCoupon } from "@/services/admin/coupon-service"
 import { AppError } from "@/lib/errors";
 
@@ -23,7 +24,7 @@ const BULK_ID_LIMIT = 200
 export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
-    await requireUser(request);
+    const actor = await requireUser(request);
     const body = await request.json() as {
       ids?: unknown;
       is_active?: unknown;
@@ -56,6 +57,13 @@ export async function POST(request: NextRequest) {
         errors.push({ id, message: error instanceof Error ? error.message : "Unknown error" });
       }
     }
+
+    await logActionSafely({
+      userId: actor.id,
+      action: "coupon.bulk_toggle",
+      entityType: "coupon",
+      details: { count: ids.length, ok, fail, is_active: body.is_active },
+    });
 
     return NextResponse.json({ data: { ok, fail, errors } });
   } catch (err) {

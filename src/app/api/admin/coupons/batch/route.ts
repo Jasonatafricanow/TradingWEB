@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
+import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
+import { logActionSafely } from "@/services/admin/audit-service";
 import {
   batchCreateCoupons,
   MAX_BATCH_COUPON_COUNT,
@@ -10,6 +11,7 @@ import { ValidationError } from "@/lib/errors";
 export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin"]);
+    const actor = await requireUser(request);
     const body = await request.json();
 
     const prefix = typeof body?.prefix === "string" ? body.prefix.trim() : "";
@@ -39,6 +41,12 @@ export async function POST(request: NextRequest) {
       campaign_name: body.campaign_name,
       customer_segment: body.customer_segment,
       description: body.description,
+    });
+    await logActionSafely({
+      userId: actor.id,
+      action: "coupon.batch_create",
+      entityType: "coupon",
+      details: { prefix, count, type: body.type, value: body.value },
     });
     return NextResponse.json(result);
   } catch (err) {

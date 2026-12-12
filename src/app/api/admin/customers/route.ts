@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope"
+import { logActionSafely } from "@/services/admin/audit-service"
 import { listCustomers } from "@/services/admin/customer-service"
 import { db } from "@/lib/db"
 import { users } from "@/storage/database/shared/schema"
@@ -31,6 +32,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"])
+    const actor = await requireUser(request)
     const body = await request.json()
     const email = String(body.email || "").trim().toLowerCase()
     if (!email || !email.includes("@")) {
@@ -69,6 +71,14 @@ export async function POST(request: NextRequest) {
       .from(users)
       .where(eq(users.id, id))
       .limit(1)
+
+    await logActionSafely({
+      userId: actor.id,
+      action: "customer.create",
+      entityType: "customer",
+      entityId: id,
+      details: { email },
+    })
 
     return NextResponse.json({ data })
   } catch (err) {

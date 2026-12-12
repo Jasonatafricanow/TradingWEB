@@ -169,9 +169,8 @@ export function filterNavigationForRole(
   /** For a manager: the sections an admin granted (from /api/admin/staff/me). */
   grantedSections?: readonly string[],
 ): AdminNavigationGroup[] {
-  if (!role) {
-    return groups.map((group) => ({ ...group, items: [...group.items] }));
-  }
+  // Fail closed while staff role is unknown or unverified.
+  if (!role) return [];
   const roleMenus = role === "manager" ? grantedSections ?? [] : ROLE_MENUS[role];
   if (!roleMenus) return [];
   const allowed = new Set(roleMenus);
@@ -181,6 +180,26 @@ export function filterNavigationForRole(
       items: group.items.filter((item) => allowed.has(item.id)),
     }))
     .filter((group) => group.items.length > 0);
+}
+
+export function canRoleAccessAdminPath(
+  pathname: string,
+  role: string | null,
+  grantedSections?: readonly string[],
+  groups: readonly AdminNavigationGroup[] = ADMIN_NAV_GROUPS,
+): boolean {
+  if (!role) return false;
+  if (role === "admin") return true;
+  const roleMenus = role === "manager" ? grantedSections ?? [] : ROLE_MENUS[role];
+  if (!roleMenus) return false;
+  const matches = groups.flatMap((group) =>
+    group.items
+      .filter((item) => isNavigationItemActive(item, pathname))
+      .map((item) => ({ id: item.id, hrefLength: item.href.length })),
+  );
+  if (matches.length === 0) return false;
+  matches.sort((left, right) => right.hrefLength - left.hrefLength);
+  return roleMenus.includes(matches[0].id);
 }
 
 export function isNavigationItemActive(
