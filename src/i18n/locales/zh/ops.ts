@@ -638,4 +638,8 @@ export const zhOps = {
   "tasks.open_inventory": "去调整库存 →",
   "tasks.prev_page": "上一页",
   "tasks.next_page": "下一页",
+  "imports.mirror_now": "镜像待处理图片",
+  "imports.mirroring": "镜像处理中...",
+  "imports.mirror_done": "成功镜像 {mirrored} 张，失败 {failed} 张，剩余 {remaining} 张",
+  "imports.mirror_failed": "图片镜像执行失败",
 } as const satisfies Record<keyof typeof enOps, string>;
