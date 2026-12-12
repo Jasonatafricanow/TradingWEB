@@ -89,6 +89,11 @@ export const API_MESSAGES = {
   poQuoteInactive: "Selected supplier quote is inactive",
   shippingTemplateNotFound: "Template not found",
   shippingTemplateInvalid: "name, valid type, and base_rate are required",
+  deliveryMethodBuiltinReadonly: "Built-in delivery methods cannot be modified or deleted",
+  deliveryMethodNotFound: "Delivery method not found",
+  deliveryMethodLabelRequired: "label cannot be empty",
+  deliveryMethodTypesRequired: "at least one applicable type is required",
+  deliveryMethodInvalidTypes: (types: string[]) => `invalid applicable type(s): ${types.join(", ")}`,
 } as const;
 
 export const IMPORT_MESSAGES = {
