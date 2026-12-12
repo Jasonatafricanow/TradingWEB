@@ -103,6 +103,10 @@ export async function listUrlRedirects(filters: RedirectListFilters = {}) {
     ? Math.min(100, Math.floor(filters.pageSize))
     : 20;
   const offset = (page - 1) * pageSize;
+  const { IS_DEMO_MODE } = await import("@/config/constants");
+  if (IS_DEMO_MODE) {
+    return { data: [], total: 0, page, pageSize };
+  }
 
   const where: string[] = [];
   const params: Array<string | number> = [];

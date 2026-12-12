@@ -16,6 +16,8 @@ export interface ShippingTemplateInput {
 }
 
 export async function listShippingTemplates(activeOnly = false) {
+  const { IS_DEMO_MODE } = await import("@/config/constants");
+  if (IS_DEMO_MODE) return [];
   try {
     const query = activeOnly
       ? db.select().from(shippingTemplates).where(eq(shippingTemplates.is_active, true)).orderBy(asc(shippingTemplates.sort_order))

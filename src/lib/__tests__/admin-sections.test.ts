@@ -1,3 +1,5 @@
+import { readdirSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GRANTABLE_SECTIONS, managerMayUse, normalizeManagerGrant, sectionForApiPath } from "../admin-sections";
 import { ADMIN_NAV_GROUPS, canRoleAccessAdminPath, filterNavigationForRole } from "@/components/admin-navigation";
@@ -42,5 +44,19 @@ describe("manager grants", () => {
     expect(canRoleAccessAdminPath("/admin/role-permissions", "manager", ["orders", "pos"])).toBe(false);
     expect(canRoleAccessAdminPath("/admin/pos/report", "manager", ["pos"])).toBe(true);
     expect(canRoleAccessAdminPath("/admin/settings", "admin")).toBe(true);
+  });
+
+  it("maps every /api/admin/<segment> directory except explicitly admin-only ones", () => {
+    const adminOnly = new Set(["role-permissions", "seed"]);
+    const dirs = readdirSync(resolve(process.cwd(), "src/app/api/admin"), { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+    for (const seg of dirs) {
+      if (adminOnly.has(seg)) {
+        expect(sectionForApiPath(`/api/admin/${seg}`), seg).toBeNull();
+      } else {
+        expect(sectionForApiPath(`/api/admin/${seg}`), `unmapped segment: ${seg}`).not.toBeNull();
+      }
+    }
   });
 });

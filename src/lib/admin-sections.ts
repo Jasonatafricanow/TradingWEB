@@ -37,6 +37,7 @@ const API_SEGMENT_SECTION: Record<string, AdminSection> = {
   "delivery-zones": "shipping-templates",
   "email-logs": "notifications",
   "email-templates": "email-templates",
+  "exchange-rates": "settings",
   import: "imports",
   inventory: "inventory",
   maintenance: "settings",

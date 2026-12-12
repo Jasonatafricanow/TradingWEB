@@ -29,6 +29,10 @@ async function getMediaTable() {
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
+    const { IS_DEMO_MODE } = await import("@/config/constants");
+    if (IS_DEMO_MODE) {
+      return NextResponse.json({ data: [], total: 0, page: 1, limit: 50 });
+    }
 
     const url = new URL(request.url);
     const referencesFor = (url.searchParams.get("references_for") || "").trim();
