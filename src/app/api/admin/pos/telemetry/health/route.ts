@@ -16,7 +16,10 @@ export async function GET(request: NextRequest) {
     if (user.role !== "admin") {
       const [result] = await db.$client.execute("SELECT store_id FROM staff WHERE id = ? AND is_active = TRUE LIMIT 1", [user.staffId]);
       const row = (result as Array<Record<string, unknown>>)[0];
-      if (!row || String(row.store_id) !== storeId) throw new PosApiError("FORBIDDEN", "Store access denied", 403);
+      const assignedStoreId = row?.store_id ? String(row.store_id) : null;
+      if (!row || (assignedStoreId !== null && assignedStoreId !== storeId)) {
+        throw new PosApiError("FORBIDDEN", "Store access denied", 403);
+      }
     }
     return NextResponse.json({ data: await getPosTelemetryHealth({ storeId }) });
   } catch (error) {
