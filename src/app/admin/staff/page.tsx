@@ -23,7 +23,7 @@ import { toast } from "sonner"
 import { useI18n } from "@/contexts/i18n-context"
 import { translate } from "@/i18n"
 import { getErrorMessage } from "@/lib/error-message"
-import { ArrowsClockwise, Info, PencilSimple, Shield, ShieldSlash, Trash, UserPlus, Users } from "@phosphor-icons/react";
+import { ArrowsClockwise, Info, PencilSimple, Shield, ShieldSlash, SignOut, Trash, UserPlus, Users } from "@phosphor-icons/react";
 import { buildStaffPosUpdate } from "./staff-pos-form"
 
 interface Staff {
@@ -348,6 +348,19 @@ export default function AdminStaffPage() {
     }
   }
 
+  const handleRevokeSessions = async (target: Staff) => {
+    if (!window.confirm(translate(locale, "staff.revoke_sessions_confirm", { name: target.name || target.email }))) return
+    try {
+      const res = await apiFetch(`/api/admin/staff/${target.id}/revoke-sessions`, { method: "POST" })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, t("staff.revoke_sessions_failed")))
+      const count = Number(json?.data?.revoked_pos_sessions || 0)
+      toast.success(translate(locale, "staff.revoke_sessions_done", { count }))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("staff.revoke_sessions_failed"))
+    }
+  }
+
   if (loading) {
     return (
       <div className="flex"><div className="flex-1 p-8 space-y-4">
@@ -621,6 +634,16 @@ export default function AdminStaffPage() {
                           >
                             <PencilSimple className="h-4 w-4" />
                           </Button>
+                          {s.pos_enabled && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              title={t("staff.revoke_sessions_btn")}
+                              onClick={() => void handleRevokeSessions(s)}
+                            >
+                              <SignOut className="h-4 w-4 text-amber-600" />
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="sm"

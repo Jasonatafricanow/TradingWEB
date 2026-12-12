@@ -27,6 +27,12 @@ interface DbHealthInfo {
   error?: string;
 }
 
+interface OpsHealthInfo {
+  emailOutbox: { pending: number; sent: number; failed: number };
+  posOutbox: { pending: number; processed: number; failed: number };
+  registeredCrons: number;
+}
+
 function formatUptime(seconds: number): string {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);
@@ -40,6 +46,7 @@ export default function AdminVersionPage() {
   const { t, locale } = useI18n();
   const [info, setInfo] = useState<AdminVersionInfo | null>(null);
   const [dbHealth, setDbHealth] = useState<DbHealthInfo | null>(null);
+  const [opsHealth, setOpsHealth] = useState<OpsHealthInfo | null>(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -47,9 +54,10 @@ export default function AdminVersionPage() {
     setLoading(true);
     setError(false);
     try {
-      const [res, dbRes] = await Promise.all([
+      const [res, dbRes, opsRes] = await Promise.all([
         apiFetch("/api/admin/version"),
         apiFetch("/api/admin/db-status").catch(() => null),
+        apiFetch("/api/admin/ops-health").catch(() => null),
       ]);
       if (!res.ok) throw new Error(String(res.status));
       const json = (await res.json()) as { data: AdminVersionInfo };
@@ -59,6 +67,12 @@ export default function AdminVersionPage() {
         setDbHealth(dbJson);
       } else {
         setDbHealth(null);
+      }
+      if (opsRes?.ok) {
+        const opsJson = (await opsRes.json().catch(() => null)) as { data?: OpsHealthInfo } | null;
+        setOpsHealth(opsJson?.data ?? null);
+      } else {
+        setOpsHealth(null);
       }
     } catch {
       setError(true);
@@ -196,6 +210,40 @@ export default function AdminVersionPage() {
           )}
         </CardContent>
       </Card>
+
+      {opsHealth && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">{t("version.queues_title")}</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-4 md:grid-cols-3 text-sm">
+            <div className="rounded-lg border p-3.5 space-y-1">
+              <div className="text-xs text-muted-foreground">{t("version.queues_email")}</div>
+              <div className="flex flex-wrap gap-2 pt-1 text-xs font-mono">
+                <Badge variant="outline">{t("version.queues_pending")}: {opsHealth.emailOutbox.pending}</Badge>
+                <Badge variant={opsHealth.emailOutbox.failed > 0 ? "destructive" : "secondary"}>
+                  {t("version.queues_failed")}: {opsHealth.emailOutbox.failed}
+                </Badge>
+                <Badge variant="secondary">{t("version.queues_done")}: {opsHealth.emailOutbox.sent}</Badge>
+              </div>
+            </div>
+            <div className="rounded-lg border p-3.5 space-y-1">
+              <div className="text-xs text-muted-foreground">{t("version.queues_pos_audit")}</div>
+              <div className="flex flex-wrap gap-2 pt-1 text-xs font-mono">
+                <Badge variant="outline">{t("version.queues_pending")}: {opsHealth.posOutbox.pending}</Badge>
+                <Badge variant={opsHealth.posOutbox.failed > 0 ? "destructive" : "secondary"}>
+                  {t("version.queues_failed")}: {opsHealth.posOutbox.failed}
+                </Badge>
+                <Badge variant="secondary">{t("version.queues_done")}: {opsHealth.posOutbox.processed}</Badge>
+              </div>
+            </div>
+            <div className="rounded-lg border p-3.5 space-y-1">
+              <div className="text-xs text-muted-foreground">{t("version.queues_crons")}</div>
+              <div className="text-2xl font-bold font-mono">{opsHealth.registeredCrons}</div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
