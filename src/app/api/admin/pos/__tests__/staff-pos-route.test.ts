@@ -166,4 +166,41 @@ describe("staff POS configuration route", () => {
     expect(response.status).toBe(400);
     expect(mocks.updateStaff).not.toHaveBeenCalled();
   });
+
+  it("allows admins to bind or unbind explicit user_id on a staff member", async () => {
+    const { PUT } = await import("../../staff/[id]/route");
+    const bindResponse = await PUT(new Request("https://example.test", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user_id: "user-operator-1" }),
+    }) as never, { params: Promise.resolve({ id: "staff-1" }) });
+    expect(bindResponse.status).toBe(200);
+    expect(mocks.updateStaff).toHaveBeenCalledWith("staff-1", { user_id: "user-operator-1" });
+
+    const unbindResponse = await PUT(new Request("https://example.test", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user_id: null }),
+    }) as never, { params: Promise.resolve({ id: "staff-1" }) });
+    expect(unbindResponse.status).toBe(200);
+    expect(mocks.updateStaff).toHaveBeenCalledWith("staff-1", { user_id: null });
+  });
+
+  it("blocks modifying own user_id binding", async () => {
+    mocks.getStaffById.mockResolvedValueOnce({
+      id: "admin-1",
+      email: "admin@example.test",
+      role: "admin",
+      store_id: null,
+      pos_pin_configured: false,
+    });
+    const { PUT } = await import("../../staff/[id]/route");
+    const response = await PUT(new Request("https://example.test", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user_id: "other-user" }),
+    }) as never, { params: Promise.resolve({ id: "admin-1" }) });
+    expect(response.status).toBe(403);
+    expect(mocks.updateStaff).not.toHaveBeenCalled();
+  });
 });
