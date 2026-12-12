@@ -24,7 +24,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import { toast } from "sonner"
-import { ArrowsClockwise, ChartBar, ClipboardText, DownloadSimple, MapPin, Package, Plus, Storefront, Truck, Warning, Warehouse } from "@phosphor-icons/react"
+import { ArrowsClockwise, ChartBar, ClipboardText, DownloadSimple, MapPin, Package, Plus, ShoppingCart, Storefront, Truck, Warning, Warehouse } from "@phosphor-icons/react"
 
 interface ValuationSummary {
   total_units: number
@@ -119,6 +119,39 @@ interface StockTransaction {
   location_attributed?: number | boolean
 }
 
+interface ReplenishmentSuggestion {
+  inventory_id: string
+  product_id: string
+  variant_id: string | null
+  product_title: string
+  variant_title: string | null
+  variant_sku: string | null
+  store_id: string | null
+  warehouse_id: string | null
+  location_label: string | null
+  stock: number
+  low_stock_threshold: number
+  in_transit_qty: number
+  target_stock: number
+  net_needed: number
+  suggested_packs: number
+  suggested_units: number
+  preferred_quote: {
+    id: string
+    supplier_id: string
+    supplier_name: string
+    supplier_code: string
+    supplier_sku: string | null
+    purchase_unit: string
+    pack_size: number
+    moq: number
+    unit_price: string
+    currency: string
+    lead_time_days: number | null
+    is_preferred: boolean
+  } | null
+}
+
 interface ReceiptLotRow {
   id: string
   lot_number: string | null
@@ -209,6 +242,101 @@ export default function AdminInventoryPage() {
   const [thresholdItem, setThresholdItem] = useState<InventoryRecord | null>(null)
   const [thresholdValue, setThresholdValue] = useState("")
   const [thresholdSaving, setThresholdSaving] = useState(false)
+
+  // Smart Replenishment Workbench
+  const [replenishOpen, setReplenishOpen] = useState(false)
+  const [replenishLoading, setReplenishLoading] = useState(false)
+  const [replenishRows, setReplenishRows] = useState<ReplenishmentSuggestion[]>([])
+  const [replenishSelected, setReplenishSelected] = useState<Record<string, boolean>>({})
+  const [replenishPacks, setReplenishPacks] = useState<Record<string, string>>({})
+  const [replenishFallbackWh, setReplenishFallbackWh] = useState("")
+  const [replenishNote, setReplenishNote] = useState("")
+  const [replenishBusy, setReplenishBusy] = useState(false)
+  const [replenishCreated, setReplenishCreated] = useState<Array<{ id: string; number: string; currency: string; item_count: number }>>([])
+
+  const openReplenish = async () => {
+    setReplenishOpen(true)
+    setReplenishLoading(true)
+    setReplenishCreated([])
+    setReplenishNote("")
+    if (!replenishFallbackWh && warehouses[0]) {
+      setReplenishFallbackWh(warehouses[0].id)
+    }
+    try {
+      const res = await apiFetch("/api/admin/inventory/replenishment")
+      const json = await res.json().catch(() => ({}))
+      const list = Array.isArray(json.data) ? (json.data as ReplenishmentSuggestion[]) : []
+      setReplenishRows(list)
+      const initSel: Record<string, boolean> = {}
+      const initPacks: Record<string, string> = {}
+      for (const row of list) {
+        initPacks[row.inventory_id] = String(row.suggested_packs > 0 ? row.suggested_packs : (row.preferred_quote?.moq || 1))
+        initSel[row.inventory_id] = Boolean(row.preferred_quote && row.suggested_packs > 0)
+      }
+      setReplenishSelected(initSel)
+      setReplenishPacks(initPacks)
+    } catch {
+      setReplenishRows([])
+    } finally {
+      setReplenishLoading(false)
+    }
+  }
+
+  const replenishSelectedItems = useMemo(() => {
+    return replenishRows.filter((r) => {
+      if (!replenishSelected[r.inventory_id] || !r.preferred_quote) return false
+      const qty = Number(replenishPacks[r.inventory_id] || 0)
+      return Number.isInteger(qty) && qty > 0
+    })
+  }, [replenishRows, replenishSelected, replenishPacks])
+
+  const replenishSupplierCount = useMemo(() => {
+    return new Set(replenishSelectedItems.map((r) => r.preferred_quote?.supplier_id).filter(Boolean)).size
+  }, [replenishSelectedItems])
+
+  const submitReplenishment = async () => {
+    if (replenishSelectedItems.length === 0) {
+      toast.error(t("inventory.replenish_none_selected"))
+      return
+    }
+    setReplenishBusy(true)
+    try {
+      const res = await apiFetch("/api/admin/inventory/replenishment", {
+        method: "POST",
+        body: JSON.stringify({
+          fallback_warehouse_id: replenishFallbackWh || warehouses[0]?.id || null,
+          notes: replenishNote.trim() || null,
+          items: replenishSelectedItems.map((row) => ({
+            product_id: row.product_id,
+            variant_id: row.variant_id,
+            supplier_id: row.preferred_quote!.supplier_id,
+            supplier_product_id: row.preferred_quote!.id,
+            supplier_sku: row.preferred_quote!.supplier_sku,
+            warehouse_id: row.warehouse_id || replenishFallbackWh || warehouses[0]?.id || null,
+            purchase_unit: row.preferred_quote!.purchase_unit,
+            pack_size: row.preferred_quote!.pack_size,
+            purchase_qty: Number(replenishPacks[row.inventory_id] || 1),
+            pack_price: row.preferred_quote!.unit_price,
+            currency: row.preferred_quote!.currency,
+          })),
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) {
+        throw new Error(typeof json.error === "string" ? json.error : t("common.unexpected_error"))
+      }
+      const created = Array.isArray(json.data?.created) ? json.data.created : []
+      setReplenishCreated(created)
+      if (created.length > 0) {
+        toast.success(translate(locale, "inventory.replenish_created", { count: created.length }))
+        void loadInventory()
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.unexpected_error"))
+    } finally {
+      setReplenishBusy(false)
+    }
+  }
 
   // Valuation & Stocktake (Cycle Count)
   const [valuationOpen, setValuationOpen] = useState(false)
@@ -792,6 +920,9 @@ export default function AdminInventoryPage() {
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button variant="outline" size="sm" onClick={() => void openReplenish()}>
+              <ShoppingCart className="h-4 w-4 mr-1" /> {t("inventory.replenish_btn")}
+            </Button>
             <Button variant="outline" size="sm" onClick={() => void openValuation()}>
               <ChartBar className="h-4 w-4 mr-1" /> {t("inventory.valuation_btn")}
             </Button>
@@ -1292,6 +1423,143 @@ export default function AdminInventoryPage() {
             )}
           </TabsContent>
         </Tabs>
+
+        {/* Smart Replenishment Workbench Dialog */}
+        <Dialog open={replenishOpen} onOpenChange={(o) => { if (!replenishBusy) setReplenishOpen(o) }}>
+          <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>{t("inventory.replenish_title")}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <p className="text-xs text-muted-foreground">{t("inventory.replenish_hint")}</p>
+              {replenishCreated.length > 0 && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs space-y-1.5">
+                  <div className="font-semibold text-emerald-800">
+                    {translate(locale, "inventory.replenish_created", { count: replenishCreated.length })}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {replenishCreated.map((po) => (
+                      <Link key={po.id} href={`/admin/purchase-orders/${po.id}`} className="inline-flex items-center rounded bg-white px-2 py-1 font-mono text-blue-700 border hover:underline">
+                        {po.number} ({po.item_count} · {po.currency})
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <Label className="text-xs">{t("inventory.replenish_fallback_wh")}</Label>
+                  <Select value={replenishFallbackWh || NONE} onValueChange={(v) => setReplenishFallbackWh(v === NONE ? "" : v)}>
+                    <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE}>—</SelectItem>
+                      {warehouses.map((w) => (
+                        <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-xs">{t("inventory.replenish_note")}</Label>
+                  <Input className="h-9 text-xs" value={replenishNote} onChange={(e) => setReplenishNote(e.target.value)} />
+                </div>
+              </div>
+
+              {replenishLoading ? (
+                <div className="py-8"><Skeleton className="h-32 w-full" /></div>
+              ) : replenishRows.length === 0 ? (
+                <div className="py-8 text-center text-sm text-muted-foreground">{t("inventory.replenish_empty")}</div>
+              ) : (
+                <div className="rounded-lg border overflow-x-auto max-h-80 overflow-y-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-8" />
+                        <TableHead>{t("inventory.ledger_col_product")}</TableHead>
+                        <TableHead>{t("inventory.ledger_col_location")}</TableHead>
+                        <TableHead className="text-right">{t("inventory.replenish_col_stock")}</TableHead>
+                        <TableHead>{t("inventory.replenish_col_supplier")}</TableHead>
+                        <TableHead className="w-28 text-right">{t("inventory.replenish_col_packs")}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {replenishRows.map((row) => {
+                        const q = row.preferred_quote
+                        const packs = Number(replenishPacks[row.inventory_id] || 0)
+                        const units = q ? packs * q.pack_size : packs
+                        return (
+                          <TableRow key={row.inventory_id} className={!q ? "opacity-60" : ""}>
+                            <TableCell>
+                              <input
+                                type="checkbox"
+                                disabled={!q}
+                                checked={Boolean(replenishSelected[row.inventory_id])}
+                                onChange={(e) => setReplenishSelected((p) => ({ ...p, [row.inventory_id]: e.target.checked }))}
+                              />
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              <div className="font-medium truncate max-w-[180px]">{row.product_title}</div>
+                              {(row.variant_title || row.variant_sku) && (
+                                <div className="font-mono text-muted-foreground">
+                                  {[row.variant_title, row.variant_sku].filter(Boolean).join(" / ")}
+                                </div>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground">{row.location_label || "—"}</TableCell>
+                            <TableCell className="text-right font-mono text-xs whitespace-nowrap">
+                              <span className={row.stock <= 0 ? "text-red-600 font-semibold" : "text-amber-700 font-semibold"}>{row.stock}</span>
+                              {" / "}{row.low_stock_threshold}
+                              {row.in_transit_qty > 0 && <span className="text-blue-600"> (+{row.in_transit_qty})</span>}
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              {q ? (
+                                <div>
+                                  <div className="font-medium">{q.supplier_name}</div>
+                                  <div className="font-mono text-muted-foreground">
+                                    {`${q.unit_price} ${q.currency}/${q.purchase_unit} (×${q.pack_size})`} · {t("suppliers.sourcing_moq")}: {q.moq}
+                                  </div>
+                                </div>
+                              ) : (
+                                <Badge variant="outline" className="text-[11px] border-amber-300 text-amber-700">
+                                  {t("inventory.replenish_no_quote")}
+                                </Badge>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Input
+                                type="number"
+                                min="0"
+                                disabled={!q}
+                                className="h-8 w-20 text-right font-mono text-xs ml-auto"
+                                value={replenishPacks[row.inventory_id] ?? "0"}
+                                onChange={(e) => setReplenishPacks((p) => ({ ...p, [row.inventory_id]: e.target.value }))}
+                              />
+                              {q && units > 0 && (
+                                <div className="text-[10px] font-mono text-muted-foreground mt-0.5">={units} u</div>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+
+              <Button
+                className="w-full"
+                disabled={replenishBusy || replenishSelectedItems.length === 0}
+                onClick={() => void submitReplenishment()}
+              >
+                {translate(locale, "inventory.replenish_create_btn", {
+                  items: replenishSelectedItems.length,
+                  suppliers: replenishSupplierCount,
+                })}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
 
         {/* Inventory Valuation Dialog */}
         <Dialog open={valuationOpen} onOpenChange={setValuationOpen}>

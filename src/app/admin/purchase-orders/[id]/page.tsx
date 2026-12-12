@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useI18n } from "@/contexts/i18n-context";
+import { translate } from "@/i18n";
 import { apiFetch, downloadAuthenticatedFile } from "@/lib/client-api";
 import { EntityTimelineCard, PageHeader, CatalogSkuPicker, type CatalogSkuOption } from "../../_components";
 import { Badge } from "@/components/ui/badge";
@@ -27,7 +28,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { ArrowLeft, CheckCircle, Download, Package, PencilSimple, Plus, Printer, Trash, XCircle } from "@phosphor-icons/react";
+import { ArrowLeft, Barcode, CheckCircle, Download, Package, PencilSimple, Plus, Printer, Trash, XCircle } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 function createReceiptIdempotencyKey() {
@@ -66,8 +67,10 @@ interface PurchaseOrderDetailData {
     variant_id: string | null;
     supplier_product_id: string | null;
     product_title: string;
+    product_barcode?: string | null;
     variant_title: string | null;
     variant_sku: string | null;
+    variant_barcode?: string | null;
     supplier_sku: string | null;
     purchase_unit: string;
     pack_size: number;
@@ -112,7 +115,7 @@ interface PurchaseOrderDetailData {
 
 export default function AdminPurchaseOrderDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [data, setData] = useState<PurchaseOrderDetailData | null>(null);
   const [poInvoices, setPoInvoices] = useState<Array<{
     id: string;
@@ -135,6 +138,8 @@ export default function AdminPurchaseOrderDetailPage() {
     reason: string;
     lot: string;
   }>>({});
+  const [scanCode, setScanCode] = useState("");
+  const [lastScannedItemId, setLastScannedItemId] = useState<string | null>(null);
   const [approvers, setApprovers] = useState<Array<{ id: string; name: string; role: string; has_pin: boolean }>>([]);
   const [approverStaffId, setApproverStaffId] = useState("");
   const [approverPin, setApproverPin] = useState("");
@@ -226,6 +231,8 @@ export default function AdminPurchaseOrderDetailPage() {
       }
     }
     setReceiveLines(draft);
+    setScanCode("");
+    setLastScannedItemId(null);
     setReceiveNotes("");
     setApproverPin("");
     setApproverStaffId("");
@@ -247,6 +254,66 @@ export default function AdminPurchaseOrderDetailPage() {
     } catch {
       // keep dialog open; submission will surface any error
     }
+  };
+
+  const handleScanReceive = (raw: string) => {
+    const code = raw.trim().toLowerCase();
+    setScanCode("");
+    if (!code || !data) return;
+    const remaining = data.items.filter((i) => i.remaining_qty > 0);
+    const matched = remaining.find((i) =>
+      [i.variant_barcode, i.product_barcode, i.variant_sku, i.supplier_sku]
+        .filter(Boolean)
+        .some((c) => String(c).trim().toLowerCase() === code),
+    );
+    if (!matched) {
+      toast.error(translate(locale, "po.scan_not_found", { code: raw.trim() }));
+      return;
+    }
+    const label = [matched.product_title, matched.variant_title].filter(Boolean).join(" · ");
+    const cur = receiveLines[matched.id] ?? { accepted: "0", rejected: "0", reason: "", lot: "" };
+    const curAcc = Number.parseInt(cur.accepted || "0", 10) || 0;
+    const curRej = Number.parseInt(cur.rejected || "0", 10) || 0;
+    if (curAcc + curRej >= matched.remaining_qty) {
+      setLastScannedItemId(matched.id);
+      toast.warning(translate(locale, "po.scan_at_max", { name: label, remaining: matched.remaining_qty }));
+      return;
+    }
+    const nextAcc = curAcc + 1;
+    setReceiveLines((prev) => ({
+      ...prev,
+      [matched.id]: { ...cur, accepted: String(nextAcc) },
+    }));
+    setLastScannedItemId(matched.id);
+    toast.success(translate(locale, "po.scan_matched", { name: label, accepted: nextAcc, remaining: matched.remaining_qty }));
+  };
+
+  const zeroAllReceive = () => {
+    if (!data) return;
+    setReceiveLines((prev) => {
+      const next = { ...prev };
+      for (const item of data.items) {
+        if (item.remaining_qty > 0) {
+          const cur = next[item.id] ?? { accepted: "0", rejected: "0", reason: "", lot: "" };
+          next[item.id] = { ...cur, accepted: "0", rejected: "0" };
+        }
+      }
+      return next;
+    });
+  };
+
+  const fillAllReceive = () => {
+    if (!data) return;
+    setReceiveLines((prev) => {
+      const next = { ...prev };
+      for (const item of data.items) {
+        if (item.remaining_qty > 0) {
+          const cur = next[item.id] ?? { accepted: "0", rejected: "0", reason: "", lot: "" };
+          next[item.id] = { ...cur, accepted: String(item.remaining_qty), rejected: "0" };
+        }
+      }
+      return next;
+    });
   };
 
   const openEditDraftDialog = async () => {
@@ -700,10 +767,31 @@ export default function AdminPurchaseOrderDetailPage() {
             <DialogTitle>{t("po.receive_batch")} · {order.number}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 py-2">
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-blue-50/40 p-2.5">
+              <Barcode className="h-4 w-4 text-blue-600 shrink-0" />
+              <Input
+                value={scanCode}
+                onChange={(e) => setScanCode(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleScanReceive(scanCode);
+                  }
+                }}
+                placeholder={t("po.scan_placeholder")}
+                className="h-8 flex-1 min-w-[200px] bg-white text-xs font-mono"
+              />
+              <Button type="button" size="sm" variant="outline" className="h-8 text-xs" onClick={zeroAllReceive}>
+                {t("po.scan_zero_all")}
+              </Button>
+              <Button type="button" size="sm" variant="outline" className="h-8 text-xs" onClick={fillAllReceive}>
+                {t("po.scan_fill_all")}
+              </Button>
+            </div>
             {items.filter((i) => i.remaining_qty > 0).map((item) => {
               const row = receiveLines[item.id] ?? { accepted: "0", rejected: "0", reason: "", lot: "" };
               return (
-                <div key={item.id} className="rounded border p-3 space-y-2 bg-gray-50/40">
+                <div key={item.id} className={`rounded border p-3 space-y-2 transition-colors ${lastScannedItemId === item.id ? "border-blue-400 bg-blue-50/50" : "bg-gray-50/40"}`}>
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-medium">
                       {item.product_title}{item.variant_title ? ` · ${item.variant_title}` : ""}
