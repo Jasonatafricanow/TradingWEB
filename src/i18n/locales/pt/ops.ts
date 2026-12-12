@@ -1093,4 +1093,7 @@ export const ptOps = {
   "sales.dead_stock_last_sold": "Última Venda",
   "sales.dead_stock_never": "Nunca vendido",
   "sales.dead_stock_action_promo": "Criar Promo",
+  "search.quick_pages": "Páginas Rápidas",
+  "search.badge_page": "Página",
+  "search.keyboard_hint": "↑↓ Navegar · Enter Abrir · Esc Fechar",
 } as const satisfies Record<keyof typeof enOps, string>;

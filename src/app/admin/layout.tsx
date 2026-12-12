@@ -136,7 +136,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
         {/* Main content */}
         <main className="flex-1 overflow-y-auto pt-14 md:pt-0">
           <div className="mx-auto max-w-7xl px-6 pt-4 lg:px-8 flex items-center justify-end gap-3 print:hidden">
-            <GlobalSearchPalette />
+            <GlobalSearchPalette staffRole={staffRole} staffSections={staffSections} />
           </div>
           <div className="mx-auto max-w-7xl p-6 lg:p-8 pt-3">
             {routeAllowed ? (

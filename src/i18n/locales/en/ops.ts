@@ -1090,4 +1090,7 @@ export const enOps = {
   "sales.dead_stock_last_sold": "Last Sold",
   "sales.dead_stock_never": "Never sold",
   "sales.dead_stock_action_promo": "Run Promo",
+  "search.quick_pages": "Quick Pages",
+  "search.badge_page": "Page",
+  "search.keyboard_hint": "↑↓ Navigate · Enter Jump · Esc Close",
 } as const;
