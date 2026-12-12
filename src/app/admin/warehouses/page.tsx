@@ -1,8 +1,10 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { useI18n } from "@/contexts/i18n-context"
+import { translate } from "@/i18n"
+import { formatMoney } from "@/lib/format"
 import { apiFetch } from "@/lib/client-api"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -23,14 +25,17 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "sonner"
 import { PageHeader, CatalogSkuPicker, type CatalogSkuOption } from "../_components";
-import { ArrowsClockwise, ArrowsLeftRight, Eye, Package, PencilSimple, Plus, Truck, Warehouse, X } from "@phosphor-icons/react";
+import { ArrowsClockwise, ArrowsLeftRight, Eye, Package, PencilSimple, Plus, Printer, Truck, Warehouse, X } from "@phosphor-icons/react";
 
 interface Warehouse {
   id: string; name: string; location?: string; is_active: boolean; type?: string
+  sku_count?: number; total_units?: number; low_stock_count?: number; cost_value?: number
+  open_transfers_in?: number; open_transfers_out?: number
 }
 
 interface TransferItem {
   id: string; product_id: string; product_title?: string; variant_id?: string
+  variant_title?: string | null; sku?: string | null
   quantity: number; unit_cost?: number
 }
 
@@ -81,10 +86,12 @@ const WAREHOUSE_UI_TEXT: Record<string, string> = {
 }
 
 export default function AdminWarehousesPage() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [supplierRecords, setSupplierRecords] = useState<SupplierOption[]>([])
   const [transfers, setTransfers] = useState<Transfer[]>([])
+  const [transferSearch, setTransferSearch] = useState("")
+  const [transferStatusFilter, setTransferStatusFilter] = useState("all")
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
 
@@ -136,7 +143,7 @@ export default function AdminWarehousesPage() {
     if (isRefresh) setRefreshing(true)
     try {
       const [whRes, supRes, txRes] = await Promise.all([
-        apiFetch("/api/admin/warehouses"),
+        apiFetch("/api/admin/warehouses?include_stats=true"),
         apiFetch("/api/admin/suppliers"),
         apiFetch("/api/admin/inventory/transfers"),
       ])
@@ -157,6 +164,43 @@ export default function AdminWarehousesPage() {
   const suppliers = supplierRecords
   const allOrdinaryWarehouses = warehouses.filter((w) => w.type !== "supplier")
   const realWarehouses = allOrdinaryWarehouses.filter((w) => w.is_active)
+
+  const filteredTransfers = useMemo(() => {
+    const q = transferSearch.trim().toLowerCase()
+    return transfers.filter((tr) => {
+      if (transferStatusFilter !== "all" && tr.status !== transferStatusFilter) return false
+      if (!q) return true
+      const hay = [
+        tr.reference_no,
+        tr.from_warehouse_name,
+        tr.to_warehouse_name,
+        tr.note,
+        tr.shipping_method,
+      ].filter(Boolean).join(" ").toLowerCase()
+      return hay.includes(q)
+    })
+  }, [transfers, transferSearch, transferStatusFilter])
+
+  const printTransferSlip = (tr: Transfer) => {
+    const esc = (v: unknown) =>
+      String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    const rowsHtml = (tr.items || [])
+      .map((item, i) => {
+        const title = [item.product_title || item.product_id.slice(0, 8), item.variant_title].filter(Boolean).join(" · ")
+        const unitCost = item.unit_cost !== undefined && item.unit_cost !== null && Number.isFinite(Number(item.unit_cost))
+          ? Number(item.unit_cost).toFixed(2)
+          : "—"
+        return `<tr><td>${i + 1}</td><td>${esc(title)}</td><td style="font-family:monospace">${esc(item.sku || "—")}</td><td style="text-align:right;font-family:monospace">${esc(item.quantity)}</td><td style="text-align:right;font-family:monospace">${esc(unitCost)}</td></tr>`
+      })
+      .join("")
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(tr.reference_no || tr.id)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;padding:28px;color:#111;font-size:13px}h1{font-size:18px;margin:0 0 6px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #d1d5db;padding:6px 8px;text-align:left}th{background:#f3f4f6}.meta{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;padding:10px;border:1px solid #e5e7eb;border-radius:6px}.sigs{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:48px}.sig-line{border-top:1px solid #374151;padding-top:6px;font-size:12px;color:#4b5563}@media print{body{padding:12px}}</style></head><body><h1>${esc(t("warehouses.slip_title"))} · ${esc(tr.reference_no || tr.id.slice(0, 8))}</h1><div class="meta"><div><strong>${esc(t("warehouses.slip_from"))}:</strong> ${esc(tr.from_warehouse_name || tr.from_warehouse_id)}</div><div><strong>${esc(t("warehouses.slip_to"))}:</strong> ${esc(tr.to_warehouse_name || tr.to_warehouse_id)}</div><div><strong>${esc(t("warehouses.slip_date"))}:</strong> ${esc(new Date(tr.created_at).toLocaleString())}</div><div><strong>${esc(t("suppliers.status"))}:</strong> ${esc(statusLabels[tr.status]?.label || tr.status)}</div>${tr.shipping_method ? `<div><strong>${esc(t("orders.packing_shipping"))}:</strong> ${esc(tr.shipping_method)}</div>` : ""}${tr.note ? `<div><strong>${esc(t("suppliers.notes"))}:</strong> ${esc(tr.note)}</div>` : ""}</div><table><thead><tr><th>#</th><th>${esc(t("suppliers.col_product"))}</th><th>SKU</th><th style="text-align:right">${esc(t("orders.packing_qty"))}</th><th style="text-align:right">${esc(t("inventory.lots_col_cost"))}</th></tr></thead><tbody>${rowsHtml}</tbody></table><div class="sigs"><div class="sig-line">${esc(t("warehouses.slip_shipper_sign"))}</div><div class="sig-line">${esc(t("warehouses.slip_receiver_sign"))}</div></div><script>window.onload=function(){window.print()}</script></body></html>`
+    const win = window.open("", "_blank", "width=820,height=720")
+    if (win) {
+      win.document.open()
+      win.document.write(html)
+      win.document.close()
+    }
+  }
 
   const handleAdd = async () => {
     if (!name) return toast.error("请填写名称")
@@ -602,13 +646,49 @@ export default function AdminWarehousesPage() {
                         </Badge>
                       </div>
                     </CardHeader>
-                    <CardContent>
+                    <CardContent className="space-y-3">
                       <p className="text-sm text-muted-foreground">{wh.location || "未设置位置"}</p>
-                      <div className="mt-2 flex items-center gap-1">
-                        <Button variant="ghost" size="sm" className="text-xs" onClick={() => openEditWh(wh)}>
+                      <div className="grid grid-cols-3 gap-2 rounded-md border bg-muted/20 p-2 text-center text-xs">
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">{t("warehouses.stat_skus")}</div>
+                          <div className="font-mono font-semibold">{wh.sku_count ?? 0}</div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">{t("warehouses.stat_units")}</div>
+                          <div className="font-mono font-semibold">{wh.total_units ?? 0}</div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">{t("warehouses.stat_value")}</div>
+                          <div className="font-mono font-semibold">${formatMoney(wh.cost_value ?? 0)}</div>
+                        </div>
+                      </div>
+                      {((wh.low_stock_count ?? 0) > 0 || (wh.open_transfers_in ?? 0) > 0 || (wh.open_transfers_out ?? 0) > 0) && (
+                        <div className="flex flex-wrap gap-1.5 text-[11px]">
+                          {(wh.low_stock_count ?? 0) > 0 && (
+                            <Badge variant="outline" className="border-amber-300 text-amber-700 text-[11px]">
+                              {translate(locale, "warehouses.stat_low", { count: wh.low_stock_count ?? 0 })}
+                            </Badge>
+                          )}
+                          {((wh.open_transfers_in ?? 0) > 0 || (wh.open_transfers_out ?? 0) > 0) && (
+                            <Badge variant="outline" className="border-blue-300 text-blue-700 text-[11px]">
+                              {translate(locale, "warehouses.stat_in_transit", {
+                                inCount: wh.open_transfers_in ?? 0,
+                                outCount: wh.open_transfers_out ?? 0,
+                              })}
+                            </Badge>
+                          )}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1 pt-1">
+                        <Link href={`/admin/inventory?location=${encodeURIComponent(`warehouse:${wh.id}`)}`}>
+                          <Button variant="outline" size="sm" className="text-xs h-7">
+                            <Package className="h-3.5 w-3.5 mr-1" /> {t("warehouses.view_inventory")}
+                          </Button>
+                        </Link>
+                        <Button variant="ghost" size="sm" className="text-xs h-7" onClick={() => openEditWh(wh)}>
                           <PencilSimple className="h-3.5 w-3.5 mr-1" /> {t("warehouses.edit_title")}
                         </Button>
-                        <Button variant="ghost" size="sm" className="text-xs" onClick={() => handleToggle(wh)}>
+                        <Button variant="ghost" size="sm" className="text-xs h-7" onClick={() => handleToggle(wh)}>
                           {wh.is_active ? "禁用" : "启用"}
                         </Button>
                       </div>
@@ -670,7 +750,25 @@ export default function AdminWarehousesPage() {
             )}
           </TabsContent>
 
-          <TabsContent value="transfers">
+          <TabsContent value="transfers" className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                value={transferSearch}
+                onChange={(e) => setTransferSearch(e.target.value)}
+                placeholder={t("warehouses.transfers_search")}
+                className="w-72 h-9"
+              />
+              <Select value={transferStatusFilter} onValueChange={setTransferStatusFilter}>
+                <SelectTrigger className="w-40 h-9"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t("warehouses.transfers_status_all")}</SelectItem>
+                  <SelectItem value="pending">{t("warehouses.transfers_status_pending")}</SelectItem>
+                  <SelectItem value="in_transit">{t("warehouses.transfers_status_in_transit")}</SelectItem>
+                  <SelectItem value="completed">{t("warehouses.transfers_status_completed")}</SelectItem>
+                  <SelectItem value="cancelled">{t("warehouses.transfers_status_cancelled")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <Card>
               <CardContent className="p-0">
                 <Table>
@@ -686,30 +784,30 @@ export default function AdminWarehousesPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {transfers.length === 0 ? (
+                    {filteredTransfers.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
                           暂无调拨记录
                         </TableCell>
                       </TableRow>
-                    ) : transfers.map((t) => {
-                      const st = statusLabels[t.status] || { label: t.status, variant: "secondary" }
+                    ) : filteredTransfers.map((tr) => {
+                      const st = statusLabels[tr.status] || { label: tr.status, variant: "secondary" }
                       return (
-                        <TableRow key={t.id}>
-                          <TableCell className="font-mono text-xs">{t.reference_no || String(t.id || "").slice(0, 8) || "-"}</TableCell>
-                          <TableCell>{t.from_warehouse_name || String(t.from_warehouse_id || "").slice(0, 8) || "-"}</TableCell>
-                          <TableCell>{t.to_warehouse_name || String(t.to_warehouse_id || "").slice(0, 8) || "-"}</TableCell>
-                          <TableCell>{t.item_count} 项</TableCell>
+                        <TableRow key={tr.id}>
+                          <TableCell className="font-mono text-xs">{tr.reference_no || String(tr.id || "").slice(0, 8) || "-"}</TableCell>
+                          <TableCell>{tr.from_warehouse_name || String(tr.from_warehouse_id || "").slice(0, 8) || "-"}</TableCell>
+                          <TableCell>{tr.to_warehouse_name || String(tr.to_warehouse_id || "").slice(0, 8) || "-"}</TableCell>
+                          <TableCell>{tr.item_count} 项</TableCell>
                           <TableCell>
                             <Badge variant={st.variant}>{st.label}</Badge>
                           </TableCell>
                           <TableCell className="text-sm">
-                            {new Date(t.created_at).toLocaleString("zh-CN")}
+                            {new Date(tr.created_at).toLocaleString("zh-CN")}
                           </TableCell>
                           <TableCell>
                             <div className="flex gap-1">
                               <Button variant="ghost" size="icon" className="h-8 w-8"
-                                onClick={() => openDetail(t)} title="查看详情">
+                                onClick={() => openDetail(tr)} title="查看详情">
                                 <Eye className="h-4 w-4" />
                               </Button>
                             </div>
@@ -759,6 +857,9 @@ export default function AdminWarehousesPage() {
                     </Badge>
                   </div>
                   <div className="flex gap-2">
+                    <Button size="sm" variant="outline" onClick={() => printTransferSlip(detailData)}>
+                      <Printer className="h-3.5 w-3.5 mr-1" /> {t("warehouses.print_slip")}
+                    </Button>
                     {detailData.status === "in_transit" && (
                       <>
                         <Button size="sm" onClick={() => handleCompleteTransfer(detailData.id)}>
@@ -819,7 +920,14 @@ export default function AdminWarehousesPage() {
                       {detailData.items && detailData.items.length > 0 ? (
                         detailData.items.map((item) => (
                           <TableRow key={item.id}>
-                            <TableCell>{item.product_title || String(item.product_id || "").slice(0, 8) || "-"}</TableCell>
+                            <TableCell>
+                              <div>{item.product_title || String(item.product_id || "").slice(0, 8) || "-"}</div>
+                              {(item.variant_title || item.sku) && (
+                                <div className="text-xs font-mono text-muted-foreground">
+                                  {[item.variant_title, item.sku].filter(Boolean).join(" / ")}
+                                </div>
+                              )}
+                            </TableCell>
                             <TableCell>{item.quantity}</TableCell>
                             <TableCell>
                               {item.unit_cost && Number.isFinite(Number(item.unit_cost)) ? Number(item.unit_cost).toFixed(2) : "-"}

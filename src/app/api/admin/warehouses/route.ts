@@ -6,8 +6,10 @@ import { logActionSafely } from "@/services/admin/audit-service"
 export async function GET(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
-    const type = new URL(request.url).searchParams.get("type") || undefined;
-    const result = await listWarehouses(type ? { type } : undefined);
+    const params = new URL(request.url).searchParams;
+    const type = params.get("type") || undefined;
+    const includeStats = params.get("include_stats") === "true" || params.get("include_stats") === "1";
+    const result = await listWarehouses(type || includeStats ? { type, includeStats } : undefined);
     return NextResponse.json(result);
   } catch (err) { return errorResponse(err) }
 }

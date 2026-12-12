@@ -16,7 +16,7 @@ import {
   type LocationInventoryMutationHooks,
 } from "@/services/admin/location-inventory-service";
 
-export async function listWarehouses(filter?: { type?: string }) {
+export async function listWarehouses(filter?: { type?: string; includeStats?: boolean }) {
   try {
     const query = filter?.type === "warehouse"
       ? db.select().from(warehouses).where(ne(warehouses.type, "supplier"))
@@ -24,7 +24,69 @@ export async function listWarehouses(filter?: { type?: string }) {
         ? db.select().from(warehouses).where(eq(warehouses.type, "supplier"))
         : db.select().from(warehouses);
     const data = await query.orderBy(asc(warehouses.name));
-    return { data: data || [], error: null };
+    if (!filter?.includeStats || !data || data.length === 0) {
+      return { data: data || [], error: null };
+    }
+
+    const whIds = data.map((w) => w.id);
+    const placeholders = whIds.map(() => "?").join(",");
+
+    const [stockRowsRaw] = await db.$client.execute(
+      `SELECT
+        i.warehouse_id,
+        COUNT(CASE WHEN i.stock > 0 THEN 1 END) AS sku_count,
+        COALESCE(SUM(i.stock), 0) AS total_units,
+        COALESCE(SUM(CASE WHEN i.stock <= i.low_stock_threshold THEN 1 ELSE 0 END), 0) AS low_stock_count,
+        COALESCE(SUM(i.stock * COALESCE(CAST(v.cost AS DECIMAL(12,2)), CAST(p.cost_price AS DECIMAL(12,2)), 0)), 0) AS cost_value
+      FROM inventory i
+      LEFT JOIN products p ON i.product_id = p.id
+      LEFT JOIN product_variants v ON i.variant_id = v.id
+      WHERE i.warehouse_id IN (${placeholders})
+      GROUP BY i.warehouse_id`,
+      whIds,
+    );
+
+    const [transferRowsRaw] = await db.$client.execute(
+      `SELECT from_warehouse_id, to_warehouse_id
+      FROM stock_transfers
+      WHERE status IN ('pending', 'in_transit')
+        AND (from_warehouse_id IN (${placeholders}) OR to_warehouse_id IN (${placeholders}))`,
+      [...whIds, ...whIds],
+    );
+
+    const stockMap = new Map<string, { sku_count: number; total_units: number; low_stock_count: number; cost_value: number }>();
+    for (const row of (stockRowsRaw || []) as Array<Record<string, unknown>>) {
+      const whId = String(row.warehouse_id || "");
+      stockMap.set(whId, {
+        sku_count: Number(row.sku_count || 0),
+        total_units: Number(row.total_units || 0),
+        low_stock_count: Number(row.low_stock_count || 0),
+        cost_value: Number(row.cost_value || 0),
+      });
+    }
+
+    const outMap = new Map<string, number>();
+    const inMap = new Map<string, number>();
+    for (const row of (transferRowsRaw || []) as Array<{ from_warehouse_id?: string; to_warehouse_id?: string }>) {
+      if (row.from_warehouse_id) outMap.set(row.from_warehouse_id, (outMap.get(row.from_warehouse_id) || 0) + 1);
+      if (row.to_warehouse_id) inMap.set(row.to_warehouse_id, (inMap.get(row.to_warehouse_id) || 0) + 1);
+    }
+
+    return {
+      data: data.map((w) => {
+        const s = stockMap.get(w.id);
+        return {
+          ...w,
+          sku_count: s?.sku_count ?? 0,
+          total_units: s?.total_units ?? 0,
+          low_stock_count: s?.low_stock_count ?? 0,
+          cost_value: s?.cost_value ?? 0,
+          open_transfers_out: outMap.get(w.id) ?? 0,
+          open_transfers_in: inMap.get(w.id) ?? 0,
+        };
+      }),
+      error: null,
+    };
   } catch (error) {
     return { data: [], error };
   }
