@@ -35,7 +35,24 @@ export interface ProductRank {
   product_type: string;
   total_quantity: number;
   total_revenue: number;
+  total_cost?: number;
+  gross_profit?: number;
+  margin_percent?: number | null;
   order_count: number;
+}
+
+export interface DeadStockItem {
+  product_id: string;
+  variant_id: string | null;
+  product_title: string;
+  variant_title: string | null;
+  sku: string | null;
+  stock_units: number;
+  unit_cost: number;
+  unit_price: number;
+  tied_up_cost: number;
+  retail_value: number;
+  last_sold_at: string | null;
 }
 
 export interface RevenueTrendPoint {
@@ -242,9 +259,12 @@ export async function getProductSalesRank(days: number, limit = 50, storeId?: st
             COALESCE(NULLIF(UPPER(o.currency), ''), 'USD') AS currency,
             SUM(oi.quantity) AS total_quantity,
             COALESCE(SUM(oi.subtotal), 0) AS total_revenue,
+            COALESCE(SUM(oi.quantity * COALESCE(CAST(v.cost AS DECIMAL(12,2)), CAST(p.cost_price AS DECIMAL(12,2)), 0)), 0) AS total_cost,
             COUNT(DISTINCT oi.order_id) AS order_count
      FROM order_items oi
      JOIN orders o ON oi.order_id = o.id
+     LEFT JOIN products p ON oi.product_id = p.id
+     LEFT JOIN product_variants v ON oi.variant_id = v.id
      WHERE o.created_at >= ? AND ${paidOrderCondition('o')}${storeFilterO}
      GROUP BY oi.product_id, oi.product_title, oi.product_type, COALESCE(NULLIF(UPPER(o.currency), ''), 'USD')`,
     [daysAgo(days), ...storeParams]
@@ -259,18 +279,113 @@ export async function getProductSalesRank(days: number, limit = 50, storeId?: st
       product_type: String(r.product_type ?? ''),
       total_quantity: 0,
       total_revenue: 0,
+      total_cost: 0,
       order_count: 0,
     };
     existing.total_quantity += Number(r.total_quantity || 0);
     existing.total_revenue += convertToUsd(Number(r.total_revenue || 0), r.currency, rates);
+    existing.total_cost = (existing.total_cost || 0) + Number(r.total_cost || 0);
     existing.order_count += Number(r.order_count || 0);
     byProduct.set(key, existing);
   }
 
   return Array.from(byProduct.values())
-    .map((p) => ({ ...p, total_revenue: Math.round(p.total_revenue * 100) / 100 }))
+    .map((p) => {
+      const rev = Math.round(p.total_revenue * 100) / 100;
+      const cost = Math.round((p.total_cost || 0) * 100) / 100;
+      const profit = Math.round((rev - cost) * 100) / 100;
+      const margin = rev > 0 && cost > 0 ? Math.round(((rev - cost) / rev) * 1000) / 10 : null;
+      return {
+        ...p,
+        total_revenue: rev,
+        total_cost: cost,
+        gross_profit: profit,
+        margin_percent: margin,
+      };
+    })
     .sort((a, b) => b.total_revenue - a.total_revenue)
     .slice(0, Math.max(1, Math.trunc(limit)));
+}
+
+export async function getDeadStockItems(days = 30, limit = 50, storeId?: string | null): Promise<DeadStockItem[]> {
+  const { IS_DEMO_MODE } = await import('@/config/constants');
+  if (IS_DEMO_MODE) return [];
+
+  const cutoff = daysAgo(days);
+  const invStoreFilter = storeId ? ' AND i.store_id = ?' : '';
+  const ordStoreFilter = storeId ? ' AND o.store_id = ?' : '';
+  const params: Array<Date | string> = [
+    cutoff,
+    ...(storeId ? [storeId] : []),
+    ...(storeId ? [storeId] : []),
+    ...(storeId ? [storeId] : []),
+  ];
+
+  const [rows] = await db.$client.execute(
+    `SELECT
+      i.product_id,
+      i.variant_id,
+      p.title AS product_title,
+      v.title AS variant_title,
+      COALESCE(v.sku, p.barcode) AS sku,
+      SUM(i.stock) AS stock_units,
+      COALESCE(CAST(v.cost AS DECIMAL(12,2)), CAST(p.cost_price AS DECIMAL(12,2)), 0) AS unit_cost,
+      COALESCE(CAST(v.price AS DECIMAL(12,2)), CAST(p.price AS DECIMAL(12,2)), 0) AS unit_price,
+      (
+        SELECT MAX(o2.created_at)
+        FROM order_items oi2
+        JOIN orders o2 ON oi2.order_id = o2.id
+        WHERE oi2.product_id = i.product_id
+          AND (i.variant_id IS NULL OR oi2.variant_id = i.variant_id)
+          AND ${paidOrderCondition('o2')}${storeId ? ' AND o2.store_id = ?' : ''}
+      ) AS last_sold_at
+    FROM inventory i
+    JOIN products p ON i.product_id = p.id
+    LEFT JOIN product_variants v ON i.variant_id = v.id
+    WHERE i.stock > 0
+      AND p.status = 'active'${invStoreFilter}
+      AND NOT EXISTS (
+        SELECT 1
+        FROM order_items oi
+        JOIN orders o ON oi.order_id = o.id
+        WHERE oi.product_id = i.product_id
+          AND (i.variant_id IS NULL OR oi.variant_id = i.variant_id)
+          AND o.created_at >= ?
+          AND ${paidOrderCondition('o')}${ordStoreFilter}
+      )
+    GROUP BY i.product_id, i.variant_id, p.title, v.title, COALESCE(v.sku, p.barcode), unit_cost, unit_price
+    ORDER BY (SUM(i.stock) * unit_cost) DESC, SUM(i.stock) DESC
+    LIMIT ?`,
+    [
+      ...(storeId ? [storeId] : []),
+      ...(storeId ? [storeId] : []),
+      cutoff,
+      ...(storeId ? [storeId] : []),
+      String(Math.max(1, Math.trunc(limit))),
+    ],
+  );
+  void params;
+
+  return ((rows as Record<string, unknown>[]) || []).map((r) => {
+    const stockUnits = Number(r.stock_units || 0);
+    const unitCost = Number(r.unit_cost || 0);
+    const unitPrice = Number(r.unit_price || 0);
+    return {
+      product_id: String(r.product_id || ''),
+      variant_id: r.variant_id ? String(r.variant_id) : null,
+      product_title: String(r.product_title || ''),
+      variant_title: r.variant_title ? String(r.variant_title) : null,
+      sku: r.sku ? String(r.sku) : null,
+      stock_units: stockUnits,
+      unit_cost: Math.round(unitCost * 100) / 100,
+      unit_price: Math.round(unitPrice * 100) / 100,
+      tied_up_cost: Math.round(stockUnits * unitCost * 100) / 100,
+      retail_value: Math.round(stockUnits * unitPrice * 100) / 100,
+      last_sold_at: r.last_sold_at instanceof Date
+        ? r.last_sold_at.toISOString()
+        : r.last_sold_at ? String(r.last_sold_at) : null,
+    };
+  });
 }
 
 export async function getRevenueTrend(days: number, storeId?: string | null): Promise<RevenueTrendPoint[]> {
