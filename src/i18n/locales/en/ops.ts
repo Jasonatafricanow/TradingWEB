@@ -572,4 +572,5 @@ export const enOps = {
   "admin.access_denied_desc": "Your role does not have permission to open this admin page.",
   "admin.staff_check_failed": "Could not verify staff permissions. Please retry.",
   "admin.retry_verify": "Retry",
+  "briefing.manual_desc": "Generate yesterday's daily briefing using your authenticated admin session (no CRON_SECRET required in browser).",
 } as const;

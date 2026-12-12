@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useI18n } from "@/contexts/i18n-context";
 import { apiFetch } from "@/lib/client-api";
+import { CURRENCIES } from "@/config/currency";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -358,11 +359,11 @@ export default function AdminSettingsPage() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="USD">USD - 美元</SelectItem>
-                          <SelectItem value="EUR">EUR - 欧元</SelectItem>
-                          <SelectItem value="GBP">GBP - 英镑</SelectItem>
-                          <SelectItem value="JPY">JPY - 日元</SelectItem>
-                          <SelectItem value="CNY">CNY - 人民币</SelectItem>
+                          {CURRENCIES.map((c) => (
+                            <SelectItem key={c.code} value={c.code}>
+                              {c.code} - {c.nameZh}
+                            </SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
                     </div>

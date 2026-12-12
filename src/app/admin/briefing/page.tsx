@@ -1,29 +1,27 @@
 "use client"
 
 import { useState } from "react"
+import { apiFetch } from "@/lib/client-api"
+import { useI18n } from "@/contexts/i18n-context"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { formatMoney } from "@/lib/format"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "sonner"
-import { PageHeader } from "../_components";
 import { CalendarBlank, CheckCircle, PaperPlaneTilt, Spinner, WarningCircle } from "@phosphor-icons/react";
 
 export default function AdminBriefingPage() {
-  const [key, setKey] = useState("")
+  const { t } = useI18n()
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<any>(null)
 
   const trigger = async () => {
-    if (!key) return toast.error("请输入 CRON_SECRET")
     setLoading(true)
     setResult(null)
     try {
-      const res = await fetch(`/api/cron/daily-briefing?key=${encodeURIComponent(key)}`)
-      const json = await res.json()
-      if (json.error) throw new Error(json.error)
+      const res = await apiFetch("/api/admin/briefing", { method: "POST" })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) throw new Error(json.error || "触发失败")
       setResult(json)
       toast.success("简报已生成")
     } catch (err) {
@@ -59,13 +57,9 @@ export default function AdminBriefingPage() {
           <Card>
             <CardHeader>
               <CardTitle>手动触发</CardTitle>
-              <CardDescription>输入 CRON_SECRET 立即生成一份简报</CardDescription>
+              <CardDescription>{t("briefing.manual_desc")}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div>
-                <Label>CRON_SECRET</Label>
-                <Input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="环境变量中配置的密钥" />
-              </div>
               <Button onClick={trigger} disabled={loading} className="w-full">
                 {loading ? <><Spinner className="h-4 w-4 mr-2" /> 生成中...</> : <><PaperPlaneTilt className="h-4 w-4 mr-2" /> 生成简报</>}
               </Button>

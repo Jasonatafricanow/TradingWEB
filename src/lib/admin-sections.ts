@@ -26,6 +26,7 @@ const API_SEGMENT_SECTION: Record<string, AdminSection> = {
   "abandoned-carts": "abandoned-carts",
   affiliates: "affiliates",
   "audit-logs": "audit-logs",
+  briefing: "briefing",
   categories: "categories",
   coupons: "coupons",
   customers: "customers",

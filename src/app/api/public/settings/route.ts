@@ -7,9 +7,14 @@ import { IS_DEMO_MODE } from "@/config/constants";
  */
 const PUBLIC_KEYS = [
   "site.name",
+  "site.siteName",
   "site.whatsappNumber",
   "site.whatsappMessage",
   "site.supportEmail",
+  "site.contactEmail",
+  "site.supportPhone",
+  "site.defaultLocale",
+  "site.currency",
   "site.theme",
 ] as const;
 
@@ -31,10 +36,18 @@ export async function GET() {
       `SELECT \`key\`, \`value\` FROM \`site_settings\` WHERE \`key\` IN (${PUBLIC_KEYS.map(() => "?").join(",")})`,
       [...PUBLIC_KEYS]
     );
-    const site: Record<string, string> = {};
+    const raw: Record<string, string> = {};
     for (const row of rows as { key: string; value: string | null }[]) {
       const field = row.key.replace(/^site\./, "");
-      if (row.value != null) site[field] = row.value;
+      if (row.value != null) raw[field] = row.value;
+    }
+    const site: Record<string, string> = {};
+    const resolvedName = raw.siteName || raw.name;
+    const resolvedEmail = raw.contactEmail || raw.supportEmail;
+    if (resolvedName) site.name = resolvedName;
+    if (resolvedEmail) site.supportEmail = resolvedEmail;
+    for (const key of ["whatsappNumber", "whatsappMessage", "supportPhone", "defaultLocale", "currency", "theme"] as const) {
+      if (raw[key] !== undefined) site[key] = raw[key];
     }
     return NextResponse.json({ data: { site } });
   } catch {

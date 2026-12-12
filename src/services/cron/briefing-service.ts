@@ -40,7 +40,7 @@ export async function generateDailyBriefing(now = new Date()) {
     return Number(rows[0]?.value || 0);
   };
 
-  const [newOrders, paidOrders, revenueRows, pendingOrders, lowStock, recoveredCarts, ratesSnap] = await Promise.all([
+  const [newOrders, paidOrders, revenueRows, pendingOrders, lowStock, recoveredCarts, pageViewsCount, ratesSnap] = await Promise.all([
     one('SELECT COUNT(*) AS value FROM orders WHERE created_at >= ? AND created_at < ?', range),
     // Paid non-cancelled orders (excluding fully refunded orders)
     one(
@@ -61,6 +61,7 @@ export async function generateDailyBriefing(now = new Date()) {
     one("SELECT COUNT(*) AS value FROM orders WHERE status = 'pending'", []),
     one('SELECT COUNT(*) AS value FROM inventory WHERE stock <= low_stock_threshold', []),
     one('SELECT COUNT(*) AS value FROM abandoned_carts WHERE recovered_at >= ? AND recovered_at < ?', range),
+    one('SELECT COUNT(*) AS value FROM page_views WHERE created_at >= ? AND created_at < ?', range).catch(() => null),
     getEffectiveExchangeRates(),
   ]);
 
@@ -76,7 +77,7 @@ export async function generateDailyBriefing(now = new Date()) {
     pendingOrders,
     lowStock,
     recoveredCarts,
-    pageViews: null as number | null,
+    pageViews: pageViewsCount,
   };
 }
 

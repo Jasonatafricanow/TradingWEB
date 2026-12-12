@@ -575,4 +575,5 @@ export const ptOps = {
   "admin.access_denied_desc": "Sua função não tem permissão para abrir esta página administrativa.",
   "admin.staff_check_failed": "Não foi possível verificar as permissões da equipe. Tente novamente.",
   "admin.retry_verify": "Tentar novamente",
+  "briefing.manual_desc": "Gerar o resumo diário de ontem usando sua sessão administrativa autenticada (sem expor CRON_SECRET no navegador).",
 } as const satisfies Record<keyof typeof enOps, string>;
