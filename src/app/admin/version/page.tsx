@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowsClockwise, GitBranch, Clock, Cube } from "@phosphor-icons/react";
+import { ArrowsClockwise, GitBranch, Clock, Cube, Database } from "@phosphor-icons/react";
 import { apiFetch } from "@/lib/client-api";
 import { useI18n } from "@/contexts/i18n-context";
 import { translate } from "@/i18n";
@@ -20,6 +20,13 @@ interface AdminVersionInfo {
   uptimeSeconds: number;
 }
 
+interface DbHealthInfo {
+  ok: boolean;
+  latency: number;
+  dbName?: string;
+  error?: string;
+}
+
 function formatUptime(seconds: number): string {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);
@@ -32,6 +39,7 @@ function formatUptime(seconds: number): string {
 export default function AdminVersionPage() {
   const { t, locale } = useI18n();
   const [info, setInfo] = useState<AdminVersionInfo | null>(null);
+  const [dbHealth, setDbHealth] = useState<DbHealthInfo | null>(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -39,10 +47,19 @@ export default function AdminVersionPage() {
     setLoading(true);
     setError(false);
     try {
-      const res = await apiFetch("/api/admin/version");
+      const [res, dbRes] = await Promise.all([
+        apiFetch("/api/admin/version"),
+        apiFetch("/api/admin/db-status").catch(() => null),
+      ]);
       if (!res.ok) throw new Error(String(res.status));
       const json = (await res.json()) as { data: AdminVersionInfo };
       setInfo(json.data);
+      if (dbRes?.ok) {
+        const dbJson = (await dbRes.json().catch(() => null)) as DbHealthInfo | null;
+        setDbHealth(dbJson);
+      } else {
+        setDbHealth(null);
+      }
     } catch {
       setError(true);
     } finally {
@@ -93,7 +110,7 @@ export default function AdminVersionPage() {
         </Card>
       )}
 
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-4 md:grid-cols-4">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-sm font-medium text-muted-foreground">
@@ -127,6 +144,33 @@ export default function AdminVersionPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{info ? formatUptime(info.uptimeSeconds) : "—"}</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-sm font-medium text-muted-foreground">
+              {t("version.db_title")}
+            </CardTitle>
+            <Database className="h-4 w-4 text-muted-foreground" />
+          </CardHeader>
+          <CardContent>
+            {dbHealth ? (
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Badge variant={dbHealth.ok ? "default" : "destructive"}>
+                    {dbHealth.ok ? t("version.db_healthy") : t("version.db_unhealthy")}
+                  </Badge>
+                  <span className="text-sm font-mono text-muted-foreground">
+                    {translate(locale, "version.db_latency", { ms: dbHealth.latency })}
+                  </span>
+                </div>
+                {dbHealth.dbName && (
+                  <p className="text-xs font-mono text-muted-foreground truncate">{dbHealth.dbName}</p>
+                )}
+              </div>
+            ) : (
+              <div className="text-2xl font-bold">—</div>
+            )}
           </CardContent>
         </Card>
       </div>

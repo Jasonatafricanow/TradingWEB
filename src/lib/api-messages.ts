@@ -94,6 +94,7 @@ export const API_MESSAGES = {
   deliveryMethodLabelRequired: "label cannot be empty",
   deliveryMethodTypesRequired: "at least one applicable type is required",
   deliveryMethodInvalidTypes: (types: string[]) => `invalid applicable type(s): ${types.join(", ")}`,
+  exchangeRatesInvalid: "rates object with positive numeric values is required",
 } as const;
 
 export const IMPORT_MESSAGES = {

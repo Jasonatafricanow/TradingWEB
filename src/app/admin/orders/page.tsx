@@ -13,8 +13,19 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { apiFetch } from "@/lib/client-api";
 import { getErrorMessage } from "@/lib/error-message";
-import { Plus, Trash } from "@phosphor-icons/react";
+import { formatMoney } from "@/lib/format";
+import { Card, CardContent } from "@/components/ui/card";
+import { DownloadSimple, Plus, Trash } from "@phosphor-icons/react";
 import { toast } from "sonner";
+
+interface OrderStatsSummary {
+  total: number;
+  pending: number;
+  todayOrders: number;
+  todayRevenue: number;
+  monthOrders: number;
+  monthRevenue: number;
+}
 
 interface ManualOrderLine {
   product_id: string;
@@ -98,6 +109,10 @@ export default function AdminOrdersPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [stats, setStats] = useState<OrderStatsSummary | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [view, setView] = useState<string>(() => {
     if (typeof window === "undefined") return "all";
     const v = new URLSearchParams(window.location.search).get("view");
@@ -207,9 +222,16 @@ export default function AdminOrdersPage() {
 
   const fetchViewCounts = useCallback(async () => {
     try {
-      const res = await apiFetch("/api/admin/orders?view_counts=1");
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json.data) setViewCounts(json.data);
+      const [vcRes, statsRes] = await Promise.all([
+        apiFetch("/api/admin/orders?view_counts=1"),
+        apiFetch("/api/admin/orders/stats").catch(() => null),
+      ]);
+      const json = await vcRes.json().catch(() => ({}));
+      if (vcRes.ok && json.data) setViewCounts(json.data);
+      if (statsRes?.ok) {
+        const sJson = await statsRes.json().catch(() => ({}));
+        if (sJson?.data) setStats(sJson.data);
+      }
     } catch { /* 角标计数失败不影响列表 */ }
   }, []);
 
@@ -220,6 +242,8 @@ export default function AdminOrdersPage() {
       if (search) params.set("search", search);
       if (statusFilter !== "all") params.set("status", statusFilter);
       if (view !== "all") params.set("view", view);
+      if (dateFrom) params.set("date_from", dateFrom);
+      if (dateTo) params.set("date_to", dateTo);
       params.set("page", String(page));
       params.set("pageSize", String(pageSize));
       const res = await apiFetch(`/api/admin/orders?${params}`);
@@ -232,7 +256,31 @@ export default function AdminOrdersPage() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to load orders");
     } finally { setLoading(false); }
-  }, [search, statusFilter, view, page]);
+  }, [search, statusFilter, view, dateFrom, dateTo, page]);
+
+  const handleExportCsv = async () => {
+    setExporting(true);
+    try {
+      const params = new URLSearchParams();
+      if (search) params.set("search", search);
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (view !== "all") params.set("view", view);
+      if (dateFrom) params.set("date_from", dateFrom);
+      if (dateTo) params.set("date_to", dateTo);
+      const res = await apiFetch(`/api/admin/orders/export?${params.toString()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const url = URL.createObjectURL(await res.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `orders-${dateFrom || "all"}${dateTo ? `-to-${dateTo}` : ""}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch {
+      toast.error(t("orders.export_failed"));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   useEffect(() => { fetchOrders(); }, [fetchOrders]);
   useEffect(() => { fetchViewCounts(); }, [fetchViewCounts]);
@@ -243,12 +291,51 @@ export default function AdminOrdersPage() {
         title={t("admin.orders")}
         description="Track and manage customer orders"
         actions={
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="h-4 w-4 mr-1" />
-            {t("orders.create_manual_btn")}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" disabled={exporting} onClick={() => void handleExportCsv()}>
+              <DownloadSimple className="h-4 w-4 mr-1" />
+              {t("orders.export_csv")}
+            </Button>
+            <Button size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus className="h-4 w-4 mr-1" />
+              {t("orders.create_manual_btn")}
+            </Button>
+          </div>
         }
       />
+
+      {stats && (
+        <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Card>
+            <CardContent className="p-4">
+              <div className="text-xs text-muted-foreground">{t("orders.stats_total")}</div>
+              <div className="mt-1 text-2xl font-bold">{stats.total}</div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-4">
+              <div className="text-xs text-muted-foreground">{t("orders.stats_pending")}</div>
+              <div className="mt-1 text-2xl font-bold text-amber-600">{stats.pending}</div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-4">
+              <div className="text-xs text-muted-foreground">{t("orders.stats_today")}</div>
+              <div className="mt-1 text-lg font-bold">
+                {stats.todayOrders} · <span className="font-mono text-emerald-700">${formatMoney(stats.todayRevenue)}</span>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-4">
+              <div className="text-xs text-muted-foreground">{t("orders.stats_month")}</div>
+              <div className="mt-1 text-lg font-bold">
+                {stats.monthOrders} · <span className="font-mono text-blue-700">${formatMoney(stats.monthRevenue)}</span>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* Saved Views */}
       <div className="mb-4 flex flex-wrap gap-1 border-b border-gray-200">
@@ -290,6 +377,30 @@ export default function AdminOrdersPage() {
             onChange: (v) => { setStatusFilter(v); setPage(1); },
           },
         ]}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              type="date"
+              aria-label={t("orders.date_from")}
+              value={dateFrom}
+              onChange={(e) => { setDateFrom(e.target.value); setPage(1); }}
+              className="h-9 w-36 text-xs"
+            />
+            <span className="text-xs text-muted-foreground">–</span>
+            <Input
+              type="date"
+              aria-label={t("orders.date_to")}
+              value={dateTo}
+              onChange={(e) => { setDateTo(e.target.value); setPage(1); }}
+              className="h-9 w-36 text-xs"
+            />
+            {(dateFrom || dateTo) && (
+              <Button variant="ghost" size="sm" onClick={() => { setDateFrom(""); setDateTo(""); setPage(1); }}>
+                {t("orders.clear_dates")}
+              </Button>
+            )}
+          </div>
+        }
       />
 
       <DataTable
