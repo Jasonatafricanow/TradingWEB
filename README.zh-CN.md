@@ -38,7 +38,7 @@ flowchart LR
   TX --> DB[("MySQL 8 via Drizzle<br/>integer minor units,<br/>row locks on allocation")]
 ```
 
-`src/app/api/` 下的 API 路由只做 HTTP 解析、权限校验和调用 `src/services/`，业务逻辑不会打包进浏览器。早期版本基于 Supabase/PostgreSQL，后来统一到 MySQL + Drizzle，详见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+`src/app/api/` 下的 API 路由只做 HTTP 解析、权限校验和调用 `src/services/`，业务逻辑不会打包进浏览器。早期版本基于 Supabase/PostgreSQL，后来统一到 MySQL + Drizzle，模块依赖、接口约定和已踩坑点见 [ARCHITECTURE.md](ARCHITECTURE.md)（英文一页版），中文详版见 [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md)。
 
 ## 功能
 
