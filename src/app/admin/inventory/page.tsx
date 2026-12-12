@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useI18n } from "@/contexts/i18n-context"
+import { translate } from "@/i18n"
+import { formatMoney } from "@/lib/format"
 import { apiFetch } from "@/lib/client-api"
 import { CatalogSkuPicker, type CatalogSkuOption } from "../_components"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -20,7 +22,15 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import { toast } from "sonner"
-import { ArrowsClockwise, DownloadSimple, MapPin, Package, Plus, Storefront, Truck, Warning, Warehouse } from "@phosphor-icons/react"
+import { ArrowsClockwise, ChartBar, ClipboardText, DownloadSimple, MapPin, Package, Plus, Storefront, Truck, Warning, Warehouse } from "@phosphor-icons/react"
+
+interface ValuationSummary {
+  total_units: number
+  total_cost_value: number
+  total_retail_value: number
+  missing_cost_skus: number
+  by_location: Array<{ location_name: string; units: number; cost_value: number; retail_value: number }>
+}
 
 const NONE = "__none__"
 
@@ -131,7 +141,7 @@ function createClientIdempotencyKey() {
 }
 
 export default function AdminInventoryPage() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const pendingVariantFromUrl = useRef<string | null>(null)
   const [inventory, setInventory] = useState<InventoryRecord[]>([])
   const [loading, setLoading] = useState(true)
@@ -168,6 +178,26 @@ export default function AdminInventoryPage() {
   const [thresholdItem, setThresholdItem] = useState<InventoryRecord | null>(null)
   const [thresholdValue, setThresholdValue] = useState("")
   const [thresholdSaving, setThresholdSaving] = useState(false)
+
+  // Valuation & Stocktake (Cycle Count)
+  const [valuationOpen, setValuationOpen] = useState(false)
+  const [valuation, setValuation] = useState<ValuationSummary | null>(null)
+  const [valuationLoading, setValuationLoading] = useState(false)
+  const [stocktakeOpen, setStocktakeOpen] = useState(false)
+  const [stocktakeCounts, setStocktakeCounts] = useState<Record<string, string>>({})
+  const [stocktakeNote, setStocktakeNote] = useState("")
+  const [stocktakeApplying, setStocktakeApplying] = useState(false)
+
+  const openValuation = async () => {
+    setValuationOpen(true)
+    setValuationLoading(true)
+    try {
+      const res = await apiFetch("/api/admin/inventory/valuation")
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json.data) setValuation(json.data)
+    } catch { /* ignore */ }
+    finally { setValuationLoading(false) }
+  }
 
   const loadInventory = async () => {
     try {
@@ -293,6 +323,65 @@ export default function AdminInventoryPage() {
       return true
     })
   }, [inventory, search, lowStockOnly, locationFilter])
+
+  const openStocktake = () => {
+    const initial: Record<string, string> = {}
+    for (const item of filtered.slice(0, 50)) {
+      initial[item.id] = String(item.stock)
+    }
+    setStocktakeCounts(initial)
+    setStocktakeNote("")
+    setStocktakeOpen(true)
+  }
+
+  const stocktakeChanges = useMemo(() => {
+    const list: Array<{ item: InventoryRecord; counted: number; diff: number }> = []
+    for (const item of filtered.slice(0, 50)) {
+      const raw = stocktakeCounts[item.id]
+      if (raw === undefined || raw.trim() === "") continue
+      const parsed = Number(raw)
+      if (!Number.isInteger(parsed) || parsed < 0) continue
+      if (parsed !== item.stock) {
+        list.push({ item, counted: parsed, diff: parsed - item.stock })
+      }
+    }
+    return list
+  }, [filtered, stocktakeCounts])
+
+  const applyStocktake = async () => {
+    if (stocktakeChanges.length === 0) {
+      toast.info(t("inventory.stocktake_no_changes"))
+      return
+    }
+    setStocktakeApplying(true)
+    let ok = 0
+    let fail = 0
+    for (const change of stocktakeChanges) {
+      try {
+        const res = await apiFetch("/api/admin/inventory", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "adjust",
+            product_id: change.item.product_id,
+            variant_id: change.item.variant_id || null,
+            store_id: change.item.store_id || null,
+            warehouse_id: change.item.warehouse_id || null,
+            quantity: change.counted,
+            note: stocktakeNote.trim() || "Cycle count",
+            idempotency_key: `stocktake-${change.item.id}-${Date.now()}`,
+          }),
+        })
+        if (res.ok) ok += 1
+        else fail += 1
+      } catch {
+        fail += 1
+      }
+    }
+    setStocktakeApplying(false)
+    toast.success(translate(locale, "inventory.stocktake_done", { ok, fail }))
+    setStocktakeOpen(false)
+    loadInventory()
+  }
 
   const lowStockItems = inventory.filter((item) => item.stock > 0 && item.stock <= item.low_stock_threshold)
   const outOfStockItems = inventory.filter((item) => item.stock <= 0)
@@ -548,6 +637,12 @@ export default function AdminInventoryPage() {
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button variant="outline" size="sm" onClick={() => void openValuation()}>
+              <ChartBar className="h-4 w-4 mr-1" /> {t("inventory.valuation_btn")}
+            </Button>
+            <Button variant="outline" size="sm" onClick={openStocktake}>
+              <ClipboardText className="h-4 w-4 mr-1" /> {t("inventory.stocktake_btn")}
+            </Button>
             <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={exporting}>
               <DownloadSimple className="h-4 w-4 mr-1" /> {t("inventory.export_csv")}
             </Button>
@@ -773,6 +868,131 @@ export default function AdminInventoryPage() {
             </div>
           </CardContent>
         </Card>
+
+        {/* Inventory Valuation Dialog */}
+        <Dialog open={valuationOpen} onOpenChange={setValuationOpen}>
+          <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>{t("inventory.valuation_title")}</DialogTitle>
+            </DialogHeader>
+            {valuationLoading || !valuation ? (
+              <div className="py-8"><Skeleton className="h-32 w-full" /></div>
+            ) : (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <Card><CardContent className="p-3">
+                    <div className="text-xs text-muted-foreground">{t("inventory.valuation_cost")}</div>
+                    <div className="mt-1 text-lg font-bold font-mono">${formatMoney(valuation.total_cost_value)}</div>
+                  </CardContent></Card>
+                  <Card><CardContent className="p-3">
+                    <div className="text-xs text-muted-foreground">{t("inventory.valuation_retail")}</div>
+                    <div className="mt-1 text-lg font-bold font-mono text-emerald-700">${formatMoney(valuation.total_retail_value)}</div>
+                  </CardContent></Card>
+                  <Card><CardContent className="p-3">
+                    <div className="text-xs text-muted-foreground">{t("inventory.valuation_margin")}</div>
+                    <div className="mt-1 text-lg font-bold font-mono text-blue-700">
+                      ${formatMoney(Math.max(0, valuation.total_retail_value - valuation.total_cost_value))}
+                    </div>
+                  </CardContent></Card>
+                  <Card><CardContent className="p-3">
+                    <div className="text-xs text-muted-foreground">{t("inventory.valuation_missing_cost")}</div>
+                    <div className="mt-1 text-lg font-bold text-amber-600">{valuation.missing_cost_skus}</div>
+                  </CardContent></Card>
+                </div>
+                {valuation.by_location.length > 0 && (
+                  <div className="rounded-lg border overflow-x-auto">
+                    <div className="px-3 py-2 text-xs font-semibold bg-muted/40 border-b">{t("inventory.valuation_by_location")}</div>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>{t("pos.ops_col_store")}</TableHead>
+                          <TableHead className="text-right">{t("orders.packing_qty")}</TableHead>
+                          <TableHead className="text-right">{t("inventory.valuation_cost")}</TableHead>
+                          <TableHead className="text-right">{t("inventory.valuation_retail")}</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {valuation.by_location.map((loc) => (
+                          <TableRow key={loc.location_name}>
+                            <TableCell className="font-medium">{loc.location_name}</TableCell>
+                            <TableCell className="text-right font-mono">{loc.units}</TableCell>
+                            <TableCell className="text-right font-mono">${formatMoney(loc.cost_value)}</TableCell>
+                            <TableCell className="text-right font-mono">${formatMoney(loc.retail_value)}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                )}
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+
+        {/* Cycle Count / Stocktake Dialog */}
+        <Dialog open={stocktakeOpen} onOpenChange={setStocktakeOpen}>
+          <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>{t("inventory.stocktake_title")}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-3">
+              <p className="text-xs text-muted-foreground">{t("inventory.stocktake_hint")}</p>
+              <div>
+                <Label>{t("inventory.stocktake_note")}</Label>
+                <Input value={stocktakeNote} onChange={(e) => setStocktakeNote(e.target.value)} />
+              </div>
+              <div className="rounded-lg border overflow-x-auto max-h-80 overflow-y-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t("orders.packing_item")}</TableHead>
+                      <TableHead>{t("pos.ops_col_store")}</TableHead>
+                      <TableHead className="text-right">{t("inventory.stocktake_system")}</TableHead>
+                      <TableHead className="w-28 text-right">{t("inventory.stocktake_counted")}</TableHead>
+                      <TableHead className="text-right">{t("inventory.stocktake_variance")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filtered.slice(0, 50).map((item) => {
+                      const raw = stocktakeCounts[item.id] ?? String(item.stock)
+                      const parsed = Number(raw)
+                      const diff = raw.trim() !== "" && Number.isInteger(parsed) ? parsed - item.stock : 0
+                      return (
+                        <TableRow key={item.id}>
+                          <TableCell className="text-xs">
+                            <div className="font-medium truncate max-w-[200px]">{item.products?.title || item.product_id.slice(0, 8)}</div>
+                            {item.variants?.sku && <div className="font-mono text-muted-foreground">{item.variants.sku}</div>}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{item.location_label || "—"}</TableCell>
+                          <TableCell className="text-right font-mono text-xs">{item.stock}</TableCell>
+                          <TableCell className="text-right">
+                            <Input
+                              type="number"
+                              min="0"
+                              className="h-8 w-24 text-right font-mono text-xs ml-auto"
+                              value={raw}
+                              onChange={(e) => setStocktakeCounts((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                            />
+                          </TableCell>
+                          <TableCell className={`text-right font-mono text-xs font-medium ${diff < 0 ? "text-red-600" : diff > 0 ? "text-emerald-700" : "text-muted-foreground"}`}>
+                            {diff > 0 ? `+${diff}` : diff}
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+              <Button
+                className="w-full"
+                disabled={stocktakeApplying || stocktakeChanges.length === 0}
+                onClick={() => void applyStocktake()}
+              >
+                {translate(locale, "inventory.stocktake_apply", { count: stocktakeChanges.length })}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
 
         <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
           <DialogContent className="max-w-3xl max-h-[75vh] overflow-y-auto">

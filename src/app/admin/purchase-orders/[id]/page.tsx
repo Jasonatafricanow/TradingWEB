@@ -186,19 +186,21 @@ export default function AdminPurchaseOrderDetailPage() {
     load();
   }, [load]);
 
-  const handleAction = async (action: "confirm" | "cancel") => {
+  const handleAction = async (action: "confirm" | "cancel", reason?: string) => {
     if (!id) return;
     setBusy(true);
     try {
       const res = await apiFetch(`/api/admin/purchase-orders/${id}`, {
         method: "PATCH",
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...(reason ? { reason } : {}) }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) {
         throw new Error(typeof json.error === "string" ? json.error : json.error?.message || t("common.unexpected_error"));
       }
       toast.success(action === "confirm" ? t("po.confirmed") : t("po.cancelled"));
+      setCancelOpen(false);
+      setCancelReason("");
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("common.unexpected_error"));
@@ -206,6 +208,9 @@ export default function AdminPurchaseOrderDetailPage() {
       setBusy(false);
     }
   };
+
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
 
   const openReceiveDialog = async () => {
     if (!data) return;
@@ -467,13 +472,34 @@ export default function AdminPurchaseOrderDetailPage() {
               </>
             )}
             {(order.status === "draft" || (order.status === "ordered" && totalReceivedQty === 0)) && (
-              <Button variant="destructive" size="sm" disabled={busy} onClick={() => handleAction("cancel")}>
+              <Button variant="destructive" size="sm" disabled={busy} onClick={() => setCancelOpen(true)}>
                 <XCircle className="h-4 w-4 mr-1" /> {t("po.cancel_order")}
               </Button>
             )}
           </div>
         }
       />
+
+      <Dialog open={cancelOpen} onOpenChange={setCancelOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("po.cancel_dialog_title")}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">{t("po.cancel_dialog_hint")}</p>
+            <div>
+              <Label>{t("po.cancel_reason_label")}</Label>
+              <Textarea rows={3} value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCancelOpen(false)}>{t("common.cancel")}</Button>
+            <Button variant="destructive" disabled={busy} onClick={() => void handleAction("cancel", cancelReason.trim() || undefined)}>
+              {t("po.cancel_confirm_btn")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Card>
         <CardContent className="grid grid-cols-1 gap-4 pt-6 sm:grid-cols-4 text-sm">
