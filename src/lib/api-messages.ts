@@ -97,6 +97,9 @@ export const API_MESSAGES = {
   exchangeRatesInvalid: "rates object with positive numeric values is required",
   recommendationSelfNotAllowed: "A product cannot recommend itself",
   recommendationDuplicate: "This recommendation already exists",
+  chatConversationNotFound: "Conversation not found",
+  chatMessageRequired: "Message content is required",
+  chatStatusInvalid: "Invalid conversation status",
 } as const;
 
 export const IMPORT_MESSAGES = {
@@ -127,4 +130,6 @@ export const TIMELINE_MESSAGES = {
     `Overdue PO ${poNumber} (${supplierName})`,
   manualOrderCreated: (itemCount: number) =>
     `Manual order created by staff (${itemCount} items)`,
+  supportReplyTitle: "Support Reply",
+  demoChatTitle: "Order delivery inquiry",
 } as const;

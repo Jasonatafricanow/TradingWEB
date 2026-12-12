@@ -35,6 +35,7 @@ export const zhShell = {
   "nav.reviews": "评论审核",
   "nav.recommendations": "商品推荐",
   "nav.customers": "客户管理",
+  "nav.chat": "客服会话",
   "nav.memberships": "会员等级",
   "nav.coupons": "优惠券",
   "nav.affiliates": "分销管理",

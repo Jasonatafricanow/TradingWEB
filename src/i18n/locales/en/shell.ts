@@ -33,6 +33,7 @@ export const enShell = {
   "nav.reviews": "Reviews",
   "nav.recommendations": "Recommendations",
   "nav.customers": "Customers",
+  "nav.chat": "Support chat",
   "nav.memberships": "Memberships",
   "nav.coupons": "Coupons",
   "nav.affiliates": "Affiliates",
