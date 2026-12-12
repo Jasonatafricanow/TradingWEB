@@ -4,6 +4,8 @@ import { escapeCsvField } from "@/lib/csv";
 import { useEffect, useState, useCallback, use } from "react"
 import Link from "next/link"
 import { apiFetch } from "@/lib/client-api"
+import { useI18n } from "@/contexts/i18n-context"
+import { translate } from "@/i18n"
 import { toast } from "sonner"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -193,9 +195,36 @@ export default function AdminImportDetailPage({
   params: Promise<{ id: string }>
 }) {
   const { id } = use(params)
+  const { t, locale } = useI18n()
   const [detail, setDetail] = useState<ImportSessionDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [autoRefresh, setAutoRefresh] = useState(false)
+  const [mirroring, setMirroring] = useState(false)
+
+  const handleMirrorPending = async () => {
+    setMirroring(true)
+    try {
+      const res = await apiFetch(`/api/admin/import/sessions/${id}/mirror`, {
+        method: "POST",
+        body: JSON.stringify({ limit: 20 }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) throw new Error(json.error || t("imports.mirror_failed"))
+      const stats = json.data as { mirrored?: number; failed?: number; remaining?: number }
+      toast.success(
+        translate(locale, "imports.mirror_done", {
+          mirrored: String(stats.mirrored ?? 0),
+          failed: String(stats.failed ?? 0),
+          remaining: String(stats.remaining ?? 0),
+        }),
+      )
+      await load()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t("imports.mirror_failed"))
+    } finally {
+      setMirroring(false)
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -226,8 +255,7 @@ export default function AdminImportDetailPage({
     if (!detail) return
     const shouldRefresh =
       detail.status === "running" ||
-      detail.status === "open" ||
-      (detail.mirror_progress !== undefined && detail.mirror_progress.pending > 0)
+      detail.status === "open"
     setAutoRefresh(shouldRefresh)
   }, [detail])
 
@@ -453,11 +481,16 @@ export default function AdminImportDetailPage({
       {/* Mirror progress */}
       {detail.mirror_progress && detail.mirror_progress.total > 0 && (
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader className="pb-3 flex flex-row items-center justify-between gap-2">
             <CardTitle className="text-base flex items-center gap-2">
               <ImageSquare className="h-4 w-4" />
               图片镜像进度
             </CardTitle>
+            {detail.mirror_progress.pending > 0 && (
+              <Button size="sm" variant="outline" disabled={mirroring} onClick={() => void handleMirrorPending()}>
+                {mirroring ? t("imports.mirroring") : t("imports.mirror_now")}
+              </Button>
+            )}
           </CardHeader>
           <CardContent>
             <div className="space-y-2">
@@ -477,9 +510,6 @@ export default function AdminImportDetailPage({
                 )}
                 <span className="text-muted-foreground">共 {detail.mirror_progress.total}</span>
               </div>
-            </div>
-            <div className="text-xs text-muted-foreground mt-2">
-              注：当前按 source_store 维度聚合，包含本店历史所有图（v1 限制）
             </div>
           </CardContent>
         </Card>

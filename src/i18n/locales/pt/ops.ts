@@ -638,4 +638,8 @@ export const ptOps = {
   "tasks.open_inventory": "Ajustar estoque →",
   "tasks.prev_page": "Anterior",
   "tasks.next_page": "Próxima",
+  "imports.mirror_now": "Espelhar imagens pendentes",
+  "imports.mirroring": "Espelhando...",
+  "imports.mirror_done": "Espelhadas {mirrored}, falhas {failed}, restantes {remaining}",
+  "imports.mirror_failed": "Falha ao espelhar imagens",
 } as const satisfies Record<keyof typeof enOps, string>;

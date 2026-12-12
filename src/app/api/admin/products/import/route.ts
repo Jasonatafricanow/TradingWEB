@@ -1,9 +1,10 @@
 ﻿import { NextRequest, NextResponse } from "next/server";
-import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
+import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
 import { db } from "@/lib/db";
 import { products, productVariants, categories } from "@/storage/database/shared/schema";
 import { randomUUID } from "node:crypto";
 import { normalizeProductPayload } from "@/services/admin/product-payload";
+import { evaluateProductPublishReadiness } from "@/services/admin/product-lifecycle-service";
 import { listProductTypes } from "@/services/admin/product-type-service";
 import { eq, inArray } from "drizzle-orm";
 import { API_MESSAGES, IMPORT_MESSAGES } from "@/lib/api-messages";
@@ -344,11 +345,12 @@ function summarizeProductDiff(
 export async function POST(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
-    const bearerToken = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim() || "";
     let actorUserId: string | null = null;
-    if (bearerToken && "insert" in db) {
-      const { verifyToken } = await import("@/lib/auth-local");
-      actorUserId = verifyToken(bearerToken)?.sub ?? null;
+    try {
+      const actor = await requireUser(request);
+      actorUserId = actor.id;
+    } catch {
+      actorUserId = null;
     }
     const body = await request.json();
     const {
@@ -429,8 +431,30 @@ export async function POST(request: NextRequest) {
         }
 
         const now = new Date();
-        const resolvedCreateStatus = row.status || "active";
-        const createPublishStatus = resolvedCreateStatus === "active" ? "published" : "draft";
+        let resolvedCreateStatus = row.status || "active";
+        let createPublishStatus: "published" | "draft" = resolvedCreateStatus === "active" ? "published" : "draft";
+        if (createPublishStatus === "published") {
+          const createReadiness = evaluateProductPublishReadiness({
+            product: {
+              title: row.title.trim(),
+              category_id: categoryId || "",
+              price: parsedPrice.toFixed(2),
+              cost_price: row.cost_price,
+              image_key: null,
+              title_pt: row.title_pt?.trim() || null,
+              description_pt: row.description_pt || null,
+              meta_title: row.meta_title?.trim() || null,
+              meta_description: row.meta_description?.trim() || null,
+            },
+            variants: variantItems.map((v) => ({ cost: v.cost, price: v.price })),
+            galleryCount: 0,
+          });
+          if (!createReadiness.ready) {
+            resolvedCreateStatus = "inactive";
+            createPublishStatus = "draft";
+            warnings.push({ row: i + 1, warning: IMPORT_MESSAGES.keptDraftNotReady(createReadiness.missing) });
+          }
+        }
 
         const fullCreateFields = normalizeProductPayload({
           title: row.title.trim(),
@@ -536,13 +560,28 @@ export async function POST(request: NextRequest) {
             rawUpdate.type = row.type;
           }
           if (presentColumns.has("status") && row.status) {
-            rawUpdate.status = row.status;
             if (row.status === "active") {
-              rawUpdate.publish_status = "published";
-              rawUpdate.published_at = existingProduct.published_at ?? now;
-              rawUpdate.scheduled_publish_at = null;
-              rawUpdate.archived_at = null;
+              const mergedProduct = { ...existingProduct, ...rawUpdate };
+              const upsertReadiness = evaluateProductPublishReadiness({
+                product: mergedProduct,
+                variants: variantItems.map((v) => ({ cost: v.cost, price: v.price })),
+                galleryCount: existingProduct.image_key ? 1 : 0,
+              });
+              if (upsertReadiness.ready) {
+                rawUpdate.status = "active";
+                rawUpdate.publish_status = "published";
+                rawUpdate.published_at = existingProduct.published_at ?? now;
+                rawUpdate.scheduled_publish_at = null;
+                rawUpdate.archived_at = null;
+              } else {
+                rawUpdate.status = "inactive";
+                rawUpdate.publish_status =
+                  existingProduct.publish_status === "archived" ? "archived" : "draft";
+                rawUpdate.scheduled_publish_at = null;
+                warnings.push({ row: i + 1, warning: IMPORT_MESSAGES.keptDraftNotReady(upsertReadiness.missing) });
+              }
             } else {
+              rawUpdate.status = row.status;
               rawUpdate.publish_status =
                 existingProduct.publish_status === "archived" ? "archived" : "draft";
               rawUpdate.scheduled_publish_at = null;
@@ -687,7 +726,7 @@ export async function POST(request: NextRequest) {
               ...fullCreateFields,
               id: productId,
               price: parsedPrice.toFixed(2),
-              seller_id: "admin",
+              seller_id: actorUserId || "admin",
               created_at: new Date(),
               updated_at: new Date(),
             } as typeof products.$inferInsert);

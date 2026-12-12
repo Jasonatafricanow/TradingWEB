@@ -635,4 +635,8 @@ export const enOps = {
   "tasks.open_inventory": "Adjust inventory →",
   "tasks.prev_page": "Previous",
   "tasks.next_page": "Next",
+  "imports.mirror_now": "Mirror pending images",
+  "imports.mirroring": "Mirroring...",
+  "imports.mirror_done": "Mirrored {mirrored}, failed {failed}, remaining {remaining}",
+  "imports.mirror_failed": "Failed to mirror images",
 } as const;

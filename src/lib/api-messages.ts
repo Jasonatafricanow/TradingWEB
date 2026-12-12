@@ -96,6 +96,8 @@ export const IMPORT_MESSAGES = {
   invalidProductStatus: (status: string) => `Status must be active or inactive: ${status}`,
   duplicateBarcode: (barcode: string) => `Product with barcode ${barcode} already exists; skipped`,
   variantStockIgnored: "Variant stock ignored; use the inventory import to set stock per location",
+  keptDraftNotReady: (missing: string[]) =>
+    `Kept as draft because required publish fields are missing: ${missing.join(", ")}`,
 } as const;
 
 export const TIMELINE_MESSAGES = {
