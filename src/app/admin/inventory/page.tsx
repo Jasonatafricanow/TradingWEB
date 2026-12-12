@@ -24,7 +24,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import { toast } from "sonner"
-import { ArrowsClockwise, ChartBar, ClipboardText, DownloadSimple, MapPin, Package, Plus, ShoppingCart, Storefront, Truck, Warning, Warehouse } from "@phosphor-icons/react"
+import { ArrowsClockwise, ChartBar, ClipboardText, DownloadSimple, MapPin, Package, Plus, ShoppingCart, Storefront, Truck, UploadSimple, Warning, Warehouse } from "@phosphor-icons/react"
 
 interface ValuationSummary {
   total_units: number
@@ -211,7 +211,13 @@ export default function AdminInventoryPage() {
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
   const [lowStockOnly, setLowStockOnly] = useState(false)
+  const [alertFilter, setAlertFilter] = useState<"all" | "out" | "low" | "urgent">("all")
   const [locationFilter, setLocationFilter] = useState("all")
+  const [quickMoveItem, setQuickMoveItem] = useState<InventoryRecord | null>(null)
+  const [quickMoveMode, setQuickMoveMode] = useState<ActionType>("in")
+  const [quickMoveQty, setQuickMoveQty] = useState("1")
+  const [quickMoveNote, setQuickMoveNote] = useState("")
+  const [quickMoveBusy, setQuickMoveBusy] = useState(false)
   const [inTransitTotal, setInTransitTotal] = useState(0)
   const [inTransitBySku, setInTransitBySku] = useState<Map<string, number>>(new Map())
   const [exporting, setExporting] = useState(false)
@@ -580,17 +586,124 @@ export default function AdminInventoryPage() {
     const keyword = search.trim().toLowerCase()
     return inventory.filter((item) => {
       if (lowStockOnly && item.stock > item.low_stock_threshold) return false
+      if (alertFilter === "out" && item.stock > 0) return false
+      if (alertFilter === "low" && (item.stock <= 0 || item.stock > item.low_stock_threshold)) return false
+      if (alertFilter === "urgent") {
+        const key = `${item.product_id}|${item.variant_id || ""}|${item.warehouse_id || ""}`
+        const transit = inTransitBySku.get(key) || 0
+        if (item.stock + transit > item.low_stock_threshold) return false
+      }
       if (locationFilter === "unattributed" && (item.store_id || item.warehouse_id)) return false
       if (locationFilter.startsWith("store:") && item.store_id !== locationFilter.slice("store:".length)) return false
       if (locationFilter.startsWith("warehouse:") && item.warehouse_id !== locationFilter.slice("warehouse:".length)) return false
       if (keyword && !recordSearchText(item).includes(keyword)) return false
       return true
     })
-  }, [inventory, search, lowStockOnly, locationFilter])
+  }, [inventory, search, lowStockOnly, alertFilter, inTransitBySku, locationFilter])
+
+  const urgentUncoveredCount = useMemo(() => {
+    return inventory.filter((item) => {
+      const key = `${item.product_id}|${item.variant_id || ""}|${item.warehouse_id || ""}`
+      const transit = inTransitBySku.get(key) || 0
+      return item.stock + transit <= item.low_stock_threshold
+    }).length
+  }, [inventory, inTransitBySku])
+
+  const openQuickMove = (item: InventoryRecord) => {
+    setQuickMoveItem(item)
+    setQuickMoveMode("in")
+    setQuickMoveQty("1")
+    setQuickMoveNote("")
+  }
+
+  const submitQuickMove = async () => {
+    if (!quickMoveItem) return
+    const qty = Number(quickMoveQty)
+    if (!Number.isInteger(qty) || qty < 0 || (quickMoveMode !== "adjust" && qty <= 0)) {
+      toast.error(t("products.stock_non_negative_integer"))
+      return
+    }
+    setQuickMoveBusy(true)
+    try {
+      const res = await apiFetch("/api/admin/inventory", {
+        method: "POST",
+        body: JSON.stringify({
+          action: quickMoveMode,
+          product_id: quickMoveItem.product_id,
+          variant_id: quickMoveItem.variant_id || null,
+          store_id: quickMoveItem.store_id || null,
+          warehouse_id: quickMoveItem.warehouse_id || null,
+          quantity: qty,
+          note: quickMoveNote.trim() || undefined,
+          idempotency_key: createClientIdempotencyKey(),
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.error) {
+        throw new Error(typeof json.error === "string" ? json.error : json.error?.message || t("common.unexpected_error"))
+      }
+      toast.success(t("common.saved"))
+      setQuickMoveItem(null)
+      loadInventory()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.unexpected_error"))
+    } finally {
+      setQuickMoveBusy(false)
+    }
+  }
+
+  const handleStocktakeCsvFile = async (file: File) => {
+    const text = await file.text()
+    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    const skuMap = new Map<string, InventoryRecord>()
+    for (const item of filtered) {
+      if (item.variants?.sku) skuMap.set(item.variants.sku.trim().toLowerCase(), item)
+      if (item.variants?.barcode) skuMap.set(item.variants.barcode.trim().toLowerCase(), item)
+    }
+    let matched = 0
+    let unmatched = 0
+    const nextCounts: Record<string, string> = { ...stocktakeCounts }
+    for (let i = 0; i < lines.length; i++) {
+      const cols = lines[i].split(",").map((c) => c.trim().replace(/^"|"$/g, ""))
+      if (cols.length < 2) continue
+      const key = cols[0].toLowerCase()
+      const val = Number(cols[1])
+      if (i === 0 && !Number.isFinite(val)) continue // skip header row
+      if (!Number.isInteger(val) || val < 0) {
+        unmatched += 1
+        continue
+      }
+      const row = skuMap.get(key)
+      if (row) {
+        nextCounts[row.id] = String(val)
+        matched += 1
+      } else {
+        unmatched += 1
+      }
+    }
+    setStocktakeCounts(nextCounts)
+    toast.success(translate(locale, "inventory.stocktake_csv_loaded", { matched, unmatched }))
+  }
+
+  const downloadStocktakeTemplate = () => {
+    const header = "SKU,Counted\n"
+    const sample = filtered
+      .filter((i) => i.variants?.sku || i.variants?.barcode)
+      .slice(0, 100)
+      .map((i) => `${i.variants?.sku || i.variants?.barcode},${i.stock}`)
+      .join("\n")
+    const blob = new Blob([`\uFEFF${header}${sample}`], { type: "text/csv;charset=utf-8;" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = "stocktake-template.csv"
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+  }
 
   const openStocktake = () => {
     const initial: Record<string, string> = {}
-    for (const item of filtered.slice(0, 50)) {
+    for (const item of filtered.slice(0, 100)) {
       initial[item.id] = String(item.stock)
     }
     setStocktakeCounts(initial)
@@ -600,7 +713,7 @@ export default function AdminInventoryPage() {
 
   const stocktakeChanges = useMemo(() => {
     const list: Array<{ item: InventoryRecord; counted: number; diff: number }> = []
-    for (const item of filtered.slice(0, 50)) {
+    for (const item of filtered) {
       const raw = stocktakeCounts[item.id]
       if (raw === undefined || raw.trim() === "") continue
       const parsed = Number(raw)
@@ -912,11 +1025,27 @@ export default function AdminInventoryPage() {
             </Select>
             <Button
               type="button"
-              variant={lowStockOnly ? "default" : "outline"}
+              variant={alertFilter === "out" ? "destructive" : "outline"}
               size="sm"
-              onClick={() => setLowStockOnly((prev) => !prev)}
+              onClick={() => { setLowStockOnly(false); setAlertFilter((prev) => (prev === "out" ? "all" : "out")) }}
             >
-              {t("inventory.low_stock_filter")} ({inventory.filter((i) => i.stock <= i.low_stock_threshold).length})
+              {translate(locale, "inventory.alert_out", { count: outOfStockItems.length })}
+            </Button>
+            <Button
+              type="button"
+              variant={alertFilter === "low" || lowStockOnly ? "default" : "outline"}
+              size="sm"
+              onClick={() => { setLowStockOnly(false); setAlertFilter((prev) => (prev === "low" ? "all" : "low")) }}
+            >
+              {translate(locale, "inventory.alert_low", { count: lowStockItems.length })}
+            </Button>
+            <Button
+              type="button"
+              variant={alertFilter === "urgent" ? "default" : "outline"}
+              size="sm"
+              onClick={() => { setLowStockOnly(false); setAlertFilter((prev) => (prev === "urgent" ? "all" : "urgent")) }}
+            >
+              {translate(locale, "inventory.alert_urgent", { count: urgentUncoveredCount })}
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1141,9 +1270,14 @@ export default function AdminInventoryPage() {
                           {new Date(item.updated_at).toLocaleString("zh-CN")}
                         </TableCell>
                         <TableCell>
-                          <Button variant="ghost" size="sm" onClick={() => loadHistory(item)}>
-                            历史
-                          </Button>
+                          <div className="flex items-center gap-1">
+                            <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => openQuickMove(item)}>
+                              {t("inventory.quick_move_btn")}
+                            </Button>
+                            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => loadHistory(item)}>
+                              历史
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     )
@@ -1628,7 +1762,29 @@ export default function AdminInventoryPage() {
               <DialogTitle>{t("inventory.stocktake_title")}</DialogTitle>
             </DialogHeader>
             <div className="space-y-3">
-              <p className="text-xs text-muted-foreground">{t("inventory.stocktake_hint")}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-muted-foreground">{t("inventory.stocktake_hint")}</p>
+                <div className="flex items-center gap-2">
+                  <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={downloadStocktakeTemplate}>
+                    <DownloadSimple className="h-3.5 w-3.5 mr-1" /> {t("inventory.stocktake_csv_template")}
+                  </Button>
+                  <label className="cursor-pointer">
+                    <input
+                      type="file"
+                      accept=".csv,text/csv"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        if (f) void handleStocktakeCsvFile(f)
+                        e.target.value = ""
+                      }}
+                    />
+                    <span className="inline-flex h-8 items-center rounded-md border bg-white px-2.5 text-xs font-medium hover:bg-muted">
+                      <UploadSimple className="h-3.5 w-3.5 mr-1" /> {t("inventory.stocktake_csv_import")}
+                    </span>
+                  </label>
+                </div>
+              </div>
               <div>
                 <Label>{t("inventory.stocktake_note")}</Label>
                 <Input value={stocktakeNote} onChange={(e) => setStocktakeNote(e.target.value)} />
@@ -1645,7 +1801,7 @@ export default function AdminInventoryPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filtered.slice(0, 50).map((item) => {
+                    {filtered.slice(0, 100).map((item) => {
                       const raw = stocktakeCounts[item.id] ?? String(item.stock)
                       const parsed = Number(raw)
                       const diff = raw.trim() !== "" && Number.isInteger(parsed) ? parsed - item.stock : 0
@@ -1754,6 +1910,80 @@ export default function AdminInventoryPage() {
               </Table>
               </div>
             )}
+          </DialogContent>
+        </Dialog>
+
+        {/* Quick Inline Stock Action Dialog */}
+        <Dialog open={Boolean(quickMoveItem)} onOpenChange={(o) => { if (!quickMoveBusy && !o) setQuickMoveItem(null) }}>
+          <DialogContent className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle>{t("inventory.quick_move_title")}</DialogTitle>
+            </DialogHeader>
+            {quickMoveItem && (() => {
+              const parsed = Number(quickMoveQty)
+              const valid = Number.isInteger(parsed) && parsed >= 0
+              const previewAfter = !valid
+                ? quickMoveItem.stock
+                : quickMoveMode === "in"
+                  ? quickMoveItem.stock + parsed
+                  : quickMoveMode === "out"
+                    ? Math.max(0, quickMoveItem.stock - parsed)
+                    : parsed
+              return (
+                <div className="space-y-3">
+                  <div className="rounded-md border bg-muted/30 p-2.5 text-xs space-y-0.5">
+                    <div className="font-medium">{quickMoveItem.products?.title || quickMoveItem.product_id}</div>
+                    {quickMoveItem.variants && <div className="font-mono text-muted-foreground">{variantLabel(quickMoveItem.variants)}</div>}
+                    <div className="text-muted-foreground">{quickMoveItem.location_label || t("inventory.location_unattributed")}</div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(["in", "out", "adjust"] as const).map((m) => (
+                      <Button
+                        key={m}
+                        type="button"
+                        size="sm"
+                        variant={quickMoveMode === m ? "default" : "outline"}
+                        className="h-8 text-xs px-1"
+                        onClick={() => {
+                          setQuickMoveMode(m)
+                          setQuickMoveQty(m === "adjust" ? String(quickMoveItem.stock) : "1")
+                        }}
+                      >
+                        {m === "in" ? t("inventory.quick_move_mode_in") : m === "out" ? t("inventory.quick_move_mode_out") : t("inventory.quick_move_mode_adjust")}
+                      </Button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="rounded border p-2 text-center">
+                      <div className="text-muted-foreground">{t("inventory.quick_move_current")}</div>
+                      <div className="font-mono text-base font-bold">{quickMoveItem.stock}</div>
+                    </div>
+                    <div className="rounded border p-2 text-center bg-blue-50/40">
+                      <div className="text-muted-foreground">{t("inventory.quick_move_after")}</div>
+                      <div className="font-mono text-base font-bold text-blue-700">{previewAfter}</div>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">{t("inventory.ledger_col_qty")}</Label>
+                    <Input
+                      type="number"
+                      min={quickMoveMode === "adjust" ? "0" : "1"}
+                      value={quickMoveQty}
+                      onChange={(e) => setQuickMoveQty(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void submitQuickMove() } }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">{t("inventory.ledger_col_note")}</Label>
+                    <Input value={quickMoveNote} onChange={(e) => setQuickMoveNote(e.target.value)} />
+                  </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <Button variant="outline" size="sm" onClick={() => setQuickMoveItem(null)} disabled={quickMoveBusy}>{t("common.cancel")}</Button>
+                    <Button size="sm" onClick={() => void submitQuickMove()} disabled={quickMoveBusy}>{t("common.save")}</Button>
+                  </div>
+                </div>
+              )
+            })()}
           </DialogContent>
         </Dialog>
 
