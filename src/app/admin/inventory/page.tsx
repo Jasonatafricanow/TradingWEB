@@ -332,10 +332,13 @@ export default function AdminInventoryPage() {
         throw new Error(typeof json.error === "string" ? json.error : t("common.unexpected_error"))
       }
       const created = Array.isArray(json.data?.created) ? json.data.created : []
+      const errs = Array.isArray(json.data?.errors) ? json.data.errors as Array<{ message?: string }> : []
       setReplenishCreated(created)
       if (created.length > 0) {
         toast.success(translate(locale, "inventory.replenish_created", { count: created.length }))
         void loadInventory()
+      } else if (errs.length > 0) {
+        toast.error(errs[0]?.message || t("common.unexpected_error"))
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("common.unexpected_error"))
