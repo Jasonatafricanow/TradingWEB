@@ -69,11 +69,15 @@ describe("product CSV import", () => {
     expect(mocks.inserted.filter(entry => entry.table === "products")).toHaveLength(1);
   });
 
-  it("imports exported rows with variant stock as a warning instead of failing", async () => {
+  it("imports exported rows with variant stock as a warning and keeps incomplete active rows in draft", async () => {
     const result = await post([row({ variants: "Red:10.50:7" })]);
     expect(result).toMatchObject({ imported: 1, failed: 0 });
-    expect(result.warnings).toEqual([{ row: 1, warning: expect.stringContaining("stock ignored") }]);
+    expect(result.warnings).toEqual([
+      { row: 1, warning: expect.stringContaining("stock ignored") },
+      { row: 1, warning: expect.stringContaining("Kept as draft") },
+    ]);
     expect(mocks.inserted.map(entry => entry.table)).toEqual(["products", "variants"]);
+    expect(mocks.inserted[0].values).toMatchObject({ status: "inactive", publish_status: "draft" });
     expect(mocks.inserted[1].values).not.toHaveProperty("stock");
   });
 

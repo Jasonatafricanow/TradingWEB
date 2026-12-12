@@ -67,10 +67,8 @@ describe("admin navigation model", () => {
     expect(supportGroups.flatMap((group) => group.items.map((item) => item.id))).not.toContain("refunds");
   });
 
-  it("keeps the existing menu while role lookup is unresolved and fails closed for unknown roles", () => {
-    expect(filterNavigationForRole(ADMIN_NAV_GROUPS, null)).toHaveLength(
-      ADMIN_NAV_GROUPS.length,
-    );
+  it("fails closed while role lookup is unresolved and for unknown roles", () => {
+    expect(filterNavigationForRole(ADMIN_NAV_GROUPS, null)).toEqual([]);
     expect(filterNavigationForRole(ADMIN_NAV_GROUPS, "unexpected-role")).toEqual([]);
   });
 

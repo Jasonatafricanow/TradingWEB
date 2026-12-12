@@ -77,15 +77,7 @@ export async function PUT(request: NextRequest) {
     if (!body?.site || typeof body.site !== "object" || Array.isArray(body.site)) {
       return NextResponse.json({ error: API_MESSAGES.siteSettingsRequired }, { status: 400 });
     }
-    const siteEntries = { ...(body.site as Record<string, unknown>) };
-    // Keep public storefront keys (site.name / site.supportEmail) synchronized with admin keys.
-    if (siteEntries.siteName !== undefined && siteEntries.name === undefined) {
-      siteEntries.name = siteEntries.siteName;
-    }
-    if (siteEntries.contactEmail !== undefined && siteEntries.supportEmail === undefined) {
-      siteEntries.supportEmail = siteEntries.contactEmail;
-    }
-    for (const [field, value] of Object.entries(siteEntries)) {
+    for (const [field, value] of Object.entries(body.site as Record<string, unknown>)) {
       const stored = value === null || value === undefined ? "" : String(value);
       await db.$client.execute(
         "INSERT INTO `site_settings` (`key`, `value`) VALUES (?, ?) " +

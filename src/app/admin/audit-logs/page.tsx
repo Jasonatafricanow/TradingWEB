@@ -12,15 +12,20 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog"
 import { toast } from "sonner"
 import { apiFetch } from "@/lib/client-api"
+import { useI18n } from "@/contexts/i18n-context"
 import { getErrorMessage } from "@/lib/error-message"
-import { PageHeader } from "../_components";
 import { ArrowsClockwise, CaretLeft, CaretRight, ClipboardText, MagnifyingGlass } from "@phosphor-icons/react";
 
 interface LogEntry {
   id: string
   user_id?: string
+  actor_name?: string | null
+  actor_email?: string | null
   action: string
   entity_type?: string
   entity_id?: string
@@ -56,6 +61,7 @@ const ACTION_COLORS: Record<string, string> = {
 }
 
 export default function AdminAuditLogsPage() {
+  const { t } = useI18n()
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
@@ -63,7 +69,21 @@ export default function AdminAuditLogsPage() {
   const [entityFilter, setEntityFilter] = useState("all")
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
+  const [selectedLog, setSelectedLog] = useState<LogEntry | null>(null)
   const limit = 50
+
+  const allEntityOptions = [
+    ...ENTITY_OPTIONS,
+    { value: "refund", label: t("audit.entity_refund") },
+    { value: "customer", label: t("audit.entity_customer") },
+    { value: "store", label: t("audit.entity_store") },
+    { value: "warehouse", label: t("audit.entity_warehouse") },
+    { value: "supplier", label: t("audit.entity_supplier") },
+    { value: "purchase_order", label: t("audit.entity_purchase_order") },
+    { value: "inventory", label: t("audit.entity_inventory") },
+    { value: "affiliate", label: t("audit.entity_affiliate") },
+    { value: "payment_method", label: t("audit.entity_payment_method") },
+  ]
 
   const loadLogs = useCallback(async (p?: number) => {
     setLoading(true)
@@ -136,7 +156,7 @@ export default function AdminAuditLogsPage() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {ENTITY_OPTIONS.map((o) => (
+              {allEntityOptions.map((o) => (
                 <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
               ))}
             </SelectContent>
@@ -191,11 +211,21 @@ export default function AdminAuditLogsPage() {
                         <TableCell className="text-xs font-mono text-muted-foreground">
                           {log.entity_id?.slice(0, 8) || "-"}
                         </TableCell>
-                        <TableCell className="text-xs font-mono text-muted-foreground">
-                          {log.user_id?.slice(0, 8) || "-"}
+                        <TableCell className="text-xs text-muted-foreground">
+                          <span title={log.actor_email || log.user_id || ""}>
+                            {log.actor_name || log.actor_email || log.user_id?.slice(0, 8) || "-"}
+                          </span>
                         </TableCell>
-                        <TableCell className="max-w-[200px] truncate text-xs text-muted-foreground">
-                          {log.details ? JSON.stringify(log.details).slice(0, 80) : "-"}
+                        <TableCell className="max-w-[220px] truncate text-xs text-muted-foreground">
+                          {log.details ? (
+                            <button
+                              type="button"
+                              className="text-left hover:underline truncate max-w-full"
+                              onClick={() => setSelectedLog(log)}
+                            >
+                              {JSON.stringify(log.details).slice(0, 80)}
+                            </button>
+                          ) : "-"}
                         </TableCell>
                       </TableRow>
                     ))
@@ -232,6 +262,24 @@ export default function AdminAuditLogsPage() {
             </div>
           </div>
         )}
+
+        <Dialog open={selectedLog !== null} onOpenChange={(open) => { if (!open) setSelectedLog(null) }}>
+          <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>{t("audit.detail_title")}</DialogTitle>
+            </DialogHeader>
+            {selectedLog && (
+              <div className="space-y-2 text-xs">
+                <div className="font-mono text-muted-foreground">
+                  {selectedLog.action} · {selectedLog.entity_type || "-"} · {selectedLog.entity_id || "-"}
+                </div>
+                <pre className="rounded bg-gray-50 p-3 overflow-x-auto whitespace-pre-wrap break-all">
+                  {JSON.stringify(selectedLog.details, null, 2)}
+                </pre>
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
       </div>
     </div>
   )

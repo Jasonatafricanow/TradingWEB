@@ -300,12 +300,22 @@ export async function listAuditLogs(opts?: {
       params.push(q, q, q, q);
     }
     if (opts?.action && opts.action !== 'all') {
-      whereParts.push('a.action = ?');
-      params.push(opts.action);
+      const genericVerbs = new Set(['create', 'update', 'delete', 'login', 'logout']);
+      if (genericVerbs.has(opts.action)) {
+        whereParts.push('(a.action = ? OR a.action LIKE ? OR a.action LIKE ? OR a.action LIKE ?)');
+        params.push(opts.action, `%.${opts.action}`, `%.${opts.action}_%`, `${opts.action}_%`);
+      } else {
+        whereParts.push('a.action = ?');
+        params.push(opts.action);
+      }
     }
     if (opts?.entityType && opts.entityType !== 'all') {
-      whereParts.push('a.entity_type = ?');
-      params.push(opts.entityType);
+      if (opts.entityType === 'settings') {
+        whereParts.push("a.entity_type IN ('settings', 'site_settings')");
+      } else {
+        whereParts.push('a.entity_type = ?');
+        params.push(opts.entityType);
+      }
     }
     if (opts?.entityId) {
       if (opts.entityType === 'product') {

@@ -1,6 +1,9 @@
 "use client"
 import { useCallback, useEffect, useState } from "react"
 import { apiFetch } from "@/lib/client-api"
+import { useI18n } from "@/contexts/i18n-context"
+import { translate } from "@/i18n"
+import { getErrorMessage } from "@/lib/error-message"
 import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -73,15 +76,46 @@ export default function AdminReviewsPage() {
   // 搜索/筛选变化回到第 1 页
   useEffect(() => { setPage(1) }, [search, statusFilter])
 
+  const { t, locale } = useI18n()
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
+  }
+
+  const allOnPageSelected = rows.length > 0 && rows.every((r) => selectedIds.includes(r.id))
+  const toggleSelectAllOnPage = () => {
+    if (allOnPageSelected) {
+      const pageSet = new Set(rows.map((r) => r.id))
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)))
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...rows.map((r) => r.id)])])
+    }
+  }
+
   const handleApprove = async (id: string, approved: boolean) => {
-    await apiFetch("/api/admin/reviews", { method: "PUT", body: JSON.stringify({ id, approved }) })
-    toast.success(approved ? "已通过" : "已拒绝")
-    load()
+    try {
+      const res = await apiFetch("/api/admin/reviews", { method: "PUT", body: JSON.stringify({ id, approved }) })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, t("reviews.action_failed")))
+      toast.success(approved ? "已通过" : "已拒绝")
+      load()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("reviews.action_failed"))
+    }
   }
   const handleDelete = async (id: string) => {
-    await apiFetch("/api/admin/reviews", { method: "DELETE", body: JSON.stringify({ id }) })
-    toast.success("已删除")
-    load()
+    if (!window.confirm(t("reviews.delete_confirm"))) return
+    try {
+      const res = await apiFetch("/api/admin/reviews", { method: "DELETE", body: JSON.stringify({ id }) })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(getErrorMessage(json.error, t("reviews.action_failed")))
+      toast.success("已删除")
+      setSelectedIds((prev) => prev.filter((item) => item !== id))
+      load()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("reviews.action_failed"))
+    }
   }
 
   const handleBulk = async () => {
@@ -113,6 +147,7 @@ export default function AdminReviewsPage() {
       }
       setBulkOpen(false);
       setBulkIds("");
+      setSelectedIds([]);
       load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "批量操作失败");
@@ -122,6 +157,25 @@ export default function AdminReviewsPage() {
   }
 
   const columns: ColumnDef<ReviewRow>[] = [
+    {
+      id: "select",
+      header: (
+        <input
+          type="checkbox"
+          aria-label={t("bulk.select_all")}
+          checked={allOnPageSelected}
+          onChange={toggleSelectAllOnPage}
+        />
+      ),
+      accessor: (r) => (
+        <input
+          type="checkbox"
+          aria-label={t("bulk.select_row")}
+          checked={selectedIds.includes(r.id)}
+          onChange={() => toggleSelect(r.id)}
+        />
+      ),
+    },
     {
       header: "商品",
       accessor: (r) => (
@@ -163,14 +217,18 @@ export default function AdminReviewsPage() {
       header: "操作",
       accessor: (r) => (
         <span className="flex gap-1">
-          {!r.is_approved && (
+          {!r.is_approved ? (
             <Button variant="ghost" size="sm" onClick={() => handleApprove(r.id, true)} aria-label="通过">
               <CheckCircle className="h-4 w-4 text-green-500" />
+            </Button>
+          ) : (
+            <Button variant="ghost" size="sm" onClick={() => handleApprove(r.id, false)} aria-label={t("reviews.unapprove")} title={t("reviews.unapprove")}>
+              <XCircle className="h-4 w-4 text-amber-500" />
             </Button>
           )}
           <Button variant="ghost" size="sm" onClick={() => handleDelete(r.id)} aria-label="删除">
             <XCircle className="h-4 w-4 text-red-500" />
-            </Button>
+          </Button>
         </span>
       ),
     },
@@ -206,9 +264,14 @@ export default function AdminReviewsPage() {
           <Button variant="outline" size="sm" onClick={load}>
             <ArrowsClockwise className="h-4 w-4 mr-1" /> 刷新
           </Button>
-          <Button variant="outline" size="sm" onClick={() => { setBulkOpen(true); setBulkApproved(true); setBulkIds(""); }}>
-            批量审核
+          <Button variant="outline" size="sm" onClick={() => { setBulkOpen(true); setBulkApproved(true); setBulkIds(selectedIds.join("\n")); }}>
+            批量审核{selectedIds.length > 0 ? ` (${selectedIds.length})` : ""}
           </Button>
+          {selectedIds.length > 0 && (
+            <Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>
+              {translate(locale, "bulk.selected_count", { count: String(selectedIds.length) })} · {t("bulk.clear_selection")}
+            </Button>
+          )}
         </div>
 
         {error && (

@@ -344,7 +344,7 @@ describe("Round-5 Governance, RBAC, Staff, Store, Seed, Audit & POS regressions"
       const staffPage = readFileSync(resolve(process.cwd(), "src/app/admin/staff/page.tsx"), "utf8");
       expect(staffPage).toContain('store.status === "active"');
       expect(staffPage).not.toContain('setEditPosPermissions(checked ? ["checkout"] : [])');
-      expect(staffPage).toContain('prev.filter((permission) => permission !== "checkout")');
+      expect(staffPage).toContain('prev.filter((permission) => permission !== perm.id)');
     });
   });
 
