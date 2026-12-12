@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
+import { logActionSafely } from "@/services/admin/audit-service"
 import { db } from '@/lib/db'
 import { eq, asc } from 'drizzle-orm'
 import { emailTemplates } from '@/storage/database/shared/schema'
@@ -19,7 +20,7 @@ export async function GET(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   try {
     await requireStaffRole(request, ["admin", "operator"]);
-    await requireUser(request)
+    const actor = await requireUser(request)
     const body = await request.json()
     const { id, subject, body_html, is_active } = body
 
@@ -32,6 +33,13 @@ export async function PUT(request: NextRequest) {
 
     await db.update(emailTemplates).set(updateData as Partial<typeof emailTemplates.$inferInsert>).where(eq(emailTemplates.id, id));
     const [data] = await db.select().from(emailTemplates).where(eq(emailTemplates.id, id)).limit(1);
+    await logActionSafely({
+      userId: actor.id,
+      action: "email_template.update",
+      entityType: "email_template",
+      entityId: String(id),
+      details: { key: data?.key ?? null, is_active: data?.is_active ?? null },
+    })
     return NextResponse.json({ data })
   } catch (err) {
     return errorResponse(err)

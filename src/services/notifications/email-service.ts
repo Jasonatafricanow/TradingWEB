@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { emailLogs } from "@/storage/database/shared/schema";
@@ -231,6 +231,55 @@ export class EmailResendNotAllowedError extends Error {
   constructor() {
     super("This email cannot be resent from the log");
   }
+}
+
+export async function listEmailLogs(options: {
+  page?: number;
+  pageSize?: number;
+  status?: string;
+  search?: string;
+} = {}) {
+  const page = Number.isFinite(options.page) ? Math.max(1, Math.trunc(options.page!)) : 1;
+  const pageSize = Number.isFinite(options.pageSize) ? Math.min(100, Math.max(1, Math.trunc(options.pageSize!))) : 30;
+  const { IS_DEMO_MODE } = await import("@/config/constants");
+  if (IS_DEMO_MODE) {
+    return { data: [], total: 0, page, pageSize };
+  }
+  const conditions = [];
+  if (options.status && ["queued", "sending", "sent", "failed"].includes(options.status)) {
+    conditions.push(eq(emailLogs.status, options.status));
+  }
+  if (options.search?.trim()) {
+    const term = `%${options.search.trim()}%`;
+    conditions.push(sql`(${emailLogs.to_email} LIKE ${term} OR ${emailLogs.subject} LIKE ${term} OR ${emailLogs.template_key} LIKE ${term} OR ${emailLogs.order_id} LIKE ${term})`);
+  }
+  const where = conditions.length > 0 ? and(...conditions) : undefined;
+  const [countRow] = await db.select({ total: sql<number>`COUNT(*)` }).from(emailLogs).where(where);
+  const rows = await db
+    .select({
+      id: emailLogs.id,
+      to_email: emailLogs.to_email,
+      subject: emailLogs.subject,
+      template_key: emailLogs.template_key,
+      status: emailLogs.status,
+      error: emailLogs.error,
+      attempts: emailLogs.attempts,
+      order_id: emailLogs.order_id,
+      retry_of: emailLogs.retry_of,
+      created_at: emailLogs.created_at,
+      updated_at: emailLogs.updated_at,
+    })
+    .from(emailLogs)
+    .where(where)
+    .orderBy(desc(emailLogs.created_at), desc(emailLogs.id))
+    .limit(pageSize)
+    .offset((page - 1) * pageSize);
+  return {
+    data: rows,
+    total: Number(countRow?.total || 0),
+    page,
+    pageSize,
+  };
 }
 
 export async function sendPasswordResetEmail(to: string, resetUrl: string) {

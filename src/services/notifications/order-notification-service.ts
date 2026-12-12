@@ -1,9 +1,9 @@
 import { and, eq, inArray } from 'drizzle-orm';
 
 import { db } from '@/lib/db';
-import { orderItems, staff, users } from '@/storage/database/shared/schema';
+import { emailTemplates, orderItems, staff, users } from '@/storage/database/shared/schema';
 import { createNotification } from '@/services/notification-service';
-import { EMAIL_TEMPLATES, STAFF_NOTIFICATIONS } from './email-messages';
+import { EMAIL_TEMPLATES, renderEmailTemplate, STAFF_NOTIFICATIONS } from './email-messages';
 import { deliverQueuedEmailSafely, enqueueEmail } from './email-service';
 import { markRecovered } from './abandoned-cart-service';
 
@@ -91,6 +91,32 @@ async function customerEmail(order: OrderEventOrder, executor: Executor): Promis
   return user?.email?.includes('@') ? user.email : null;
 }
 
+async function resolveCustomEmailTemplate(
+  keys: string[],
+  variables: Record<string, string | number | null | undefined>,
+  executor: Executor,
+): Promise<{ subject: string; body: string; contentType: 'html' } | null> {
+  try {
+    const rows = await executor
+      .select({
+        key: emailTemplates.key,
+        subject: emailTemplates.subject,
+        body_html: emailTemplates.body_html,
+      })
+      .from(emailTemplates)
+      .where(and(inArray(emailTemplates.key, keys), eq(emailTemplates.is_active, true)));
+    const match = keys.map((k) => rows.find((row) => row.key === k)).find(Boolean);
+    if (!match?.subject || !match?.body_html) return null;
+    return {
+      subject: renderEmailTemplate(match.subject, variables),
+      body: renderEmailTemplate(match.body_html, variables, { escapeHtml: true }),
+      contentType: 'html',
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Inside the paid transaction: staff notice + queued confirmation email. Returns the email row to deliver after commit. */
 export async function recordOrderPaidEvents(order: OrderEventOrder, tx: Executor): Promise<string | null> {
   if (order.user_id && order.source !== 'pos') {
@@ -102,11 +128,24 @@ export async function recordOrderPaidEvents(order: OrderEventOrder, tx: Executor
     const to = await customerEmail(order, ex);
     if (!to) return null;
     const items = await ex.select({ title: orderItems.product_title }).from(orderItems).where(eq(orderItems.order_id, order.id));
+    const itemTitles = items.map((item) => item.title);
     const template = EMAIL_TEMPLATES.orderConfirmation;
+    const custom = await resolveCustomEmailTemplate(
+      [template.key, 'payment_confirmed'],
+      {
+        order_no: order.order_no,
+        total: order.total_amount,
+        amount: order.total_amount,
+        currency: order.currency || 'USD',
+        items: itemTitles.join(', '),
+      },
+      ex,
+    );
     return enqueueEmail({
       to,
-      subject: template.subject(order),
-      body: template.body(order, items.map((item) => item.title)),
+      subject: custom?.subject ?? template.subject(order),
+      body: custom?.body ?? template.body(order, itemTitles),
+      ...(custom ? { contentType: custom.contentType } : {}),
       templateKey: template.key,
       orderId: order.id,
       dedupeKey: `order-confirmation:${order.id}`,
@@ -140,20 +179,44 @@ export async function sendCustomerOrderEmail(
   const queued = await sideEffect(db, `${kind} email`, async (ex) => {
     const to = await customerEmail(order, ex);
     if (!to) return null;
-    const message = kind === 'shipped'
+    const fallback = kind === 'shipped'
       ? {
           key: EMAIL_TEMPLATES.orderShipped.key,
+          aliases: [EMAIL_TEMPLATES.orderShipped.key, 'shipped'],
           subject: EMAIL_TEMPLATES.orderShipped.subject(order),
           body: EMAIL_TEMPLATES.orderShipped.body(order, { number: extra.trackingNumber, carrier: extra.carrier }),
         }
       : kind === 'delivered'
-        ? { key: EMAIL_TEMPLATES.orderDelivered.key, subject: EMAIL_TEMPLATES.orderDelivered.subject(order), body: EMAIL_TEMPLATES.orderDelivered.body(order) }
-        : { key: EMAIL_TEMPLATES.orderCancelled.key, subject: EMAIL_TEMPLATES.orderCancelled.subject(order), body: EMAIL_TEMPLATES.orderCancelled.body(order) };
+        ? {
+            key: EMAIL_TEMPLATES.orderDelivered.key,
+            aliases: [EMAIL_TEMPLATES.orderDelivered.key],
+            subject: EMAIL_TEMPLATES.orderDelivered.subject(order),
+            body: EMAIL_TEMPLATES.orderDelivered.body(order),
+          }
+        : {
+            key: EMAIL_TEMPLATES.orderCancelled.key,
+            aliases: [EMAIL_TEMPLATES.orderCancelled.key],
+            subject: EMAIL_TEMPLATES.orderCancelled.subject(order),
+            body: EMAIL_TEMPLATES.orderCancelled.body(order),
+          };
+    const custom = await resolveCustomEmailTemplate(
+      fallback.aliases,
+      {
+        order_no: order.order_no,
+        total: order.total_amount,
+        amount: order.total_amount,
+        currency: order.currency || 'USD',
+        tracking_number: extra.trackingNumber || '',
+        carrier: extra.carrier || '',
+      },
+      ex,
+    );
     return enqueueEmail({
       to,
-      subject: message.subject,
-      body: message.body,
-      templateKey: message.key,
+      subject: custom?.subject ?? fallback.subject,
+      body: custom?.body ?? fallback.body,
+      ...(custom ? { contentType: custom.contentType } : {}),
+      templateKey: fallback.key,
       orderId: order.id,
       dedupeKey: `order-${kind}:${order.id}`,
     }, ex);

@@ -6,7 +6,7 @@ import { db } from '@/lib/db';
 import { ValidationError } from '@/lib/errors';
 import { abandonedCarts, emailTemplates, users } from '@/storage/database/shared/schema';
 import { enqueueEmail } from './email-service';
-import { EMAIL_TEMPLATES } from './email-messages';
+import { EMAIL_TEMPLATES, renderEmailTemplate } from './email-messages';
 
 type Executor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -128,10 +128,18 @@ export async function triggerAbandonedCartCheck() {
     }
 
     for (const cart of carts) {
+      const parsedItems = Array.isArray(cart.items) ? cart.items : [];
+      const vars = {
+        email: cart.email || '',
+        total: cart.total ?? '0.00',
+        amount: cart.total ?? '0.00',
+        items_count: parsedItems.length,
+        cart_id: cart.id,
+      };
       await enqueueEmail({
         to: cart.email!,
-        subject,
-        body,
+        subject: renderEmailTemplate(subject, vars),
+        body: renderEmailTemplate(body, vars, { escapeHtml: contentType === 'html' }),
         ...(contentType ? { contentType } : {}),
         templateKey: fallbackTemplate.key,
         dedupeKey: `abandoned-cart:${cart.id}`,
