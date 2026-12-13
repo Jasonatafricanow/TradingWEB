@@ -9,6 +9,7 @@ test('production web POS verifies operator, opens shift, approves discount, prin
     const body = route.request().method() === 'POST' ? route.request().postDataJSON() : null;
     let data: unknown = null;
     if (path === '/api/auth/me') data = { id: 'user', email: 'fixture@example.com', name: 'Fixture' };
+    else if (path === '/api/admin/staff/me') data = { id: 'staff-1', name: 'Fixture Admin', role: 'admin' };
     else if (path === '/api/admin/stores') data = [{ id: 'store', name: 'Fixture Store', status: 'active' }];
     else if (path.endsWith('/bootstrap')) data = { currency: 'USD', tax_rate: '0.00', pricing_version: 'v1', payment_methods: [{ code: 'cash', label: 'Cash' }] };
     else if (path.endsWith('/catalog')) data = [{ product_id: 'product', variant_id: null, title: 'Fixture Product', variant_title: null, sku: 'SKU', barcode: null, price: 20, type: 'physical', stock: 5 }];
