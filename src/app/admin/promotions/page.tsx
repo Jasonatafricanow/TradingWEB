@@ -71,6 +71,7 @@ export default function PromotionsPage() {
 
   // Campaign rules state
   const [campaigns, setCampaigns] = useState<PromotionCampaign[]>([])
+  const [nowMs, setNowMs] = useState<number>(0)
   const [campOpen, setCampOpen] = useState(false)
   const [campEditId, setCampEditId] = useState<string | null>(null)
   const [campSaving, setCampSaving] = useState(false)
@@ -90,7 +91,10 @@ export default function PromotionsPage() {
     apiFetch("/api/admin/promotions/campaigns")
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
-        if (Array.isArray(json?.data)) setCampaigns(json.data)
+        if (Array.isArray(json?.data)) {
+          setNowMs(Date.now())
+          setCampaigns(json.data)
+        }
       })
       .catch(() => {})
   }
@@ -212,11 +216,10 @@ export default function PromotionsPage() {
 
   const campaignStatusBadge = (c: PromotionCampaign) => {
     if (!c.is_active) return <Badge variant="outline">{t("promotions.status_paused")}</Badge>
-    const now = Date.now()
-    if (c.ends_at && new Date(c.ends_at).getTime() + 86400_000 < now) {
+    if (nowMs > 0 && c.ends_at && new Date(c.ends_at).getTime() + 86400_000 < nowMs) {
       return <Badge variant="secondary">{t("promotions.status_ended")}</Badge>
     }
-    if (c.starts_at && new Date(c.starts_at).getTime() > now) {
+    if (nowMs > 0 && c.starts_at && new Date(c.starts_at).getTime() > nowMs) {
       return <Badge className="bg-blue-100 text-blue-700">{t("promotions.status_scheduled")}</Badge>
     }
     return <Badge className="bg-green-100 text-green-700">{t("promotions.status_live")}</Badge>
