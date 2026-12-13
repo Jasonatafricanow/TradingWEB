@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from "next/server"
-import { hashPasswordAsync as hashPassword, verifyPasswordAsync as verifyPassword, signToken } from "@/lib/auth-local"
+import {
+  hashPasswordAsync as hashPassword,
+  verifyPasswordAsync as verifyPassword,
+  signToken,
+  MAX_EMAIL_LENGTH,
+  MAX_PASSWORD_LENGTH,
+} from "@/lib/auth-local"
 import { signSessionToken } from "@/services/auth/auth-service"
+import { errorResponse } from "@/services/auth/auth-middleware"
 import { checkRateLimit, getClientIp, RATE_LIMITS } from "@/lib/rate-limit"
+import { attachSessionCookie } from "@/lib/session-cookie"
 import { IS_DEMO_MODE } from "@/config/constants"
 import { AUTH_API_MESSAGES } from "@/lib/auth-api-messages"
 
@@ -13,6 +21,14 @@ const DEMO_USERS: Record<string, { password: string; id: string; name: string }>
 
 const DUMMY_PASSWORD_HASH = hashPassword("invalid-login-dummy-password")
 
+function tooManyAttemptsResponse(resetAt: number) {
+  const retryAfter = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000))
+  return NextResponse.json(
+    { error: AUTH_API_MESSAGES.tooManyLoginAttempts },
+    { status: 429, headers: { "Retry-After": String(retryAfter) } },
+  )
+}
+
 export async function POST(request: NextRequest) {
   try {
     // production 缺 DB_HOST → fail-closed，拒绝签发 demo token（明确配置错误）
@@ -23,23 +39,46 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const { email, password } = await request.json()
+    const body = await request.json().catch(() => null)
+    const email = body && typeof body === "object" ? (body as { email?: unknown }).email : undefined
+    const password = body && typeof body === "object" ? (body as { password?: unknown }).password : undefined
+
     const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : ""
-    if (!normalizedEmail || typeof password !== "string" || !password) {
+    if (!normalizedEmail || normalizedEmail.length > MAX_EMAIL_LENGTH || typeof password !== "string" || !password) {
       return NextResponse.json({ error: "Email and password are required" }, { status: 400 })
+    }
+    if (password.length > MAX_PASSWORD_LENGTH) {
+      return NextResponse.json({ error: AUTH_API_MESSAGES.passwordTooLong }, { status: 400 })
     }
 
     const clientIp = getClientIp(request)
-    const limit = checkRateLimit(
+    // Per-IP limit mitigates password spraying across many accounts from one IP.
+    const ipLimit = checkRateLimit(
+      `login:ip:${clientIp}`,
+      { ...RATE_LIMITS.auth, windowMs: 5 * 60_000, max: clientIp === "unknown" ? 100 : 30 },
+    )
+    if (!ipLimit.allowed) {
+      return tooManyAttemptsResponse(ipLimit.resetAt)
+    }
+
+    // Per-(IP, account) limit mitigates targeted brute-force against one account.
+    const pairLimit = checkRateLimit(
       `login:${clientIp}:${normalizedEmail}`,
       { ...RATE_LIMITS.auth, windowMs: 5 * 60_000, max: 10 },
     )
-    if (!limit.allowed) {
-      const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000))
-      return NextResponse.json(
-        { error: AUTH_API_MESSAGES.tooManyLoginAttempts },
-        { status: 429, headers: { "Retry-After": String(retryAfter) } },
+    if (!pairLimit.allowed) {
+      return tooManyAttemptsResponse(pairLimit.resetAt)
+    }
+
+    // Per-account limit mitigates distributed brute-force across many IPs.
+    if (clientIp !== "unknown") {
+      const accountLimit = checkRateLimit(
+        `login:acct:${normalizedEmail}`,
+        { windowMs: 15 * 60_000, max: 25 },
       )
+      if (!accountLimit.allowed) {
+        return tooManyAttemptsResponse(accountLimit.resetAt)
+      }
     }
 
     // ═══════ DEMO MODE (no DB required) ═══════
@@ -51,12 +90,14 @@ export async function POST(request: NextRequest) {
         }, { status: 401 })
       }
       const token = signToken({ sub: demoUser.id, email: normalizedEmail })
-      return NextResponse.json({
+      const response = NextResponse.json({
         data: {
           token,
           user: { id: demoUser.id, email: normalizedEmail, name: demoUser.name },
         }
       })
+      attachSessionCookie(response, token)
+      return response
     }
 
     // ═══════ PRODUCTION MODE (DB required) ═══════
@@ -87,14 +128,15 @@ export async function POST(request: NextRequest) {
     }
 
     const token = signSessionToken(user, user.password_hash)
-    return NextResponse.json({
+    const response = NextResponse.json({
       data: {
         token,
         user: { id: user.id, email: user.email, name: user.name },
       }
     })
+    attachSessionCookie(response, token)
+    return response
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Login failed"
-    return NextResponse.json({ error: message }, { status: 500 })
+    return errorResponse(err)
   }
 }

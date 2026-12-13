@@ -31,19 +31,28 @@ const AuthContext = createContext<AuthContextType>({
   setSession: () => {},
 });
 
-const TOKEN_KEY = "tradingweb_auth_token";
+const LEGACY_TOKEN_KEY = "tradingweb_auth_token";
 
+/**
+ * Web sessions are stored exclusively in an HttpOnly cookie (not localStorage)
+ * so XSS cannot exfiltrate session JWTs. Kept as a compatibility hook returning
+ * null in browsers (tests may still mock this for Bearer-header verification).
+ */
 export function getStoredToken(): string | null {
-  if (typeof window === "undefined") return null
-  return localStorage.getItem(TOKEN_KEY)
+  return null
 }
 
-export function setStoredToken(token: string) {
-  localStorage.setItem(TOKEN_KEY, token)
+export function setStoredToken(_token: string) {
+  clearStoredToken()
 }
 
 export function clearStoredToken() {
-  localStorage.removeItem(TOKEN_KEY)
+  if (typeof window === "undefined") return
+  try {
+    localStorage.removeItem(LEGACY_TOKEN_KEY)
+  } catch {
+    // ignore storage access errors in private browsing
+  }
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -51,20 +60,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<LocalUser | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // On mount, check stored token
+  // On mount, purge any legacy localStorage token and hydrate session via HttpOnly cookie.
   useEffect(() => {
-    const token = getStoredToken()
-    if (!token) {
-      setLoading(false)
-      return
-    }
+    clearStoredToken()
 
     fetch("/api/auth/me", {
-      headers: { authorization: `Bearer ${token}` },
+      credentials: "same-origin",
     })
       .then((res) => {
         if (!res.ok) {
-          if (isSessionRejected(res.status)) clearStoredToken()
+          if (isSessionRejected(res.status)) setUser(null)
           return null
         }
         return res.json()
@@ -73,8 +78,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(json?.data || null)
       })
       .catch(() => {
-        // Network error or request aborted by a reload/navigation: keep the
-        // token so a transient failure does not sign the user out.
+        // Network error or request aborted by a reload/navigation.
       })
       .finally(() => setLoading(false))
   }, [])
@@ -83,6 +87,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       })
@@ -90,7 +95,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) {
         return { error: json.error || "登录失败" }
       }
-      setStoredToken(json.data.token)
+      clearStoredToken()
       setUser(json.data.user)
       return { error: null }
     } catch {
@@ -102,6 +107,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await fetch("/api/auth/register", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password, ...(name ? { name } : {}) }),
       })
@@ -109,7 +115,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) {
         return { error: json.error || "注册失败" }
       }
-      setStoredToken(json.data.token)
+      clearStoredToken()
       setUser(json.data.user)
       return { error: null }
     } catch {
@@ -118,15 +124,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const signOut = useCallback(async () => {
-    const token = getStoredToken();
-    if (token) {
-      try {
-        const response = await fetch("/api/auth/logout", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-        if (!response.ok) throw new Error("logout rejected");
-      } catch {
-        // Revocation failed server-side, but this device must still sign out.
-        toast.warning(t("auth.signout_local_only"));
-      }
+    try {
+      const response = await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      if (!response.ok) throw new Error("logout rejected");
+    } catch {
+      // Revocation failed server-side, but this device must still sign out.
+      toast.warning(t("auth.signout_local_only"));
     }
     clearStoredToken()
     setUser(null)
@@ -136,8 +142,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return getStoredToken()
   }, [])
 
-  const setSession = useCallback((token: string, nextUser: LocalUser) => {
-    setStoredToken(token)
+  const setSession = useCallback((_token: string, nextUser: LocalUser) => {
+    clearStoredToken()
     setUser(nextUser)
   }, [])
 

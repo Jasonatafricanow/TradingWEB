@@ -1,30 +1,46 @@
 import { NextRequest, NextResponse } from "next/server"
-import { passwordResetVersion, signToken } from "@/lib/auth-local"
+import { passwordResetVersion, signToken, MAX_EMAIL_LENGTH } from "@/lib/auth-local"
+import { errorResponse } from "@/services/auth/auth-middleware"
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit"
 import { IS_DEMO_MODE } from "@/config/constants"
 import { AUTH_API_MESSAGES } from "@/lib/auth-api-messages"
 
 const GENERIC_RESET_MESSAGE = "If the email is registered, a reset link will be sent."
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+function tooManyResetResponse(resetAt: number) {
+  const retryAfter = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000))
+  return NextResponse.json(
+    { error: AUTH_API_MESSAGES.tooManyResetRequests },
+    { status: 429, headers: { "Retry-After": String(retryAfter) } },
+  )
+}
 
 export async function POST(request: NextRequest) {
   try {
-    const { email } = await request.json()
+    const body = await request.json().catch(() => null)
+    const email = body && typeof body === "object" ? (body as { email?: unknown }).email : undefined
     const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : ""
 
-    if (!normalizedEmail) {
+    if (!normalizedEmail || normalizedEmail.length > MAX_EMAIL_LENGTH || !EMAIL_PATTERN.test(normalizedEmail)) {
       return NextResponse.json({ error: "Email is required" }, { status: 400 })
     }
 
+    const clientIp = getClientIp(request)
+    const ipLimit = checkRateLimit(
+      `forgot-password:ip:${clientIp}`,
+      { windowMs: 15 * 60_000, max: clientIp === "unknown" ? 50 : 15 },
+    )
+    if (!ipLimit.allowed) {
+      return tooManyResetResponse(ipLimit.resetAt)
+    }
+
     const limit = checkRateLimit(
-      `forgot-password:${getClientIp(request)}:${normalizedEmail}`,
+      `forgot-password:${clientIp}:${normalizedEmail}`,
       { windowMs: 15 * 60_000, max: 5 },
     )
     if (!limit.allowed) {
-      const retryAfter = Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000))
-      return NextResponse.json(
-        { error: AUTH_API_MESSAGES.tooManyResetRequests },
-        { status: 429, headers: { "Retry-After": String(retryAfter) } },
-      )
+      return tooManyResetResponse(limit.resetAt)
     }
 
     if (IS_DEMO_MODE) {
@@ -61,7 +77,7 @@ export async function POST(request: NextRequest) {
 
     const { db } = await import("@/lib/db")
     const [rows] = await db.$client.execute(
-      "SELECT id, email, password_hash FROM users WHERE email = ? LIMIT 1",
+      "SELECT id, email, password_hash FROM users WHERE email = ? AND is_active = 1 LIMIT 1",
       [normalizedEmail],
     )
     const users = rows as { id: string; email: string; password_hash: string | null }[]
@@ -91,7 +107,6 @@ export async function POST(request: NextRequest) {
       },
     })
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Request failed"
-    return NextResponse.json({ error: message }, { status: 500 })
+    return errorResponse(err)
   }
 }

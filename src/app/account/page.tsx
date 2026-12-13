@@ -145,9 +145,11 @@ export default function AccountPage() {
     setSaving(true);
     try {
       const token = getToken();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await apiFetch("/api/auth/me", {
         method: "PUT",
-        headers: { "Content-Type": "application/json", "Authorization": token ? `Bearer ${token}` : "" },
+        headers,
         body: JSON.stringify({ name }),
       });
       if (!res.ok) throw new Error("save failed");
