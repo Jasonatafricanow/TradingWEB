@@ -113,6 +113,8 @@ export const products = mysqlTable(
 		index("products_vendor_idx").on(table.vendor),
 		index("products_collection_idx").on(table.collection),
 		index("products_publish_status_idx").on(table.publish_status, table.scheduled_publish_at),
+		index("products_status_created_idx").on(table.status, table.created_at),
+		index("products_status_category_idx").on(table.status, table.category_id),
 	]
 );
 
@@ -233,6 +235,8 @@ export const orders = mysqlTable(
 		index("orders_store_staff_created_idx").on(table.store_id, table.staff_id, table.created_at, table.id),
 		index("orders_customer_created_idx").on(table.user_id, table.created_at, table.id),
 		index("orders_pickup_status_idx").on(table.pickup_store_id, table.fulfillment_status, table.created_at),
+		index("orders_status_created_idx").on(table.status, table.created_at),
+		index("orders_store_status_created_idx").on(table.store_id, table.status, table.created_at),
 		index("orders_affiliate_idx").on(table.affiliate_id),
 		uniqueIndex("orders_client_ref_unique_idx").on(table.client_ref),
 	]
@@ -323,6 +327,8 @@ export const inventory = mysqlTable(
 	(table) => [
 		index("inventory_product_id_idx").on(table.product_id),
 		index("inventory_variant_id_idx").on(table.variant_id),
+		index("inventory_warehouse_id_idx").on(table.warehouse_id),
+		index("inventory_store_stock_idx").on(table.store_id, table.stock),
 		uniqueIndex("inventory_scope_unique").on(
 			table.product_id,
 			table.variant_scope_key,
@@ -361,6 +367,10 @@ export const inventoryTransactions = mysqlTable(
 		uniqueIndex("inv_tx_idempotency_unique").on(table.idempotency_key),
 		index("inv_tx_created_at_idx").on(table.created_at),
 		index("inv_tx_ref_idx").on(table.reference_type, table.reference_id),
+		index("inv_tx_product_created_idx").on(table.product_id, table.created_at),
+		index("inv_tx_warehouse_created_idx").on(table.warehouse_id, table.created_at),
+		index("inv_tx_store_created_idx").on(table.store_id, table.created_at),
+		index("inv_tx_type_created_idx").on(table.type, table.created_at),
 	]
 );
 
@@ -414,6 +424,7 @@ export const posOperatorSessions = mysqlTable(
 		uniqueIndex("pos_operator_sessions_token_unique").on(table.token_hash),
 		index("pos_operator_sessions_staff_idx").on(table.staff_id, table.expires_at),
 		index("pos_operator_sessions_device_idx").on(table.device_id, table.revoked_at),
+		index("pos_operator_sessions_account_revoked_idx").on(table.account_user_id, table.revoked_at),
 	]
 );
 
@@ -637,6 +648,7 @@ export const auditLogs = mysqlTable(
 		index("al_user_id_idx").on(table.user_id),
 		index("al_entity_type_idx").on(table.entity_type),
 		index("al_created_at_idx").on(table.created_at),
+		index("al_entity_created_idx").on(table.entity_type, table.created_at),
 	]
 );
 
@@ -1311,6 +1323,7 @@ export const posPurchaseOrders = mysqlTable(
 		uniqueIndex("pos_purchase_orders_idempotency_unique").on(table.idempotency_key),
 		index("pos_purchase_orders_store_status_idx").on(table.store_id, table.status, table.created_at),
 		index("pos_purchase_orders_supplier_idx").on(table.supplier_id),
+		index("pos_purchase_orders_supplier_status_idx").on(table.supplier_id, table.status, table.created_at),
 		index("pos_purchase_orders_eta_idx").on(table.expected_arrival_at),
 		check("pos_purchase_orders_status_check", sql`${table.status} IN ('draft', 'ordered', 'partially_received', 'received', 'cancelled')`),
 	]

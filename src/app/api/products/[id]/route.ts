@@ -80,19 +80,24 @@ export async function GET(
             .orderBy(asc(productImages.position), asc(productImages.created_at));
         })();
 
-    return NextResponse.json({
-      data: {
-        ...(() => {
-          const copy = { ...(data as Record<string, unknown>) };
-          delete copy.cost_price;
-          delete copy.seller_id;
-          return copy;
-        })(),
-        canonical_path: resolved.canonicalPath,
-        price_range,
-        images,
+    return NextResponse.json(
+      {
+        data: {
+          ...(() => {
+            const copy = { ...(data as Record<string, unknown>) };
+            delete copy.cost_price;
+            delete copy.seller_id;
+            return copy;
+          })(),
+          canonical_path: resolved.canonicalPath,
+          price_range,
+          images,
+        },
       },
-    });
+      {
+        headers: { "Cache-Control": "public, max-age=30, s-maxage=60, stale-while-revalidate=300" },
+      },
+    );
   } catch (err) {
     const message = err instanceof Error ? (err as Error).message : "Unknown error";
     return NextResponse.json({ error: message }, { status: 500 });
