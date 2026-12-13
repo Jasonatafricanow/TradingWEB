@@ -146,7 +146,11 @@ function AuthenticatedFetchBridge() {
         }
       }
 
-      return nativeFetch(input, { ...init, headers });
+      return nativeFetch(input, {
+        credentials: init?.credentials ?? "same-origin",
+        ...init,
+        headers,
+      });
     }) as typeof window.fetch;
 
     return () => {

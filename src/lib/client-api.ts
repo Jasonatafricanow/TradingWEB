@@ -11,7 +11,11 @@ export async function apiFetch(url: string, options: RequestInit = {}): Promise<
     headers["Authorization"] = `Bearer ${token}`
   }
 
-  return fetch(url, { ...options, headers: { ...headers, ...(options.headers || {}) } })
+  return fetch(url, {
+    credentials: options.credentials ?? "same-origin",
+    ...options,
+    headers: { ...headers, ...(options.headers || {}) },
+  })
 }
 
 type HtmlTarget = { location: { href: string }; close(): void }

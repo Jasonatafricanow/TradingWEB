@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
 import { IS_DEMO_MODE } from "@/config/constants"
+import { AUTH_API_MESSAGES } from "@/lib/auth-api-messages"
 import { errorResponse, requireUser } from "@/services/auth/auth-middleware"
+
+const MAX_NAME_LENGTH = 100
 
 export async function GET(request: NextRequest) {
   try {
@@ -39,17 +42,25 @@ export async function PUT(request: NextRequest) {
   try {
     const user = await requireUser(request)
 
+    const body = await request.json().catch(() => null)
+    const rawName = body && typeof body === "object" ? (body as { name?: unknown }).name : undefined
+    if (rawName !== undefined && rawName !== null && typeof rawName !== "string") {
+      return NextResponse.json({ error: AUTH_API_MESSAGES.invalidName }, { status: 400 })
+    }
+    const trimmedName = typeof rawName === "string" ? rawName.trim() : ""
+    if (trimmedName.length > MAX_NAME_LENGTH) {
+      return NextResponse.json({ error: AUTH_API_MESSAGES.nameTooLong }, { status: 400 })
+    }
+
     if (IS_DEMO_MODE) {
       return NextResponse.json({ success: true })
     }
 
     const { db } = await import("@/lib/db")
-    const body = await request.json()
-    const { name } = body
 
     await db.$client.execute(
       "UPDATE users SET name = ? WHERE id = ? AND is_active = 1",
-      [name || null, user.id],
+      [trimmedName || null, user.id],
     )
 
     return NextResponse.json({ success: true })

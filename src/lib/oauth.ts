@@ -87,11 +87,13 @@ export async function verifyAppleAuthorizationCode(
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: params.toString(),
+    signal: AbortSignal.timeout(10000),
   })
 
   if (!response.ok) {
-    const errorText = await response.text()
-    throw new Error(`Apple token verification failed: ${errorText}`)
+    const errorText = await response.text().catch(() => "")
+    console.error("[oauth:apple] token exchange failed", { status: response.status, errorText: errorText.slice(0, 300) })
+    throw new Error("Apple token verification failed")
   }
 
   const data = await response.json()

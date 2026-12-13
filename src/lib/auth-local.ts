@@ -31,6 +31,10 @@ function jwtSecret(): string {
   return resolveJwtSecret()
 }
 const JWT_EXPIRY = process.env.JWT_EXPIRY || '7d' // 7 days
+export const MIN_PASSWORD_LENGTH = 8
+export const MAX_PASSWORD_LENGTH = 128
+export const MAX_EMAIL_LENGTH = 254
+const MAX_TOKEN_LENGTH = 4096
 
 function base64Url(str: string): string {
   return Buffer.from(str)
@@ -53,6 +57,10 @@ function parseExpiry(expiry: string): number {
   const unit = match[2]
   const ms = { d: 86400000, h: 3600000, m: 60000, s: 1000 }
   return num * (ms[unit as keyof typeof ms] || 86400000)
+}
+
+export function parseExpirySeconds(expiry?: string): number {
+  return Math.floor(parseExpiry(expiry || JWT_EXPIRY) / 1000)
 }
 
 export interface JwtPayload {
@@ -84,10 +92,18 @@ export function signToken(payload: Omit<JwtPayload, 'iat' | 'exp'>, expiry?: str
 
 export function verifyToken(token: string): JwtPayload | null {
   try {
+    if (typeof token !== 'string' || token.length === 0 || token.length > MAX_TOKEN_LENGTH) {
+      return null
+    }
     const parts = token.split('.')
     if (parts.length !== 3) return null
 
     const [header, body, signature] = parts
+
+    const parsedHeader = JSON.parse(base64UrlDecode(header)) as { alg?: unknown; typ?: unknown }
+    if (!parsedHeader || parsedHeader.alg !== 'HS256' || parsedHeader.typ !== 'JWT') {
+      return null
+    }
 
     // Verify signature
     const expectedSig = createHmac('sha256', jwtSecret())
@@ -103,8 +119,19 @@ export function verifyToken(token: string): JwtPayload | null {
 
     const payload = JSON.parse(base64UrlDecode(body)) as JwtPayload
 
-    // Check expiry
-    if (!payload || !Number.isFinite(payload.exp) || !Number.isInteger(payload.exp) || payload.exp <= Math.floor(Date.now() / 1000)) {
+    // Check required claims and expiry
+    if (
+      !payload ||
+      typeof payload.sub !== 'string' ||
+      payload.sub.length === 0 ||
+      typeof payload.email !== 'string' ||
+      !Number.isFinite(payload.exp) ||
+      !Number.isInteger(payload.exp) ||
+      payload.exp <= Math.floor(Date.now() / 1000)
+    ) {
+      return null
+    }
+    if (payload.iat !== undefined && (!Number.isFinite(payload.iat) || !Number.isInteger(payload.iat))) {
       return null
     }
 

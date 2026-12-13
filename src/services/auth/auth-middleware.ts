@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { IS_DEMO_MODE } from "@/config/constants"
 import { AppError } from "@/lib/errors"
+import { extractSessionToken, isSafeCookieOrigin } from "@/lib/session-cookie"
 import { getUserFromToken } from "./auth-service"
 
 export class AuthError extends Error {
@@ -23,13 +24,16 @@ export async function requireUser(request: Request): Promise<AuthenticatedUser> 
     throw new AuthError("Authentication is not configured", 500)
   }
 
-  const authHeader = request.headers.get("authorization")
-  if (!authHeader?.startsWith("Bearer ")) {
+  const extracted = extractSessionToken(request)
+  if (!extracted) {
     throw new AuthError("Not authenticated")
   }
 
-  const token = authHeader.slice(7)
-  const user = await getUserFromToken(token)
+  if (extracted.source === "cookie" && !isSafeCookieOrigin(request)) {
+    throw new AuthError("Cross-site request rejected", 403)
+  }
+
+  const user = await getUserFromToken(extracted.token)
 
   if (!user) {
     throw new AuthError("Session expired, please sign in again")
