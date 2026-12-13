@@ -5,5 +5,8 @@ export const dynamic = "force-dynamic"
 
 export async function GET() {
   const snapshot = await getEffectiveExchangeRates()
-  return NextResponse.json({ data: snapshot })
+  return NextResponse.json(
+    { data: snapshot },
+    { headers: { "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=600" } },
+  )
 }

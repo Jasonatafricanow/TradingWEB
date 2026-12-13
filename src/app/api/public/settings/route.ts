@@ -26,9 +26,13 @@ const DEMO_SITE = {
   theme: "shopify",
 };
 
+const PUBLIC_CACHE_HEADERS = {
+  "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=600",
+};
+
 export async function GET() {
   if (IS_DEMO_MODE) {
-    return NextResponse.json({ data: { site: DEMO_SITE, demo: true } });
+    return NextResponse.json({ data: { site: DEMO_SITE, demo: true } }, { headers: PUBLIC_CACHE_HEADERS });
   }
   try {
     const { db } = await import("@/lib/db");
@@ -49,8 +53,8 @@ export async function GET() {
     for (const key of ["whatsappNumber", "whatsappMessage", "supportPhone", "defaultLocale", "currency", "theme"] as const) {
       if (raw[key] !== undefined) site[key] = raw[key];
     }
-    return NextResponse.json({ data: { site } });
+    return NextResponse.json({ data: { site } }, { headers: PUBLIC_CACHE_HEADERS });
   } catch {
-    return NextResponse.json({ data: { site: {} } });
+    return NextResponse.json({ data: { site: {} } }, { headers: { "Cache-Control": "no-store" } });
   }
 }
