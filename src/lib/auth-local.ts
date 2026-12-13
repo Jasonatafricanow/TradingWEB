@@ -124,7 +124,7 @@ export function verifyToken(token: string): JwtPayload | null {
       !payload ||
       typeof payload.sub !== 'string' ||
       payload.sub.length === 0 ||
-      typeof payload.email !== 'string' ||
+      (payload.email !== undefined && typeof payload.email !== 'string') ||
       !Number.isFinite(payload.exp) ||
       !Number.isInteger(payload.exp) ||
       payload.exp <= Math.floor(Date.now() / 1000)
