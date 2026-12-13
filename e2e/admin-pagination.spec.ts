@@ -12,7 +12,15 @@ import { test, expect, type Page } from '@playwright/test';
  * 这些测试是冒烟，不是完整业务覆盖；它们防止"分页参数接错"、"DataTable 渲染崩"等回归。
  */
 
-test.beforeEach(async ({ page, request }) => {
+let adminSessionCookie: {
+  name: string;
+  value: string;
+  url: string;
+  httpOnly: boolean;
+  sameSite: "Lax";
+} | null = null;
+
+test.beforeAll(async ({ request, baseURL }) => {
   const response = await request.post("/api/auth/login", {
     data: {
       email: "admin@globaltrade.enterprise",
@@ -27,9 +35,20 @@ test.beforeEach(async ({ page, request }) => {
   if (!token) {
     throw new Error("E2E admin login did not return a token");
   }
-  await page.addInitScript((authToken: string) => {
-    window.localStorage.setItem("tradingweb_auth_token", authToken);
-  }, token);
+  adminSessionCookie = {
+    name: "tradingweb_session",
+    value: token,
+    url: baseURL || "http://localhost:3100",
+    httpOnly: true,
+    sameSite: "Lax",
+  };
+});
+
+test.beforeEach(async ({ context }) => {
+  if (!adminSessionCookie) {
+    throw new Error("E2E admin session cookie not initialized");
+  }
+  await context.addCookies([adminSessionCookie]);
 });
 
 async function gotoAdmin(page: Page, path: string) {
