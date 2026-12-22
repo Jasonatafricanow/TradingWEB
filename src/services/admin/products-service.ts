@@ -658,54 +658,46 @@ export async function listAdminProducts(options: AdminProductFilters = {}): Prom
 }
 
 export async function createProduct(input: Record<string, unknown>) {
-  try {
-    if (IS_DEMO_MODE) {
-      const newProduct = { id: `prod-${Date.now()}`, ...input, created_at: new Date().toISOString(), category_name: '' };
-      MOCK_PRODUCTS.unshift(newProduct as MockProduct);
-      return newProduct;
-    }
-    const id = randomUUID();
-    await db.insert(products).values({ id, ...input } as typeof products.$inferInsert);
-    const [data] = await db.select().from(products).where(eq(products.id, id)).limit(1);
-
-    // 自动初始化 inventory 行（幂等：先查重，避免重复插入）
-    try {
-      const existing = await db.select().from(inventory)
-        .where(and(eq(inventory.product_id, id), isNull(inventory.warehouse_id), isNull(inventory.variant_id)))
-        .limit(1);
-      if (existing.length === 0) {
-        await db.insert(inventory).values({
-          id: randomUUID(),
-          product_id: id,
-          stock: 0,
-          low_stock_threshold: 10,
-        } as typeof inventory.$inferInsert);
-      }
-    } catch { /* inventory init 失败不阻塞商品创建 */ }
-
-    return data;
-  } catch (error) {
-    throw error;
+  if (IS_DEMO_MODE) {
+    const newProduct = { id: `prod-${Date.now()}`, ...input, created_at: new Date().toISOString(), category_name: '' };
+    MOCK_PRODUCTS.unshift(newProduct as MockProduct);
+    return newProduct;
   }
+  const id = randomUUID();
+  await db.insert(products).values({ id, ...input } as typeof products.$inferInsert);
+  const [data] = await db.select().from(products).where(eq(products.id, id)).limit(1);
+
+  // 自动初始化 inventory 行（幂等：先查重，避免重复插入）
+  try {
+    const existing = await db.select().from(inventory)
+      .where(and(eq(inventory.product_id, id), isNull(inventory.warehouse_id), isNull(inventory.variant_id)))
+      .limit(1);
+    if (existing.length === 0) {
+      await db.insert(inventory).values({
+        id: randomUUID(),
+        product_id: id,
+        stock: 0,
+        low_stock_threshold: 10,
+      } as typeof inventory.$inferInsert);
+    }
+  } catch { /* inventory init 失败不阻塞商品创建 */ }
+
+  return data;
 }
 
 export async function updateProduct(id: string, input: Record<string, unknown>) {
-  try {
-    if (IS_DEMO_MODE) {
-      const idx = MOCK_PRODUCTS.findIndex((p) => p.id === id);
-      if (idx !== -1) Object.assign(MOCK_PRODUCTS[idx], input);
-      return MOCK_PRODUCTS[idx] || null;
-    }
-    const updateData: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(input)) {
-      if (value !== undefined) updateData[key] = value;
-    }
-    await db.update(products).set(updateData as Partial<typeof products.$inferInsert>).where(eq(products.id, id));
-    const [data] = await db.select().from(products).where(eq(products.id, id)).limit(1);
-    return data;
-  } catch (error) {
-    throw error;
+  if (IS_DEMO_MODE) {
+    const idx = MOCK_PRODUCTS.findIndex((p) => p.id === id);
+    if (idx !== -1) Object.assign(MOCK_PRODUCTS[idx], input);
+    return MOCK_PRODUCTS[idx] || null;
   }
+  const updateData: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined) updateData[key] = value;
+  }
+  await db.update(products).set(updateData as Partial<typeof products.$inferInsert>).where(eq(products.id, id));
+  const [data] = await db.select().from(products).where(eq(products.id, id)).limit(1);
+  return data;
 }
 
 function chunkIds(ids: string[], size = 500): string[][] {
@@ -751,180 +743,172 @@ export async function bulkUpdateProductsStatus(ids: string[], status: string) {
   const uniqueIds = uniqueProductIds(ids);
   if (uniqueIds.length === 0) return { updated: 0 };
 
-  try {
-    if (IS_DEMO_MODE) {
-      for (const id of uniqueIds) {
-        const product = MOCK_PRODUCTS.find((p) => p.id === id);
-        if (product) product.status = status;
-      }
-      return { updated: uniqueIds.length };
+  if (IS_DEMO_MODE) {
+    for (const id of uniqueIds) {
+      const product = MOCK_PRODUCTS.find((p) => p.id === id);
+      if (product) product.status = status;
     }
+    return { updated: uniqueIds.length };
+  }
 
-    const now = new Date();
-    const idChunks = chunkIds(uniqueIds, 500);
+  const now = new Date();
+  const idChunks = chunkIds(uniqueIds, 500);
 
-    return await db.transaction(async (tx) => {
-      if (status === "active") {
-        const targetProducts: Array<typeof products.$inferSelect> = [];
-        const variantRows: Array<{ product_id: string; cost: string | null; price: string | null }> = [];
-        const imageCounts: Array<{ product_id: string; cnt: number }> = [];
+  return await db.transaction(async (tx) => {
+    if (status === "active") {
+      const targetProducts: Array<typeof products.$inferSelect> = [];
+      const variantRows: Array<{ product_id: string; cost: string | null; price: string | null }> = [];
+      const imageCounts: Array<{ product_id: string; cnt: number }> = [];
 
-        for (const chunk of idChunks) {
-          const [chunkProducts, chunkVariants, chunkImages] = await Promise.all([
-            tx.select().from(products).where(inArray(products.id, chunk)),
-            tx
-              .select({
-                product_id: productVariants.product_id,
-                cost: productVariants.cost,
-                price: productVariants.price,
-              })
-              .from(productVariants)
-              .where(inArray(productVariants.product_id, chunk)),
-            tx
-              .select({
-                product_id: productImages.product_id,
-                cnt: sql<number>`COUNT(*)`,
-              })
-              .from(productImages)
-              .where(inArray(productImages.product_id, chunk))
-              .groupBy(productImages.product_id),
-          ]);
-          targetProducts.push(...chunkProducts);
-          variantRows.push(...chunkVariants);
-          imageCounts.push(...chunkImages);
+      for (const chunk of idChunks) {
+        const [chunkProducts, chunkVariants, chunkImages] = await Promise.all([
+          tx.select().from(products).where(inArray(products.id, chunk)),
+          tx
+            .select({
+              product_id: productVariants.product_id,
+              cost: productVariants.cost,
+              price: productVariants.price,
+            })
+            .from(productVariants)
+            .where(inArray(productVariants.product_id, chunk)),
+          tx
+            .select({
+              product_id: productImages.product_id,
+              cnt: sql<number>`COUNT(*)`,
+            })
+            .from(productImages)
+            .where(inArray(productImages.product_id, chunk))
+            .groupBy(productImages.product_id),
+        ]);
+        targetProducts.push(...chunkProducts);
+        variantRows.push(...chunkVariants);
+        imageCounts.push(...chunkImages);
+      }
+
+      const variantsByProduct = new Map<string, Array<{ cost?: unknown; price?: unknown }>>();
+      for (const row of variantRows) {
+        const bucket = variantsByProduct.get(row.product_id) ?? [];
+        bucket.push({ cost: row.cost, price: row.price });
+        variantsByProduct.set(row.product_id, bucket);
+      }
+      const galleryByProduct = new Map<string, number>(
+        imageCounts.map((row) => [row.product_id, Number(row.cnt || 0)]),
+      );
+
+      const blocked: Array<{ id: string; title: string; missing: string[] }> = [];
+      for (const p of targetProducts) {
+        const readiness = evaluateProductPublishReadiness({
+          product: p,
+          variants: variantsByProduct.get(p.id) ?? [],
+          galleryCount: galleryByProduct.get(p.id) ?? 0,
+        });
+        if (!readiness.ready) {
+          blocked.push({ id: p.id, title: p.title, missing: readiness.missing });
         }
+      }
 
-        const variantsByProduct = new Map<string, Array<{ cost?: unknown; price?: unknown }>>();
-        for (const row of variantRows) {
-          const bucket = variantsByProduct.get(row.product_id) ?? [];
-          bucket.push({ cost: row.cost, price: row.price });
-          variantsByProduct.set(row.product_id, bucket);
-        }
-        const galleryByProduct = new Map<string, number>(
-          imageCounts.map((row) => [row.product_id, Number(row.cnt || 0)]),
+      if (blocked.length > 0) {
+        const summary = blocked
+          .slice(0, 5)
+          .map((b) => `${b.title || b.id} (${b.missing.join(", ")})`)
+          .join("; ");
+        throw new AppError(
+          `${API_MESSAGES.productNotReadyToPublish}: ${summary}`,
+          400,
+          "PUBLISH_READINESS_FAILED",
+          { details: { blocked } },
         );
-
-        const blocked: Array<{ id: string; title: string; missing: string[] }> = [];
-        for (const p of targetProducts) {
-          const readiness = evaluateProductPublishReadiness({
-            product: p,
-            variants: variantsByProduct.get(p.id) ?? [],
-            galleryCount: galleryByProduct.get(p.id) ?? 0,
-          });
-          if (!readiness.ready) {
-            blocked.push({ id: p.id, title: p.title, missing: readiness.missing });
-          }
-        }
-
-        if (blocked.length > 0) {
-          const summary = blocked
-            .slice(0, 5)
-            .map((b) => `${b.title || b.id} (${b.missing.join(", ")})`)
-            .join("; ");
-          throw new AppError(
-            `${API_MESSAGES.productNotReadyToPublish}: ${summary}`,
-            400,
-            "PUBLISH_READINESS_FAILED",
-            { details: { blocked } },
-          );
-        }
-
-        for (const chunk of idChunks) {
-          await tx
-            .update(products)
-            .set({
-              status: "active",
-              publish_status: "published",
-              published_at: sql`COALESCE(${products.published_at}, ${now})`,
-              scheduled_publish_at: null,
-              archived_at: null,
-              updated_at: now,
-            } as unknown as Partial<typeof products.$inferInsert>)
-            .where(inArray(products.id, chunk));
-        }
-
-        return { updated: targetProducts.length };
       }
 
       for (const chunk of idChunks) {
         await tx
           .update(products)
           .set({
-            status,
-            publish_status: sql`CASE WHEN ${products.publish_status} = 'archived' THEN 'archived' ELSE 'draft' END`,
+            status: "active",
+            publish_status: "published",
+            published_at: sql`COALESCE(${products.published_at}, ${now})`,
             scheduled_publish_at: null,
+            archived_at: null,
             updated_at: now,
           } as unknown as Partial<typeof products.$inferInsert>)
           .where(inArray(products.id, chunk));
       }
 
-      return { updated: uniqueIds.length };
-    });
-  } catch (error) {
-    throw error;
-  }
+      return { updated: targetProducts.length };
+    }
+
+    for (const chunk of idChunks) {
+      await tx
+        .update(products)
+        .set({
+          status,
+          publish_status: sql`CASE WHEN ${products.publish_status} = 'archived' THEN 'archived' ELSE 'draft' END`,
+          scheduled_publish_at: null,
+          updated_at: now,
+        } as unknown as Partial<typeof products.$inferInsert>)
+        .where(inArray(products.id, chunk));
+    }
+
+    return { updated: uniqueIds.length };
+  });
 }
 
 export async function bulkUpdateProductsCatalog(ids: string[], input: BulkCatalogUpdate) {
   const uniqueIds = uniqueProductIds(ids);
   if (uniqueIds.length === 0) return { updated: 0 };
 
-  try {
-    if (IS_DEMO_MODE) {
-      for (const id of uniqueIds) {
-        const product = MOCK_PRODUCTS.find((p) => p.id === id);
-        if (!product) continue;
-        if (input.category_id !== undefined) product.category_id = input.category_id;
-        if (input.vendor !== undefined) product.vendor = input.vendor;
-        if (input.collection !== undefined) product.collection = input.collection;
-        if (input.tags) product.tags = mergeTags(product.tags, input.tags);
-      }
-      return { updated: uniqueIds.length };
+  if (IS_DEMO_MODE) {
+    for (const id of uniqueIds) {
+      const product = MOCK_PRODUCTS.find((p) => p.id === id);
+      if (!product) continue;
+      if (input.category_id !== undefined) product.category_id = input.category_id;
+      if (input.vendor !== undefined) product.vendor = input.vendor;
+      if (input.collection !== undefined) product.collection = input.collection;
+      if (input.tags) product.tags = mergeTags(product.tags, input.tags);
     }
-
-    const commonUpdate: Partial<typeof products.$inferInsert> = { updated_at: new Date() };
-    let hasCommonUpdate = false;
-    if (input.category_id !== undefined) {
-      commonUpdate.category_id = input.category_id;
-      hasCommonUpdate = true;
-    }
-    if (input.vendor !== undefined) {
-      commonUpdate.vendor = input.vendor;
-      hasCommonUpdate = true;
-    }
-    if (input.collection !== undefined) {
-      commonUpdate.collection = input.collection;
-      hasCommonUpdate = true;
-    }
-
-    await db.transaction(async (tx) => {
-      const idChunks = chunkIds(uniqueIds, 500);
-      if (hasCommonUpdate) {
-        for (const chunk of idChunks) {
-          await tx.update(products).set(commonUpdate).where(inArray(products.id, chunk));
-        }
-      }
-
-      if (input.tags) {
-        for (const chunk of idChunks) {
-          const rows = await tx
-            .select({ id: products.id, tags: products.tags })
-            .from(products)
-            .where(inArray(products.id, chunk));
-
-          for (const row of rows) {
-            await tx.update(products)
-              .set({ tags: mergeTags(row.tags, input.tags), updated_at: new Date() } as Partial<typeof products.$inferInsert>)
-              .where(eq(products.id, row.id));
-          }
-        }
-      }
-    });
-
     return { updated: uniqueIds.length };
-  } catch (error) {
-    throw error;
   }
+
+  const commonUpdate: Partial<typeof products.$inferInsert> = { updated_at: new Date() };
+  let hasCommonUpdate = false;
+  if (input.category_id !== undefined) {
+    commonUpdate.category_id = input.category_id;
+    hasCommonUpdate = true;
+  }
+  if (input.vendor !== undefined) {
+    commonUpdate.vendor = input.vendor;
+    hasCommonUpdate = true;
+  }
+  if (input.collection !== undefined) {
+    commonUpdate.collection = input.collection;
+    hasCommonUpdate = true;
+  }
+
+  await db.transaction(async (tx) => {
+    const idChunks = chunkIds(uniqueIds, 500);
+    if (hasCommonUpdate) {
+      for (const chunk of idChunks) {
+        await tx.update(products).set(commonUpdate).where(inArray(products.id, chunk));
+      }
+    }
+
+    if (input.tags) {
+      for (const chunk of idChunks) {
+        const rows = await tx
+          .select({ id: products.id, tags: products.tags })
+          .from(products)
+          .where(inArray(products.id, chunk));
+
+        for (const row of rows) {
+          await tx.update(products)
+            .set({ tags: mergeTags(row.tags, input.tags), updated_at: new Date() } as Partial<typeof products.$inferInsert>)
+            .where(eq(products.id, row.id));
+        }
+      }
+    }
+  });
+
+  return { updated: uniqueIds.length };
 }
 
 type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -1045,38 +1029,30 @@ async function assertProductsDeletableAndCleanupWithTx(tx: DbTransaction, ids: s
 }
 
 export async function deleteProduct(id: string) {
-  try {
-    if (IS_DEMO_MODE) {
-      const idx = MOCK_PRODUCTS.findIndex((p) => p.id === id);
-      if (idx !== -1) MOCK_PRODUCTS.splice(idx, 1);
-      return;
-    }
-    await db.transaction(async (tx) => {
-      await assertProductsDeletableAndCleanupWithTx(tx, [id]);
-    });
-  } catch (error) {
-    throw error;
+  if (IS_DEMO_MODE) {
+    const idx = MOCK_PRODUCTS.findIndex((p) => p.id === id);
+    if (idx !== -1) MOCK_PRODUCTS.splice(idx, 1);
+    return;
   }
+  await db.transaction(async (tx) => {
+    await assertProductsDeletableAndCleanupWithTx(tx, [id]);
+  });
 }
 
 export async function bulkDeleteProducts(ids: string[]) {
   const uniqueIds = uniqueProductIds(ids);
   if (uniqueIds.length === 0) return { deleted: 0 };
 
-  try {
-    if (IS_DEMO_MODE) {
-      for (const id of uniqueIds) {
-        const idx = MOCK_PRODUCTS.findIndex((p) => p.id === id);
-        if (idx !== -1) MOCK_PRODUCTS.splice(idx, 1);
-      }
-      return { deleted: uniqueIds.length };
+  if (IS_DEMO_MODE) {
+    for (const id of uniqueIds) {
+      const idx = MOCK_PRODUCTS.findIndex((p) => p.id === id);
+      if (idx !== -1) MOCK_PRODUCTS.splice(idx, 1);
     }
-
-    await db.transaction(async (tx) => {
-      await assertProductsDeletableAndCleanupWithTx(tx, uniqueIds);
-    });
     return { deleted: uniqueIds.length };
-  } catch (error) {
-    throw error;
   }
+
+  await db.transaction(async (tx) => {
+    await assertProductsDeletableAndCleanupWithTx(tx, uniqueIds);
+  });
+  return { deleted: uniqueIds.length };
 }

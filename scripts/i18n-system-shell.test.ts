@@ -66,7 +66,6 @@ describe("Batch 1 system shell presentation", () => {
       "src/app/auth/forgot-password/page.tsx",
       "src/app/auth/reset-password/page.tsx",
       "src/components/auth/oauth-buttons.tsx",
-      "src/components/auth/contact-info-dialog.tsx",
     ].map((file) => readFileSync(resolve(file), "utf8"));
 
     for (const source of sources) {

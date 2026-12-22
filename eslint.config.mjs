@@ -49,7 +49,6 @@ const eslintConfig = defineConfig([
     '.open-next/**',
     '.claude/**',
     '.reasonix/**',
-    'tradingweb-deploy/**',
     // Script files (CommonJS):
     'scripts/**/*.js',
     // One-off migration/fix scripts:

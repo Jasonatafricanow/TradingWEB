@@ -52,97 +52,81 @@ export async function listTiers() {
 }
 
 export async function updateTier(id: string, input: Partial<TierInfo>) {
-  try {
-    const updateData: Record<string, unknown> = {};
-    if (input.name !== undefined) updateData.name = input.name;
-    if (input.min_total_spent !== undefined) updateData.min_total_spent = input.min_total_spent;
-    if (input.discount_percent !== undefined) updateData.discount_percent = input.discount_percent;
-    if (input.badge_color !== undefined) updateData.badge_color = input.badge_color;
-    if (input.benefits !== undefined) updateData.benefits = input.benefits;
-    if (input.is_active !== undefined) updateData.is_active = input.is_active;
-    if (input.discount_starts_at !== undefined) updateData.discount_starts_at = input.discount_starts_at;
-    if (input.discount_ends_at !== undefined) updateData.discount_ends_at = input.discount_ends_at;
+  const updateData: Record<string, unknown> = {};
+  if (input.name !== undefined) updateData.name = input.name;
+  if (input.min_total_spent !== undefined) updateData.min_total_spent = input.min_total_spent;
+  if (input.discount_percent !== undefined) updateData.discount_percent = input.discount_percent;
+  if (input.badge_color !== undefined) updateData.badge_color = input.badge_color;
+  if (input.benefits !== undefined) updateData.benefits = input.benefits;
+  if (input.is_active !== undefined) updateData.is_active = input.is_active;
+  if (input.discount_starts_at !== undefined) updateData.discount_starts_at = input.discount_starts_at;
+  if (input.discount_ends_at !== undefined) updateData.discount_ends_at = input.discount_ends_at;
 
-    if (Object.keys(updateData).length > 0) {
-      await db.update(membershipTiers).set(updateData).where(eq(membershipTiers.id, id));
-    }
-    const [data] = await db.select().from(membershipTiers).where(eq(membershipTiers.id, id)).limit(1);
-    return data;
-  } catch (error) {
-    throw error;
+  if (Object.keys(updateData).length > 0) {
+    await db.update(membershipTiers).set(updateData).where(eq(membershipTiers.id, id));
   }
+  const [data] = await db.select().from(membershipTiers).where(eq(membershipTiers.id, id)).limit(1);
+  return data;
 }
 
 export async function createTier(input: Omit<TierInfo, 'id'>): Promise<TierInfo> {
-  try {
-    const id = randomUUID();
-    await db.insert(membershipTiers).values({
-      id,
-      name: input.name,
-      level: input.level,
-      min_total_spent: input.min_total_spent,
-      discount_percent: input.discount_percent,
-      badge_color: input.badge_color || null,
-      benefits: input.benefits || null,
-      is_active: input.is_active ?? true,
-    });
-    const [data] = await db.select().from(membershipTiers).where(eq(membershipTiers.id, id)).limit(1);
-    return data as unknown as TierInfo;
-  } catch (error) {
-    throw error;
-  }
+  const id = randomUUID();
+  await db.insert(membershipTiers).values({
+    id,
+    name: input.name,
+    level: input.level,
+    min_total_spent: input.min_total_spent,
+    discount_percent: input.discount_percent,
+    badge_color: input.badge_color || null,
+    benefits: input.benefits || null,
+    is_active: input.is_active ?? true,
+  });
+  const [data] = await db.select().from(membershipTiers).where(eq(membershipTiers.id, id)).limit(1);
+  return data as unknown as TierInfo;
 }
 
 export async function getUserMembership(userId: string): Promise<UserMembership | null> {
-  try {
-    const [membership] = await db.select().from(userMemberships)
+  const [membership] = await db.select().from(userMemberships)
+    .where(eq(userMemberships.user_id, userId)).limit(1);
+
+  if (!membership) {
+    const [defaultTier] = await db.select({ id: membershipTiers.id }).from(membershipTiers)
+      .where(eq(membershipTiers.level, 1)).limit(1);
+
+    const id = crypto.randomUUID();
+    await db.insert(userMemberships).values({
+      id,
+      user_id: userId,
+      tier_id: defaultTier?.id || null,
+    });
+
+    const [newMembership] = await db.select().from(userMemberships)
       .where(eq(userMemberships.user_id, userId)).limit(1);
-
-    if (!membership) {
-      const [defaultTier] = await db.select({ id: membershipTiers.id }).from(membershipTiers)
-        .where(eq(membershipTiers.level, 1)).limit(1);
-
-      const id = crypto.randomUUID();
-      await db.insert(userMemberships).values({
-        id,
-        user_id: userId,
-        tier_id: defaultTier?.id || null,
-      });
-
-      const [newMembership] = await db.select().from(userMemberships)
-        .where(eq(userMemberships.user_id, userId)).limit(1);
-      return newMembership as unknown as UserMembership;
-    }
-
-    return membership as unknown as UserMembership;
-  } catch (error) {
-    throw error;
+    return newMembership as unknown as UserMembership;
   }
+
+  return membership as unknown as UserMembership;
 }
 
 export async function recalculateTier(userId: string, currentTotalSpent: number) {
-  try {
-    const tiers = await db.select().from(membershipTiers)
-      .where(eq(membershipTiers.is_active, true))
-      .orderBy(desc(membershipTiers.level));
+  const tiers = await db.select().from(membershipTiers)
+    .where(eq(membershipTiers.is_active, true))
+    .orderBy(desc(membershipTiers.level));
 
-    let newTierId: string | null = null;
-    for (const tier of tiers || []) {
-      if (currentTotalSpent >= parseFloat(tier.min_total_spent)) {
-        newTierId = tier.id;
-        break;
-      }
+  let newTierId: string | null = null;
+  for (const tier of tiers || []) {
+    if (currentTotalSpent >= parseFloat(tier.min_total_spent)) {
+      newTierId = tier.id;
+      break;
     }
-
-    await db.update(userMemberships).set({
-      tier_id: newTierId,
-      total_spent: currentTotalSpent.toFixed(2),
-    }).where(eq(userMemberships.user_id, userId));
-
-    return newTierId;
-  } catch (error) {
-    throw error;
   }
+
+  await db.update(userMemberships).set({
+    tier_id: newTierId,
+    total_spent: currentTotalSpent.toFixed(2),
+  }).where(eq(userMemberships.user_id, userId));
+
+  return newTierId;
 }
 
 export async function updateMembershipAfterOrder(userId: string, orderAmount: number) {

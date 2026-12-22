@@ -15,34 +15,26 @@ export async function getWishlist(userId: string) {
 }
 
 export async function addToWishlist(userId: string, productId: string) {
-  try {
-    const [product] = await db.select({ id: products.id }).from(products)
-      .where(and(eq(products.id, productId), eq(products.status, 'active')))
-      .limit(1);
-    if (!product) {
-      throw new Error('Product not found');
-    }
-
-    const existing = await db.select().from(wishlistItems)
-      .where(and(eq(wishlistItems.user_id, userId), eq(wishlistItems.product_id, productId)))
-      .limit(1);
-    if (existing.length > 0) {
-      return { alreadyExists: true, data: existing[0] };
-    }
-    const id = randomUUID();
-    await db.insert(wishlistItems).values({ id, user_id: userId, product_id: productId } );
-    const [data] = await db.select().from(wishlistItems).where(eq(wishlistItems.id, id)).limit(1);
-    return data;
-  } catch (error) {
-    throw error;
+  const [product] = await db.select({ id: products.id }).from(products)
+    .where(and(eq(products.id, productId), eq(products.status, 'active')))
+    .limit(1);
+  if (!product) {
+    throw new Error('Product not found');
   }
+
+  const existing = await db.select().from(wishlistItems)
+    .where(and(eq(wishlistItems.user_id, userId), eq(wishlistItems.product_id, productId)))
+    .limit(1);
+  if (existing.length > 0) {
+    return { alreadyExists: true, data: existing[0] };
+  }
+  const id = randomUUID();
+  await db.insert(wishlistItems).values({ id, user_id: userId, product_id: productId } );
+  const [data] = await db.select().from(wishlistItems).where(eq(wishlistItems.id, id)).limit(1);
+  return data;
 }
 
 export async function removeFromWishlist(userId: string, productId: string) {
-  try {
-    await db.delete(wishlistItems)
-      .where(and(eq(wishlistItems.user_id, userId), eq(wishlistItems.product_id, productId)));
-  } catch (error) {
-    throw error;
-  }
+  await db.delete(wishlistItems)
+    .where(and(eq(wishlistItems.user_id, userId), eq(wishlistItems.product_id, productId)));
 }

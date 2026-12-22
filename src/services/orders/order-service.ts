@@ -394,26 +394,18 @@ export async function cancelUnpaidOrder(orderId: string, reason: string): Promis
 
 export async function getOrder(orderId: string) {
   if (IS_DEMO_MODE) return demoShape(demoCommerce.demoGetOrder(orderId)) as never;
-  try {
-    const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
-    if (!order) return null;
-    const items = await db.select().from(orderItems).where(eq(orderItems.order_id, orderId));
-    return { ...order, items, order_items: items };
-  } catch (error) {
-    throw error;
-  }
+  const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+  if (!order) return null;
+  const items = await db.select().from(orderItems).where(eq(orderItems.order_id, orderId));
+  return { ...order, items, order_items: items };
 }
 
 export async function getOrderByNo(orderNo: string) {
   if (IS_DEMO_MODE) return demoShape(demoCommerce.demoGetOrder(orderNo)) as never;
-  try {
-    const [order] = await db.select().from(orders).where(eq(orders.order_no, orderNo)).limit(1);
-    if (!order) return null;
-    const items = await db.select().from(orderItems).where(eq(orderItems.order_id, order.id));
-    return { ...order, items, order_items: items };
-  } catch (error) {
-    throw error;
-  }
+  const [order] = await db.select().from(orders).where(eq(orders.order_no, orderNo)).limit(1);
+  if (!order) return null;
+  const items = await db.select().from(orderItems).where(eq(orderItems.order_id, order.id));
+  return { ...order, items, order_items: items };
 }
 
 export async function listUserOrders(userId: string, status?: string) {
@@ -455,20 +447,16 @@ export async function updateOrderStatus(orderId: string, status?: string, financ
     if (status) return demoCommerce.demoUpdateOrderStatus(orderId, status) as never;
     return demoCommerce.demoGetOrder(orderId) as never;
   }
-  try {
-    const updateData: Record<string, unknown> = {};
-    if (status !== undefined) updateData.status = status;
-    if (financial_status !== undefined) updateData.financial_status = financial_status;
-    if (fulfillment_status !== undefined) updateData.fulfillment_status = fulfillment_status;
-    if (payment_status !== undefined) updateData.payment_status = payment_status;
-    if (payment_id !== undefined) updateData.payment_id = payment_id;
+  const updateData: Record<string, unknown> = {};
+  if (status !== undefined) updateData.status = status;
+  if (financial_status !== undefined) updateData.financial_status = financial_status;
+  if (fulfillment_status !== undefined) updateData.fulfillment_status = fulfillment_status;
+  if (payment_status !== undefined) updateData.payment_status = payment_status;
+  if (payment_id !== undefined) updateData.payment_id = payment_id;
 
-    await db.update(orders).set(updateData ).where(eq(orders.id, orderId));
-    const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
-    return order;
-  } catch (error) {
-    throw error;
-  }
+  await db.update(orders).set(updateData ).where(eq(orders.id, orderId));
+  const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+  return order;
 }
 
 export async function listAllOrders() {
