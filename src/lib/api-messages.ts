@@ -106,6 +106,15 @@ export const API_MESSAGES = {
   campaignNotFound: "Campaign not found",
   broadcastTitleRequired: "Announcement title is required",
   staffNotFound: "Staff member not found",
+  invalidRequestBody: "Invalid request body",
+  addressNotFound: "Address not found",
+  invalidDateFromFormat: "Invalid date_from format (expected YYYY-MM-DD)",
+  invalidDateToFormat: "Invalid date_to format (expected YYYY-MM-DD)",
+  internalServerError: "Internal server error",
+  tooManyCurrencyRequests: "Too many currency detection requests",
+  posOrderReturnWorkflowRequired: "POS orders must use the in-store return workflow",
+  invalidRefundAmount: "Invalid refund amount",
+  refundExceedsBalance: "Refund already requested or exceeds refundable balance",
 } as const;
 
 export const IMPORT_MESSAGES = {

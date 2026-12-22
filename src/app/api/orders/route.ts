@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { inArray } from "drizzle-orm";
 import { runIdempotent } from "@/services/admin/pos-idempotency-service";
 import { hashPosRequest } from "@/services/admin/pos-contracts";
 import { NextResponse } from "next/server";
@@ -6,8 +7,18 @@ import { requireUser, errorResponse, AuthError } from "@/services/auth/auth-midd
 import { listUserOrders, createOrder } from "@/services/orders/order-service";
 import { resolveStaffStoreScope, STAFF_ORDER_READ_ROLES } from "@/services/admin/staff-store-scope";
 import { db } from "@/lib/db";
+import { orderItems } from "@/storage/database/shared/schema";
 import { API_MESSAGES } from "@/lib/api-messages";
 import { WalletInsufficientError } from "@/services/promotions/money-rules";
+
+const ALLOWED_PUBLIC_ORDER_SOURCES = new Set(["web", "whatsapp", "direct"]);
+
+function clampOrderLimit(raw: string | null): number {
+  if (raw === null || raw.trim() === "") return 50;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 50;
+  return Math.min(100, Math.max(1, Math.trunc(parsed)));
+}
 
 export async function GET(request: Request) {
   try {
@@ -16,16 +27,23 @@ export async function GET(request: Request) {
     const status = searchParams.get("status") || undefined;
     const source = searchParams.get("source") || undefined;
     const search = searchParams.get("search") || undefined;
-    const limit = Number(searchParams.get("limit")) || 50;
+    const limit = clampOrderLimit(searchParams.get("limit"));
 
-    // 后台/POS员工仅可在授权角色与门店范围内拉取订单，并支持搜索与来源过滤
+    // 后台/POS员工仅可在授权角色、动态模块授权与门店范围内拉取订单
     if (user.staffId) {
       if (!STAFF_ORDER_READ_ROLES.has(user.role || "")) {
         throw new AuthError("Insufficient permissions", 403);
       }
+      if (user.role === "manager") {
+        const { managerMayUse } = await import("@/lib/admin-sections");
+        const { loadManagerGrant } = await import("@/services/admin/role-permissions-service");
+        if (!managerMayUse(await loadManagerGrant(), "/api/admin/orders")) {
+          throw new AuthError("Insufficient permissions", 403);
+        }
+      }
       const allowedStoreId = await resolveStaffStoreScope(user);
       const conditions: string[] = [];
-      const bindings: any[] = [];
+      const bindings: Array<string | number> = [];
 
       if (allowedStoreId) {
         conditions.push("store_id = ?");
@@ -46,22 +64,31 @@ export async function GET(request: Request) {
       }
 
       const whereClause = conditions.length > 0 ? "WHERE " + conditions.join(" AND ") : "";
-      
+
       const [rows] = await db.$client.execute(
         `SELECT * FROM orders ${whereClause} ORDER BY created_at DESC LIMIT ?`,
         [...bindings, String(limit)]
       );
 
-      const data = rows as Record<string, any>[];
-      const withItems = await Promise.all(
-        data.map(async (order) => {
-          const [items] = await db.$client.execute(
-            `SELECT * FROM order_items WHERE order_id = ?`,
-            [order.id]
-          );
-          return { ...order, items, order_items: items };
-        })
-      );
+      const data = (rows as Record<string, unknown>[]) || [];
+      const orderIds = data.map((order) => String(order.id ?? "")).filter(Boolean);
+      const itemsByOrderId = new Map<string, Array<typeof orderItems.$inferSelect>>();
+      if (orderIds.length > 0) {
+        const batchedItems = await db
+          .select()
+          .from(orderItems)
+          .where(inArray(orderItems.order_id, orderIds));
+        for (const item of batchedItems) {
+          const list = itemsByOrderId.get(item.order_id);
+          if (list) list.push(item);
+          else itemsByOrderId.set(item.order_id, [item]);
+        }
+      }
+
+      const withItems = data.map((order) => {
+        const items = itemsByOrderId.get(String(order.id ?? "")) ?? [];
+        return { ...order, items, order_items: items };
+      });
 
       return NextResponse.json(withItems);
     }
@@ -94,6 +121,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid order item" }, { status: 400 });
     }
 
+    const rawSource = typeof body.source === "string" ? body.source.trim().toLowerCase() : "";
+    const safeSource = ALLOWED_PUBLIC_ORDER_SOURCES.has(rawSource) ? rawSource : "web";
+
     const input = {
       user_id: user.id,
       items: mappedItems,
@@ -102,7 +132,7 @@ export async function POST(request: Request) {
       buyer_phone: buyerPhone,
       payment_method: paymentMethod,
       coupon_code: couponCode,
-      source: body.source === "pos" ? "web" : body.source,
+      source: safeSource,
       delivery_zone_id: body.delivery_zone_id,
       shipping_cost: body.shipping_cost,
       delivery_date: body.delivery_date,

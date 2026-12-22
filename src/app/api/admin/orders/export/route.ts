@@ -5,6 +5,7 @@ import { IS_DEMO_MODE } from "@/config/constants";
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import { logActionSafely } from "@/services/admin/audit-service";
+import { API_MESSAGES } from "@/lib/api-messages";
 import { ORDER_VIEWS } from "@/services/admin/orders-service";
 
 const ORDER_EXPORT_HEADERS = [
@@ -62,6 +63,13 @@ export async function GET(request: NextRequest) {
     const view = searchParams.get("view") || "";
     const dateFrom = searchParams.get("date_from") || "";
     const dateTo = searchParams.get("date_to") || "";
+    const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+    if (dateFrom && !isoDatePattern.test(dateFrom)) {
+      return NextResponse.json({ error: API_MESSAGES.invalidDateFromFormat }, { status: 400 });
+    }
+    if (dateTo && !isoDatePattern.test(dateTo)) {
+      return NextResponse.json({ error: API_MESSAGES.invalidDateToFormat }, { status: 400 });
+    }
 
     await logActionSafely({
       userId: user.id,

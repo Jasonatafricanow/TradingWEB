@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-/** GET 同样支持（便于浏览器调试 + ?key= 传参） */
+/** GET 同样支持（仅通过 x-cron-secret 或 Authorization: Bearer 请求头鉴权） */
 export async function GET(request: NextRequest) {
   return POST(request);
 }

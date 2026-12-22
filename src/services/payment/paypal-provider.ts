@@ -3,6 +3,7 @@
  */
 import { Buffer } from "buffer"
 import type { VerifyPaymentResult } from "./payment-service"
+import { isValidProviderPaymentId } from "./payment-validation"
 
 interface PaymentItem {
   name: string
@@ -262,9 +263,12 @@ export class PayPalProvider {
   }
 
   async verifyPayment(paymentId: string): Promise<VerifyPaymentResult> {
+    if (!isValidProviderPaymentId(paymentId)) {
+      return { success: false, status: "failed", message: "Invalid PayPal payment ID" }
+    }
     try {
       const accessToken = await this.getAccessToken()
-      const res = await fetch(`${this.baseUrl}/v2/checkout/orders/${paymentId}`, {
+      const res = await fetch(`${this.baseUrl}/v2/checkout/orders/${encodeURIComponent(paymentId)}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       })
       const data = (await res.json()) as PayPalOrderPayload
@@ -287,9 +291,12 @@ export class PayPalProvider {
   }
 
   async capturePayment(paymentId: string): Promise<VerifyPaymentResult> {
+    if (!isValidProviderPaymentId(paymentId)) {
+      return { success: false, status: "failed", message: "Invalid PayPal payment ID" }
+    }
     try {
       const accessToken = await this.getAccessToken()
-      const res = await fetch(`${this.baseUrl}/v2/checkout/orders/${paymentId}/capture`, {
+      const res = await fetch(`${this.baseUrl}/v2/checkout/orders/${encodeURIComponent(paymentId)}/capture`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -323,11 +330,14 @@ export class PayPalProvider {
    * 不是订单 ID。需要先查 capture → 拿 related_ids.order_id → 回查 order 取 reference_id。
    */
   async getCaptureById(captureId: string): Promise<VerifyPaymentResult> {
+    if (!isValidProviderPaymentId(captureId)) {
+      return { success: false, status: "failed", message: "Invalid PayPal capture ID" }
+    }
     try {
       const accessToken = await this.getAccessToken();
 
       // 1. 查询 capture
-      const capRes = await fetch(`${this.baseUrl}/v2/payments/captures/${captureId}`, {
+      const capRes = await fetch(`${this.baseUrl}/v2/payments/captures/${encodeURIComponent(captureId)}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
       const capture = (await capRes.json()) as PayPalCapturePayload & { message?: string };
@@ -346,9 +356,9 @@ export class PayPalProvider {
 
       // 3. 回查 order 拿 reference_id（我们的 order.id）
       let referenceOrderId: string | undefined;
-      if (paypalOrderId) {
+      if (paypalOrderId && isValidProviderPaymentId(paypalOrderId)) {
         try {
-          const orderRes = await fetch(`${this.baseUrl}/v2/checkout/orders/${paypalOrderId}`, {
+          const orderRes = await fetch(`${this.baseUrl}/v2/checkout/orders/${encodeURIComponent(paypalOrderId)}`, {
             headers: { Authorization: `Bearer ${accessToken}` },
           });
           if (orderRes.ok) {
@@ -394,6 +404,9 @@ export class PayPalProvider {
   }
 
   async getRefundById(refundId: string): Promise<{ id: string; localRefundId: string; status: string; amount: string; currency: string }> {
+    if (!isValidProviderPaymentId(refundId)) {
+      throw new Error("Invalid PayPal refund ID");
+    }
     const accessToken = await this.getAccessToken();
     const response = await fetch(`${this.baseUrl}/v2/payments/refunds/${encodeURIComponent(refundId)}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -405,10 +418,13 @@ export class PayPalProvider {
   }
 
   async refund(params: { paymentId: string; amount: number; reason?: string; currency: string; refundId: string }): Promise<RefundResult> {
+    if (!isValidProviderPaymentId(params.paymentId)) {
+      return { success: false, message: "Invalid PayPal capture ID" }
+    }
     try {
       const accessToken = await this.getAccessToken()
       const res = await fetch(
-        `${this.baseUrl}/v2/payments/captures/${params.paymentId}/refund`,
+        `${this.baseUrl}/v2/payments/captures/${encodeURIComponent(params.paymentId)}/refund`,
         {
           method: "POST",
           headers: {

@@ -223,6 +223,7 @@ describe("Audit Round 2 — P1 & P2 & Security fixes", () => {
       const lookup = {
         findStaffStoreId: async (staffId: string) =>
           staffId === "st-a" ? "store-a" : staffId === "st-hq" ? null : undefined,
+        loadManagerGrant: async () => ({ all: false, sections: ["orders" as const] }),
       };
 
       // Owner allowed even as regular customer

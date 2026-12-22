@@ -1,15 +1,21 @@
 import type { NextConfig } from 'next';
 
+const allowedImageHosts = [
+  'cdn.shopify.com',
+  'images.unsplash.com',
+  ...(process.env.IMAGE_ALLOWED_HOSTS || '').split(','),
+]
+  .map((hostname) => hostname.trim())
+  .filter(Boolean);
+
 const nextConfig: NextConfig = {
   allowedDevOrigins: ['*.dev.coze.site'],
   images: {
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: '*',
-        pathname: '/**',
-      },
-    ],
+    remotePatterns: allowedImageHosts.map((hostname) => ({
+      protocol: 'https',
+      hostname,
+      pathname: '/**',
+    })),
   },
   webpack: (config, { isServer }) => {
     if (!isServer) {

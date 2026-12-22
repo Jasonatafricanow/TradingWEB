@@ -7,18 +7,15 @@ function sameSecret(left: string, right: string): boolean {
 }
 
 /**
- * Shared CRON_SECRET check. Prefer the `x-cron-secret` or `Authorization:
- * Bearer` header; `?key=` is still accepted for existing schedulers but ends
- * up in access logs, so new jobs should not use it.
+ * Shared CRON_SECRET check (header-only).
+ * Accepts `x-cron-secret` or `Authorization: Bearer <secret>`.
+ * Query-string `?key=` authentication is disallowed so secrets never leak into URLs or access logs.
  */
 export function isAuthorizedCronRequest(request: Request): boolean {
   const expected = process.env.CRON_SECRET
   if (!expected) return false
   const authorization = request.headers.get("authorization")
   const bearer = authorization?.startsWith("Bearer ") ? authorization.slice(7) : null
-  const provided =
-    request.headers.get("x-cron-secret") ||
-    bearer ||
-    new URL(request.url).searchParams.get("key")
+  const provided = request.headers.get("x-cron-secret") || bearer
   return Boolean(provided && sameSecret(provided, expected))
 }

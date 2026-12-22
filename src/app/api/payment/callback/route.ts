@@ -3,7 +3,7 @@ import { getPaymentProvider, type PaymentProviderType } from "@/services/payment
 import type { PayPalProvider } from "@/services/payment/paypal-provider";
 import type { StripeProvider } from "@/services/payment/stripe-provider";
 import { getOrder, markOrderPaidIfNotAlready } from "@/services/orders/order-service";
-import { assertPaymentMatchesOrder } from "@/services/payment/payment-validation";
+import { assertPaymentMatchesOrder, isValidProviderPaymentId } from "@/services/payment/payment-validation";
 
 function redirect(path: string, base: string) {
   return NextResponse.redirect(new URL(path, process.env.NEXT_PUBLIC_SITE_URL || base));
@@ -27,19 +27,33 @@ export async function GET(request: NextRequest) {
       return redirect("/orders?payment=error", request.url);
     }
 
+    const encodedOrderId = encodeURIComponent(orderId);
+
     // 查询订单（不校验 user_id，因为回调无 auth header）
     const order = await getOrder(orderId);
     if (!order) {
-      return redirect(`/orders?payment=error&reason=not_found&order_id=${orderId}`, request.url);
+      return redirect(`/orders?payment=error&reason=not_found&order_id=${encodedOrderId}`, request.url);
     }
 
     // 幂等：已支付直接跳成功
     if (order.payment_status === "paid") {
-      return redirect(`/orders?payment=success&order_id=${orderId}`, request.url);
+      return redirect(`/orders?payment=success&order_id=${encodedOrderId}`, request.url);
+    }
+
+    if (!paymentId || !isValidProviderPaymentId(paymentId)) {
+      console.warn("[callback] Invalid paymentId format:", { provider, orderId });
+      return redirect(`/orders?payment=error&reason=invalid_payment_id&order_id=${encodedOrderId}`, request.url);
+    }
+
+    // Where the unpaid order already stores an expected provider checkout/order ID,
+    // verify paymentId matches it before invoking any provider API.
+    if (order.payment_id && order.payment_id !== paymentId) {
+      console.warn("[callback] Provider paymentId mismatch against order.payment_id:", { provider, orderId });
+      return redirect(`/orders?payment=error&reason=payment_id_mismatch&order_id=${encodedOrderId}`, request.url);
     }
 
     // ── PayPal ──
-    if (provider === "paypal" && paymentId) {
+    if (provider === "paypal") {
       const clientId = process.env.PAYPAL_CLIENT_ID;
       const clientSecret = process.env.PAYPAL_CLIENT_SECRET;
       if (clientId && clientSecret) {
@@ -60,7 +74,7 @@ export async function GET(request: NextRequest) {
 
           if (!check.ok) {
             console.warn("[callback] PayPal mismatch:", check.reason, check.detail, { orderId, paymentId });
-            return redirect(`/orders?payment=error&reason=${check.reason}&order_id=${orderId}`, request.url);
+            return redirect(`/orders?payment=error&reason=${encodeURIComponent(check.reason)}&order_id=${encodedOrderId}`, request.url);
           }
 
           // 原子翻转：并发 callback/webhook 只有第一个成功
@@ -70,16 +84,16 @@ export async function GET(request: NextRequest) {
             external_payment_confirmed: true,
           });
           if (finalized.conflict) {
-            return redirect(`/orders?payment=error&reason=payment_conflict&order_id=${orderId}`, request.url);
+            return redirect(`/orders?payment=error&reason=payment_conflict&order_id=${encodedOrderId}`, request.url);
           }
 
-          return redirect(`/orders?payment=success&order_id=${orderId}`, request.url);
+          return redirect(`/orders?payment=success&order_id=${encodedOrderId}`, request.url);
         }
       }
     }
 
     // ── Stripe ──
-    if (provider === "stripe" && paymentId) {
+    if (provider === "stripe") {
       const publicKey = process.env.STRIPE_PUBLIC_KEY;
       const secretKey = process.env.STRIPE_SECRET_KEY;
       if (publicKey && secretKey) {
@@ -96,7 +110,7 @@ export async function GET(request: NextRequest) {
 
           if (!check.ok) {
             console.warn("[callback] Stripe mismatch:", check.reason, check.detail, { orderId, paymentId });
-            return redirect(`/orders?payment=error&reason=${check.reason}&order_id=${orderId}`, request.url);
+            return redirect(`/orders?payment=error&reason=${encodeURIComponent(check.reason)}&order_id=${encodedOrderId}`, request.url);
           }
 
           // 原子翻转：并发 callback/webhook 只有第一个成功
@@ -106,15 +120,15 @@ export async function GET(request: NextRequest) {
             external_payment_confirmed: true,
           });
           if (finalized.conflict) {
-            return redirect(`/orders?payment=error&reason=payment_conflict&order_id=${orderId}`, request.url);
+            return redirect(`/orders?payment=error&reason=payment_conflict&order_id=${encodedOrderId}`, request.url);
           }
 
-          return redirect(`/orders?payment=success&order_id=${orderId}`, request.url);
+          return redirect(`/orders?payment=success&order_id=${encodedOrderId}`, request.url);
         }
       }
     }
 
-    return redirect(`/orders?payment=error&order_id=${orderId}`, request.url);
+    return redirect(`/orders?payment=error&order_id=${encodedOrderId}`, request.url);
   } catch (err) {
     console.error("[callback] unhandled error:", err);
     return redirect("/orders?payment=error", request.url);

@@ -3,7 +3,7 @@ import { posTransaction } from "./pos-idempotency-service";
 import { PayPalProvider } from "@/services/payment/paypal-provider";
 import { StripeProvider } from "@/services/payment/stripe-provider";
 import { db } from '@/lib/db';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import {
   orderItems,
   orders,
@@ -384,7 +384,21 @@ export async function submitPayPalRefund(
       throw new AuthError('Access denied for this store refund', 403);
     }
     if (![RefundStatus.Approved, RefundStatus.Returned].includes(refund.status as typeof RefundStatus.Approved)) throw new PosApiError('INVALID_REFUND_STATE', 'Refund must be approved and not already submitted', 409);
-    if (parseMoneyToCents(refund.amount) <= 0 || parseMoneyToCents(refund.amount) + parseMoneyToCents(order.refunded_total || '0.00') > parseMoneyToCents(order.total_amount)) throw new PosApiError('REFUND_EXCEEDS_TOTAL', 'Invalid remaining refund amount', 409);
+    const otherInFlight = await tx
+      .select({ id: refunds.id, amount: refunds.amount, status: refunds.status })
+      .from(refunds)
+      .where(and(
+        eq(refunds.order_id, order.id),
+        ne(refunds.id, refundId),
+        inArray(refunds.status, ['processing', RefundStatus.Approved, RefundStatus.Returned]),
+      ))
+      .for('update')
+      .limit(500);
+    const otherCommittedCents = (otherInFlight ?? [])
+      .filter((row) => row.id !== refundId && (row.status === 'processing' || row.status === RefundStatus.Approved || row.status === RefundStatus.Returned))
+      .reduce((sum, row) => sum + parseMoneyToCents(row.amount), 0);
+    const refundCents = parseMoneyToCents(refund.amount);
+    if (refundCents <= 0 || refundCents + parseMoneyToCents(order.refunded_total || '0.00') + otherCommittedCents > parseMoneyToCents(order.total_amount)) throw new PosApiError('REFUND_EXCEEDS_TOTAL', 'Invalid remaining refund amount', 409);
     await tx.update(refunds).set({ status: 'processing', processed_by: userId, processed_at: new Date() }).where(eq(refunds.id, refundId));
     await logAction({ userId, action: 'refund.payout_submit', entityType: 'refund', entityId: refundId,
       details: { order_id: order.id, order_no: order.order_no, amount: refund.amount, currency: order.currency || 'USD' } }, tx);
@@ -428,7 +442,21 @@ export async function submitStripeRefund(
     if (![RefundStatus.Approved, RefundStatus.Returned].includes(refund.status as typeof RefundStatus.Approved)) {
       throw new PosApiError('INVALID_REFUND_STATE', 'Refund must be approved and not already submitted', 409);
     }
-    if (parseMoneyToCents(refund.amount) <= 0 || parseMoneyToCents(refund.amount) + parseMoneyToCents(order.refunded_total || '0.00') > parseMoneyToCents(order.total_amount)) {
+    const otherInFlight = await tx
+      .select({ id: refunds.id, amount: refunds.amount, status: refunds.status })
+      .from(refunds)
+      .where(and(
+        eq(refunds.order_id, order.id),
+        ne(refunds.id, refundId),
+        inArray(refunds.status, ['processing', RefundStatus.Approved, RefundStatus.Returned]),
+      ))
+      .for('update')
+      .limit(500);
+    const otherCommittedCents = (otherInFlight ?? [])
+      .filter((row) => row.id !== refundId && (row.status === 'processing' || row.status === RefundStatus.Approved || row.status === RefundStatus.Returned))
+      .reduce((sum, row) => sum + parseMoneyToCents(row.amount), 0);
+    const refundCents = parseMoneyToCents(refund.amount);
+    if (refundCents <= 0 || refundCents + parseMoneyToCents(order.refunded_total || '0.00') + otherCommittedCents > parseMoneyToCents(order.total_amount)) {
       throw new PosApiError('REFUND_EXCEEDS_TOTAL', 'Invalid remaining refund amount', 409);
     }
     await tx.update(refunds).set({ status: 'processing', processed_by: userId, processed_at: new Date() }).where(eq(refunds.id, refundId));
@@ -444,6 +472,7 @@ export async function submitStripeRefund(
   const result = await provider.refund({
     paymentId: prepared.order.payment_id!,
     amount: Number(prepared.refund.amount),
+    refundId,
   });
   if (!result.success || !result.refundId) {
     throw new PosApiError('REFUND_PENDING_VERIFICATION', result.message || 'Stripe refund requires reconciliation; do not resubmit', 409);

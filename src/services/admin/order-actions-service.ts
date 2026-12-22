@@ -1,6 +1,6 @@
 import { db } from '@/lib/db';
-import { and, eq, desc, isNull, ne, or } from 'drizzle-orm';
-import { orders, shipments } from '@/storage/database/shared/schema';
+import { and, eq, desc, inArray, isNull, ne, or } from 'drizzle-orm';
+import { orders, refunds, shipments } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 import { markOrderPaidIfNotAlready } from '@/services/orders/order-service';
 import { restoreInventoryForOrder } from '@/services/orders/order-stock-service';
@@ -87,47 +87,45 @@ export async function markPaidAction(orderId: string, operator: Operator) {
   return { order: finalized.order, changed: true };
 }
 
-/** 取消订单;已扣库存则幂等回补 */
+const ACTIVE_CANCEL_BLOCKING_REFUND_STATUSES = ['pending', 'approved', 'returned', 'processing', 'completed'] as const;
+
+/** 取消订单;在单一 FOR UPDATE 事务内校验活跃退款、翻转状态并回补钱包，提交后幂等回补库存 */
 export async function cancelAction(orderId: string, operator: Operator, reason?: string) {
-  const order = await getOrderRowInScope(orderId, operator);
-  if (order.status === 'cancelled') return { order, changed: false };
-  if (order.fulfillment_status === 'fulfilled' || order.status === 'delivering' || order.status === 'delivered') {
-    throw new OrderActionError('已发货/配送中/已送达订单不能直接取消,请走退款流程', 409);
-  }
+  const txResult = await db.transaction(async (tx) => {
+    const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update').limit(1);
+    if (!order) throw new OrderActionError('Order not found', 404);
+    if (operator.allowedStoreId && String(order.store_id || '') !== operator.allowedStoreId) {
+      throw new AuthError('Access denied for this store order', 403);
+    }
+    if (order.status === 'cancelled') return { order, changed: false as const };
+    if (order.fulfillment_status === 'fulfilled' || order.status === 'delivering' || order.status === 'delivered') {
+      throw new OrderActionError('已发货/配送中/已送达订单不能直接取消,请走退款流程', 409);
+    }
 
-  const externalCents = parseMoneyToCents(String(order.total_amount ?? '0.00'));
-  const walletCents = parseMoneyToCents(String(order.wallet_amount ?? '0.00'));
-  const refundedCents = parseMoneyToCents(String(order.refunded_total ?? '0.00'));
-  const isWalletOnlyPaid = order.payment_status === 'paid' && externalCents === 0 && walletCents > 0;
-  if (isWalletOnlyPaid && refundedCents > 0) {
-    throw new OrderActionError('订单已有退款记录,请通过退款流程处理', 409);
-  }
+    const externalCents = parseMoneyToCents(String(order.total_amount ?? '0.00'));
+    const walletCents = parseMoneyToCents(String(order.wallet_amount ?? '0.00'));
+    const refundedCents = parseMoneyToCents(String(order.refunded_total ?? '0.00'));
+    const isWalletOnlyPaid = order.payment_status === 'paid' && externalCents === 0 && walletCents > 0;
+    if (isWalletOnlyPaid && refundedCents > 0) {
+      throw new OrderActionError('订单已有退款记录,请通过退款流程处理', 409);
+    }
 
-  const cancelled = await db.update(orders).set({ status: 'cancelled', updated_at: new Date() })
-    .where(and(
-      eq(orders.id, orderId),
-      or(isNull(orders.status), and(ne(orders.status, 'cancelled'), ne(orders.status, 'delivering'), ne(orders.status, 'delivered'))),
-      or(isNull(orders.fulfillment_status), ne(orders.fulfillment_status, 'fulfilled')),
-    ));
-  if (changedRows(cancelled) < 1) return { order: await getOrderRow(orderId), changed: false };
+    const [activeRefund] = await tx
+      .select({ id: refunds.id, status: refunds.status })
+      .from(refunds)
+      .where(and(
+        eq(refunds.order_id, orderId),
+        inArray(refunds.status, [...ACTIVE_CANCEL_BLOCKING_REFUND_STATUSES]),
+      ))
+      .for('update')
+      .limit(1);
+    if (activeRefund) {
+      throw new OrderActionError('订单已有活跃退款记录,请通过退款流程处理', 409);
+    }
 
-  try {
-    await restoreInventoryForOrder(orderId, { operatorId: operator.id, reason: '订单取消回补库存' });
-  } catch (e) {
-    console.error('[order-actions] restore inventory failed:', e);
-  }
-
-  // An unpaid order gives its wallet share back; a 100% wallet-paid unfulfilled order
-  // (no external payment captured) also restores wallet funds so they are never trapped.
-  if (order.payment_status !== 'paid') {
-    const programs = await getProgramSettings();
-    await db.transaction((tx) => restoreWalletForOrder(orderId, tx, {
-      graceDays: programs.wallet.restoreGraceDays,
-      reason: `cancelled by staff ${operator.id ?? ''}`.trim(),
-    }));
-  } else if (isWalletOnlyPaid) {
-    const programs = await getProgramSettings();
-    await db.transaction(async (tx) => {
+    const now = new Date();
+    if (isWalletOnlyPaid) {
+      const programs = await getProgramSettings(tx);
       await restoreWalletForOrder(orderId, tx, {
         graceDays: programs.wallet.restoreGraceDays,
         reason: `cancelled wallet order by staff ${operator.id ?? ''}`.trim(),
@@ -139,12 +137,42 @@ export async function cancelAction(orderId: string, operator: Operator, reason?:
         full: true,
       }, tx);
       await tx.update(orders).set({
+        status: 'cancelled',
         payment_status: 'refunded',
         financial_status: 'refunded',
         refunded_total: formatCents(walletCents),
-        updated_at: new Date(),
+        updated_at: now,
       }).where(eq(orders.id, orderId));
-    });
+    } else {
+      const cancelled = await tx.update(orders).set({ status: 'cancelled', updated_at: now })
+        .where(and(
+          eq(orders.id, orderId),
+          or(isNull(orders.status), and(ne(orders.status, 'cancelled'), ne(orders.status, 'delivering'), ne(orders.status, 'delivered'))),
+          or(isNull(orders.fulfillment_status), ne(orders.fulfillment_status, 'fulfilled')),
+        ));
+      if (changedRows(cancelled) < 1) return { order, changed: false as const };
+
+      if (order.payment_status !== 'paid') {
+        const programs = await getProgramSettings(tx);
+        await restoreWalletForOrder(orderId, tx, {
+          graceDays: programs.wallet.restoreGraceDays,
+          reason: `cancelled by staff ${operator.id ?? ''}`.trim(),
+        });
+      }
+    }
+
+    return { order, changed: true as const };
+  });
+
+  if (!txResult.changed) {
+    return { order: txResult.order, changed: false };
+  }
+
+  const order = txResult.order;
+  try {
+    await restoreInventoryForOrder(orderId, { operatorId: operator.id, reason: '订单取消回补库存' });
+  } catch (e) {
+    console.error('[order-actions] restore inventory failed:', e);
   }
 
   await addOrderTimeline({

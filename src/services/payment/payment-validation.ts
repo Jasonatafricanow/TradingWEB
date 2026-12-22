@@ -6,6 +6,13 @@
  */
 import type { VerifyPaymentResult } from "./payment-service"
 
+/** Strict allowlist for PayPal/Stripe provider payment, capture, session, and refund IDs. */
+export const PROVIDER_PAYMENT_ID_REGEX = /^[A-Za-z0-9_-]{8,128}$/
+
+export function isValidProviderPaymentId(value: unknown): value is string {
+  return typeof value === "string" && PROVIDER_PAYMENT_ID_REGEX.test(value)
+}
+
 /** 可被校验的订单最小字段集 */
 export interface ValidatableOrder {
   id: string

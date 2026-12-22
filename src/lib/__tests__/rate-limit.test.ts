@@ -1,11 +1,12 @@
 import { afterEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { getClientIp } from "../rate-limit"
+import { checkClientRateLimit, checkRateLimit, getClientIp, resetRateLimitStore } from "../rate-limit"
 
 const originalTrustProxyHeaders = process.env.TRUST_PROXY_HEADERS
 const originalTrustProxyHops = process.env.TRUST_PROXY_HOPS
 
 function restoreEnv() {
+  resetRateLimitStore()
   if (originalTrustProxyHeaders === undefined) {
     delete process.env.TRUST_PROXY_HEADERS
   } else {
@@ -61,5 +62,47 @@ describe("getClientIp", () => {
 
     process.env.TRUST_PROXY_HOPS = "2"
     assert.strictEqual(getClientIp(request), "203.0.113.10")
+  })
+
+  it("rejects non-IP garbage values in proxy headers", () => {
+    process.env.TRUST_PROXY_HEADERS = "true"
+    const request = new Request("http://localhost/api/test", {
+      headers: {
+        "x-real-ip": "not-an-ip",
+        "x-forwarded-for": "evil/../../etc",
+      },
+    })
+    assert.strictEqual(getClientIp(request), "unknown")
+  })
+
+  it("avoids collapsing all users onto a tiny unknown bucket when TRUST_PROXY_HEADERS is unset", () => {
+    delete process.env.TRUST_PROXY_HEADERS
+    for (let i = 0; i < 15; i++) {
+      const res = checkRateLimit("route:unknown", { windowMs: 60_000, max: 10 })
+      assert.strictEqual(res.allowed, true)
+    }
+
+    // Distinct users/accounts do not lock each other out via checkClientRateLimit
+    for (let i = 0; i < 2; i++) {
+      const a = checkClientRateLimit(
+        new Request("http://localhost/api/test", { headers: { "user-agent": "BrowserA/1.0" } }),
+        "demo-scope",
+        { windowMs: 60_000, max: 2 },
+      )
+      assert.strictEqual(a.allowed, true)
+    }
+    const blockedA = checkClientRateLimit(
+      new Request("http://localhost/api/test", { headers: { "user-agent": "BrowserA/1.0" } }),
+      "demo-scope",
+      { windowMs: 60_000, max: 2 },
+    )
+    assert.strictEqual(blockedA.allowed, false)
+
+    const allowedB = checkClientRateLimit(
+      new Request("http://localhost/api/test", { headers: { "user-agent": "BrowserB/2.0" } }),
+      "demo-scope",
+      { windowMs: 60_000, max: 2 },
+    )
+    assert.strictEqual(allowedB.allowed, true)
   })
 })
