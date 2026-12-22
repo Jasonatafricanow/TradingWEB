@@ -25,6 +25,8 @@ const eslintConfig = defineConfig([
   {
     rules: {
       'react-hooks/set-state-in-effect': 'off',
+      'no-empty': 'warn',
+      'no-useless-catch': 'warn',
       '@typescript-eslint/no-explicit-any': 'warn',
       'react/no-unescaped-entities': 'warn',
       'no-restricted-syntax': ['error', ...syntaxRules],

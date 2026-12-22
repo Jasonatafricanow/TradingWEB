@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "baselineCommit": "29db15883ad740a3cc692798442bad0609ccbfb3",
+  "baselineCommit": "0a1530ca6acc366f647a2cfcdf11bd33b425ff01",
   "roots": ["src"],
   "excludes": ["src/i18n", "src/lib/demo"]
 }

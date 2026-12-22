@@ -44,7 +44,8 @@ jobs:
       - run: pnpm test
       - run: pnpm test:node
       - run: pnpm ts-check
-      - run: pnpm lint:build
+      - run: pnpm lint:baseline
+      - run: pnpm knip:check
       - run: pnpm i18n:check
       - name: Replay migrations in disposable CI database
         run: pnpm exec drizzle-kit migrate

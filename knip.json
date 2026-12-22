@@ -1,0 +1,18 @@
+{
+  "$schema": "https://unpkg.com/knip@5.88.1/schema.json",
+  "entry": [
+    "src/server.ts",
+    "ecosystem.config.js",
+    "open-next.config.ts",
+    "scripts/**/*.ts",
+    "scripts/check-eslint-baseline.mjs",
+    "scripts/check-knip-baseline.mjs"
+  ],
+  "ignoreDependencies": [
+    "postcss",
+    "@opennextjs/cloudflare",
+    "shadcn",
+    "tsup",
+    "wrangler"
+  ]
+}
