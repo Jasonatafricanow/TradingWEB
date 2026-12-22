@@ -146,3 +146,5 @@ source-html/
 !scripts/write-build-info.mjs
 
 !scripts/build.mjs
+!scripts/check-eslint-baseline.mjs
+!scripts/check-knip-baseline.mjs
