@@ -4,25 +4,21 @@ import { conversations, messages } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 
 export async function getOrCreateConversation(userId: string, title?: string) {
-  try {
-    let [conv] = await db.select().from(conversations)
-      .where(eq(conversations.user_id, userId)).limit(1);
+  let [conv] = await db.select().from(conversations)
+    .where(eq(conversations.user_id, userId)).limit(1);
 
-    if (!conv) {
-      const id = randomUUID();
-      await db.insert(conversations).values({
-        id,
-        user_id: userId,
-        title: title || 'Chat',
-        status: 'active',
-      } );
-      [conv] = await db.select().from(conversations).where(eq(conversations.id, id)).limit(1);
-    }
-
-    return conv;
-  } catch (error) {
-    throw error;
+  if (!conv) {
+    const id = randomUUID();
+    await db.insert(conversations).values({
+      id,
+      user_id: userId,
+      title: title || 'Chat',
+      status: 'active',
+    } );
+    [conv] = await db.select().from(conversations).where(eq(conversations.id, id)).limit(1);
   }
+
+  return conv;
 }
 
 export async function getMessages(conversationId: string) {
@@ -37,38 +33,26 @@ export async function getMessages(conversationId: string) {
 }
 
 export async function createMessage(conversationId: string, role: string, content: string, metadata?: unknown) {
-  try {
-    const id = randomUUID();
-    await db.insert(messages).values({
-      id,
-      conversation_id: conversationId,
-      role,
-      content,
-      metadata: metadata || null,
-    } );
-    const [data] = await db.select().from(messages).where(eq(messages.id, id)).limit(1);
-    return data;
-  } catch (error) {
-    throw error;
-  }
+  const id = randomUUID();
+  await db.insert(messages).values({
+    id,
+    conversation_id: conversationId,
+    role,
+    content,
+    metadata: metadata || null,
+  } );
+  const [data] = await db.select().from(messages).where(eq(messages.id, id)).limit(1);
+  return data;
 }
 
 export async function markConversationRead(conversationId: string) {
-  try {
-    await db.update(conversations).set({ status: 'active' } )
-      .where(eq(conversations.id, conversationId));
-  } catch (error) {
-    throw error;
-  }
+  await db.update(conversations).set({ status: 'active' } )
+    .where(eq(conversations.id, conversationId));
 }
 
 export async function closeConversation(conversationId: string) {
-  try {
-    await db.update(conversations).set({ status: 'closed' } )
-      .where(eq(conversations.id, conversationId));
-  } catch (error) {
-    throw error;
-  }
+  await db.update(conversations).set({ status: 'closed' } )
+    .where(eq(conversations.id, conversationId));
 }
 
 export async function aiReply(data: { conversation_id: string; content: string; metadata?: unknown }) {

@@ -43,33 +43,29 @@ export async function createReview(input: {
     demoSubmitted.unshift(row);
     return row;
   }
-  try {
-    const [product] = await db.select({ id: products.id }).from(products)
-      .where(and(eq(products.id, input.product_id), eq(products.status, 'active')))
-      .limit(1);
-    if (!product) {
-      throw new Error('Product not found');
-    }
-
-    const [existingReview] = await db.select({ id: productReviews.id }).from(productReviews)
-      .where(and(eq(productReviews.product_id, input.product_id), eq(productReviews.user_id, input.user_id)))
-      .limit(1);
-    if (existingReview) {
-      throw new Error('You have already reviewed this product');
-    }
-
-    const id = randomUUID();
-    await db.insert(productReviews).values({
-      id,
-      ...input,
-      is_verified: input.is_verified ?? false,
-      is_approved: false,
-    });
-    const [data] = await db.select().from(productReviews).where(eq(productReviews.id, id)).limit(1);
-    return data;
-  } catch (error) {
-    throw error;
+  const [product] = await db.select({ id: products.id }).from(products)
+    .where(and(eq(products.id, input.product_id), eq(products.status, 'active')))
+    .limit(1);
+  if (!product) {
+    throw new Error('Product not found');
   }
+
+  const [existingReview] = await db.select({ id: productReviews.id }).from(productReviews)
+    .where(and(eq(productReviews.product_id, input.product_id), eq(productReviews.user_id, input.user_id)))
+    .limit(1);
+  if (existingReview) {
+    throw new Error('You have already reviewed this product');
+  }
+
+  const id = randomUUID();
+  await db.insert(productReviews).values({
+    id,
+    ...input,
+    is_verified: input.is_verified ?? false,
+    is_approved: false,
+  });
+  const [data] = await db.select().from(productReviews).where(eq(productReviews.id, id)).limit(1);
+  return data;
 }
 
 export async function listAllReviews(options: {
@@ -155,9 +151,5 @@ export async function approveReview(id: string, approved: boolean) {
 }
 
 export async function deleteReview(id: string) {
-  try {
-    await db.delete(productReviews).where(eq(productReviews.id, id));
-  } catch (error) {
-    throw error;
-  }
+  await db.delete(productReviews).where(eq(productReviews.id, id));
 }

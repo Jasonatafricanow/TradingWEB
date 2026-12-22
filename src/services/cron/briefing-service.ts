@@ -87,43 +87,39 @@ function localDate(date: Date) {
 }
 
 export async function generateWeeklyBriefing() {
-  try {
-    const startOfWeek = new Date();
-    startOfWeek.setDate(startOfWeek.getDate() - startOfWeek.getDay());
-    startOfWeek.setHours(0, 0, 0, 0);
-    const endOfWeek = new Date(startOfWeek);
-    endOfWeek.setDate(endOfWeek.getDate() + 7);
+  const startOfWeek = new Date();
+  startOfWeek.setDate(startOfWeek.getDate() - startOfWeek.getDay());
+  startOfWeek.setHours(0, 0, 0, 0);
+  const endOfWeek = new Date(startOfWeek);
+  endOfWeek.setDate(endOfWeek.getDate() + 7);
 
-    const [countRows, revRows, ratesSnap] = await Promise.all([
-      queryWithRetry<Record<string, unknown>[]>(
-        'SELECT COUNT(*) AS count FROM orders WHERE created_at >= ? AND created_at < ?',
-        [startOfWeek, endOfWeek]
-      ),
-      queryWithRetry<Array<{ currency?: string; total?: string | number }>>(
-        `SELECT COALESCE(NULLIF(UPPER(currency), ''), 'USD') AS currency,
-                COALESCE(SUM(${netOrderRevenueExpr()}), 0) AS total
-         FROM orders
-         WHERE created_at >= ? AND created_at < ? AND ${paidOrderCondition()}
-         GROUP BY COALESCE(NULLIF(UPPER(currency), ''), 'USD')`,
-        [startOfWeek, endOfWeek]
-      ),
-      getEffectiveExchangeRates(),
-    ]);
+  const [countRows, revRows, ratesSnap] = await Promise.all([
+    queryWithRetry<Record<string, unknown>[]>(
+      'SELECT COUNT(*) AS count FROM orders WHERE created_at >= ? AND created_at < ?',
+      [startOfWeek, endOfWeek]
+    ),
+    queryWithRetry<Array<{ currency?: string; total?: string | number }>>(
+      `SELECT COALESCE(NULLIF(UPPER(currency), ''), 'USD') AS currency,
+              COALESCE(SUM(${netOrderRevenueExpr()}), 0) AS total
+       FROM orders
+       WHERE created_at >= ? AND created_at < ? AND ${paidOrderCondition()}
+       GROUP BY COALESCE(NULLIF(UPPER(currency), ''), 'USD')`,
+      [startOfWeek, endOfWeek]
+    ),
+    getEffectiveExchangeRates(),
+  ]);
 
-    const ordersCount = Number(countRows[0]?.count || 0);
-    const revAgg = aggregateCurrencyAmounts(revRows || [], ratesSnap.rates);
+  const ordersCount = Number(countRows[0]?.count || 0);
+  const revAgg = aggregateCurrencyAmounts(revRows || [], ratesSnap.rates);
 
-    return {
-      weekStart: localDate(startOfWeek),
-      weekEnd: localDate(endOfWeek),
-      orders: ordersCount,
-      revenue: revAgg.usdTotal,
-      revenueByCurrency: revAgg.byCurrency,
-      baseCurrency: 'USD' as const,
-    };
-  } catch (error) {
-    throw error;
-  }
+  return {
+    weekStart: localDate(startOfWeek),
+    weekEnd: localDate(endOfWeek),
+    orders: ordersCount,
+    revenue: revAgg.usdTotal,
+    revenueByCurrency: revAgg.byCurrency,
+    baseCurrency: 'USD' as const,
+  };
 }
 
 export async function generateBriefing() {

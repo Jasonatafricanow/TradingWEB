@@ -220,109 +220,93 @@ export async function listStaff(storeId?: string | null) {
 }
 
 export async function getStaffById(id: string) {
-  try {
-    if (IS_DEMO_MODE) {
-      const item = MOCK_STAFF.find((s) => s.id === id);
-      return item ? toPublicStaff(item as unknown as Record<string, unknown>) : null;
-    }
-    const [data] = await db.select().from(staff).where(eq(staff.id, id)).limit(1);
-    return data ? toPublicStaff(data as unknown as Record<string, unknown>) : null;
-  } catch (error) {
-    throw error;
+  if (IS_DEMO_MODE) {
+    const item = MOCK_STAFF.find((s) => s.id === id);
+    return item ? toPublicStaff(item as unknown as Record<string, unknown>) : null;
   }
+  const [data] = await db.select().from(staff).where(eq(staff.id, id)).limit(1);
+  return data ? toPublicStaff(data as unknown as Record<string, unknown>) : null;
 }
 
 export async function createStaff(input: StaffInput) {
-  try {
-    if (IS_DEMO_MODE) {
-      const newStaff: StaffRecord = { id: `staff-${Date.now()}`, ...input, is_active: true, created_at: new Date().toISOString() };
-      MOCK_STAFF.unshift(newStaff);
-      return toPublicStaff(newStaff as unknown as Record<string, unknown>);
-    }
-    const [existing] = await db.select({ id: staff.id }).from(staff)
-      .where(eq(staff.email, input.email)).limit(1);
-    if (existing) throw new Error('该邮箱已被注册为员工');
-
-    const id = randomUUID();
-    // Security boundary: staff identity is never inferred from email.
-    // A staff row is unbound unless an administrator explicitly supplies
-    // an existing active user_id whose email matches this staff record.
-    const userId = await resolveExplicitStaffUserId(db, input);
-
-    await db.insert(staff).values({
-      id,
-      name: input.name,
-      email: input.email,
-      role: input.role || 'support',
-      phone: input.phone || null,
-      user_id: userId,
-      store_id: input.store_id ?? null,
-    });
-    const [data] = await db.select().from(staff).where(eq(staff.id, id)).limit(1);
-    return data ? toPublicStaff(data as unknown as Record<string, unknown>) : null;
-  } catch (error) {
-    throw error;
+  if (IS_DEMO_MODE) {
+    const newStaff: StaffRecord = { id: `staff-${Date.now()}`, ...input, is_active: true, created_at: new Date().toISOString() };
+    MOCK_STAFF.unshift(newStaff);
+    return toPublicStaff(newStaff as unknown as Record<string, unknown>);
   }
+  const [existing] = await db.select({ id: staff.id }).from(staff)
+    .where(eq(staff.email, input.email)).limit(1);
+  if (existing) throw new Error('该邮箱已被注册为员工');
+
+  const id = randomUUID();
+  // Security boundary: staff identity is never inferred from email.
+  // A staff row is unbound unless an administrator explicitly supplies
+  // an existing active user_id whose email matches this staff record.
+  const userId = await resolveExplicitStaffUserId(db, input);
+
+  await db.insert(staff).values({
+    id,
+    name: input.name,
+    email: input.email,
+    role: input.role || 'support',
+    phone: input.phone || null,
+    user_id: userId,
+    store_id: input.store_id ?? null,
+  });
+  const [data] = await db.select().from(staff).where(eq(staff.id, id)).limit(1);
+  return data ? toPublicStaff(data as unknown as Record<string, unknown>) : null;
 }
 
 export async function updateStaff(id: string, input: StaffUpdate) {
-  try {
-    if (IS_DEMO_MODE) {
-      const repository: StaffUpdateRepository = {
-        async findSecuritySnapshot(staffId) {
-          const item = MOCK_STAFF.find((entry) => entry.id === staffId);
-          if (!item) return null;
-          const record = item as unknown as Record<string, unknown>;
-          return {
-            ...record,
-            store_id: typeof record.store_id === 'string' ? record.store_id : null,
-            is_active: record.is_active !== false,
-            pos_enabled: record.pos_enabled === true,
-            pos_permissions: posPermissions(record.pos_permissions),
-          };
-        },
-        async update(staffId, values) {
-          const item = MOCK_STAFF.find((entry) => entry.id === staffId);
-          if (!item) throw new Error('Staff not found');
-          Object.assign(item, values);
-          return item as unknown as Record<string, unknown>;
-        },
-        async revokeActiveSessions() {},
-      };
-      return applyStaffUpdate(id, input, repository);
-    }
-    let normalizedInput = input;
-    if (input.user_id !== undefined && input.user_id !== null) {
-      const [targetRow] = await db.select({ email: staff.email }).from(staff).where(eq(staff.id, id)).limit(1);
-      if (!targetRow) throw new Error('Staff not found');
-      const resolvedUserId = await resolveExplicitStaffUserId(db, {
-        email: targetRow.email,
-        user_id: input.user_id,
-        excludeStaffId: id,
-      });
-      normalizedInput = { ...input, user_id: resolvedUserId };
-    }
-    return await db.transaction(async (tx) => applyStaffUpdate(id, normalizedInput, databaseRepository(tx)));
-  } catch (error) {
-    throw error;
+  if (IS_DEMO_MODE) {
+    const repository: StaffUpdateRepository = {
+      async findSecuritySnapshot(staffId) {
+        const item = MOCK_STAFF.find((entry) => entry.id === staffId);
+        if (!item) return null;
+        const record = item as unknown as Record<string, unknown>;
+        return {
+          ...record,
+          store_id: typeof record.store_id === 'string' ? record.store_id : null,
+          is_active: record.is_active !== false,
+          pos_enabled: record.pos_enabled === true,
+          pos_permissions: posPermissions(record.pos_permissions),
+        };
+      },
+      async update(staffId, values) {
+        const item = MOCK_STAFF.find((entry) => entry.id === staffId);
+        if (!item) throw new Error('Staff not found');
+        Object.assign(item, values);
+        return item as unknown as Record<string, unknown>;
+      },
+      async revokeActiveSessions() {},
+    };
+    return applyStaffUpdate(id, input, repository);
   }
+  let normalizedInput = input;
+  if (input.user_id !== undefined && input.user_id !== null) {
+    const [targetRow] = await db.select({ email: staff.email }).from(staff).where(eq(staff.id, id)).limit(1);
+    if (!targetRow) throw new Error('Staff not found');
+    const resolvedUserId = await resolveExplicitStaffUserId(db, {
+      email: targetRow.email,
+      user_id: input.user_id,
+      excludeStaffId: id,
+    });
+    normalizedInput = { ...input, user_id: resolvedUserId };
+  }
+  return await db.transaction(async (tx) => applyStaffUpdate(id, normalizedInput, databaseRepository(tx)));
 }
 
 export async function deleteStaff(id: string) {
-  try {
-    if (IS_DEMO_MODE) {
-      const idx = MOCK_STAFF.findIndex((s) => s.id === id);
-      if (idx !== -1) MOCK_STAFF.splice(idx, 1);
-      return;
-    }
-    await db.transaction(async (tx) => {
-      await tx.update(posOperatorSessions).set({ revoked_at: new Date() }).where(and(
-        eq(posOperatorSessions.staff_id, id),
-        isNull(posOperatorSessions.revoked_at),
-      ));
-      await tx.delete(staff).where(eq(staff.id, id));
-    });
-  } catch (error) {
-    throw error;
+  if (IS_DEMO_MODE) {
+    const idx = MOCK_STAFF.findIndex((s) => s.id === id);
+    if (idx !== -1) MOCK_STAFF.splice(idx, 1);
+    return;
   }
+  await db.transaction(async (tx) => {
+    await tx.update(posOperatorSessions).set({ revoked_at: new Date() }).where(and(
+      eq(posOperatorSessions.staff_id, id),
+      isNull(posOperatorSessions.revoked_at),
+    ));
+    await tx.delete(staff).where(eq(staff.id, id));
+  });
 }

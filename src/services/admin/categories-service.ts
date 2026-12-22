@@ -87,86 +87,74 @@ export async function listCategories() {
 }
 
 export async function createCategory(input: CategoryInput) {
-  try {
-    if (!input || typeof input !== "object" || Array.isArray(input)) {
-      throw new ValidationError("Invalid category payload");
-    }
-    const name = cleanRequiredText(input.name, "name");
-    const type = cleanRequiredText(input.type, "type");
-    const id = randomUUID();
-    await db.insert(categories).values({
-      id,
-      name,
-      name_en: cleanOptionalText(input.name_en),
-      name_ja: cleanOptionalText(input.name_ja),
-      name_es: cleanOptionalText(input.name_es),
-      type,
-      icon: cleanOptionalText(input.icon),
-      is_active: input.is_active !== undefined ? Boolean(input.is_active) : true,
-      sort_order: input.sort_order !== undefined ? parseInt(String(input.sort_order), 10) || 0 : 0,
-    });
-    const [data] = await db.select().from(categories).where(eq(categories.id, id)).limit(1);
-    return data;
-  } catch (error) {
-    throw error;
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ValidationError("Invalid category payload");
   }
+  const name = cleanRequiredText(input.name, "name");
+  const type = cleanRequiredText(input.type, "type");
+  const id = randomUUID();
+  await db.insert(categories).values({
+    id,
+    name,
+    name_en: cleanOptionalText(input.name_en),
+    name_ja: cleanOptionalText(input.name_ja),
+    name_es: cleanOptionalText(input.name_es),
+    type,
+    icon: cleanOptionalText(input.icon),
+    is_active: input.is_active !== undefined ? Boolean(input.is_active) : true,
+    sort_order: input.sort_order !== undefined ? parseInt(String(input.sort_order), 10) || 0 : 0,
+  });
+  const [data] = await db.select().from(categories).where(eq(categories.id, id)).limit(1);
+  return data;
 }
 
 export async function updateCategory(id: string, input: CategoryUpdate) {
-  try {
-    if (!input || typeof input !== "object" || Array.isArray(input)) {
-      throw new ValidationError("Invalid category update payload");
-    }
-
-    const updateData: Record<string, unknown> = {};
-    if ("name" in input && input.name !== undefined) {
-      updateData.name = cleanRequiredText(input.name, "name");
-    }
-    if ("type" in input && input.type !== undefined) {
-      updateData.type = cleanRequiredText(input.type, "type");
-    }
-    const optionalFields = ["name_en", "name_ja", "name_es", "icon"] as const;
-    for (const field of optionalFields) {
-      if (field in input && input[field] !== undefined) {
-        updateData[field] = cleanOptionalText(input[field]);
-      }
-    }
-    if (input.sort_order !== undefined) updateData.sort_order = parseInt(String(input.sort_order), 10) || 0;
-    if (input.is_active !== undefined) updateData.is_active = Boolean(input.is_active);
-
-    if (Object.keys(updateData).length === 0) {
-      throw new ValidationError("At least one field to update is required");
-    }
-
-    const [existing] = await db.select({ id: categories.id }).from(categories).where(eq(categories.id, id)).limit(1);
-    if (!existing) {
-      throw new NotFoundError("Category not found");
-    }
-
-    await db.update(categories).set(updateData).where(eq(categories.id, id));
-    const [data] = await db.select().from(categories).where(eq(categories.id, id)).limit(1);
-    return data;
-  } catch (error) {
-    throw error;
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ValidationError("Invalid category update payload");
   }
+
+  const updateData: Record<string, unknown> = {};
+  if ("name" in input && input.name !== undefined) {
+    updateData.name = cleanRequiredText(input.name, "name");
+  }
+  if ("type" in input && input.type !== undefined) {
+    updateData.type = cleanRequiredText(input.type, "type");
+  }
+  const optionalFields = ["name_en", "name_ja", "name_es", "icon"] as const;
+  for (const field of optionalFields) {
+    if (field in input && input[field] !== undefined) {
+      updateData[field] = cleanOptionalText(input[field]);
+    }
+  }
+  if (input.sort_order !== undefined) updateData.sort_order = parseInt(String(input.sort_order), 10) || 0;
+  if (input.is_active !== undefined) updateData.is_active = Boolean(input.is_active);
+
+  if (Object.keys(updateData).length === 0) {
+    throw new ValidationError("At least one field to update is required");
+  }
+
+  const [existing] = await db.select({ id: categories.id }).from(categories).where(eq(categories.id, id)).limit(1);
+  if (!existing) {
+    throw new NotFoundError("Category not found");
+  }
+
+  await db.update(categories).set(updateData).where(eq(categories.id, id));
+  const [data] = await db.select().from(categories).where(eq(categories.id, id)).limit(1);
+  return data;
 }
 
 export async function deleteCategory(id: string) {
-  try {
-    const [existing] = await db.select({ id: categories.id }).from(categories).where(eq(categories.id, id)).limit(1);
-    if (!existing) {
-      throw new NotFoundError("Category not found");
-    }
-
-    // 检查分类下是否有商品
-    const [result] = await db.select({ count: sql<number>`COUNT(*) as count` }).from(products).where(eq(products.category_id, id));
-    const itemCount = Number(result?.count || 0);
-    if (itemCount > 0) {
-      throw new ConflictError("Cannot delete category with existing products. Reassign or remove them first.");
-    }
-
-    await db.delete(categories).where(eq(categories.id, id));
-  } catch (error) {
-    throw error;
+  const [existing] = await db.select({ id: categories.id }).from(categories).where(eq(categories.id, id)).limit(1);
+  if (!existing) {
+    throw new NotFoundError("Category not found");
   }
+
+  // 检查分类下是否有商品
+  const [result] = await db.select({ count: sql<number>`COUNT(*) as count` }).from(products).where(eq(products.category_id, id));
+  const itemCount = Number(result?.count || 0);
+  if (itemCount > 0) {
+    throw new ConflictError("Cannot delete category with existing products. Reassign or remove them first.");
+  }
+
+  await db.delete(categories).where(eq(categories.id, id));
 }

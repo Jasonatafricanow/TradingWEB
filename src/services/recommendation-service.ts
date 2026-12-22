@@ -108,43 +108,35 @@ export async function setManualRecommendation(productId: string, recommendedId: 
   if (productId === recommendedId) {
     throw new ValidationError(API_MESSAGES.recommendationSelfNotAllowed);
   }
-  try {
-    const existing = await db
-      .select({ id: productRecommendations.id })
-      .from(productRecommendations)
-      .where(
-        and(
-          eq(productRecommendations.product_id, productId),
-          eq(productRecommendations.recommended_product_id, recommendedId),
-          eq(productRecommendations.type, 'manual'),
-        ),
-      )
-      .limit(1);
-    if (existing.length > 0) {
-      throw new ConflictError(API_MESSAGES.recommendationDuplicate);
-    }
-
-    const id = randomUUID();
-    await db.insert(productRecommendations).values({
-      id,
-      product_id: productId,
-      recommended_product_id: recommendedId,
-      type: 'manual',
-      sort_order: sortOrder,
-    });
-    const [data] = await db.select().from(productRecommendations).where(eq(productRecommendations.id, id)).limit(1);
-    return data;
-  } catch (error) {
-    throw error;
+  const existing = await db
+    .select({ id: productRecommendations.id })
+    .from(productRecommendations)
+    .where(
+      and(
+        eq(productRecommendations.product_id, productId),
+        eq(productRecommendations.recommended_product_id, recommendedId),
+        eq(productRecommendations.type, 'manual'),
+      ),
+    )
+    .limit(1);
+  if (existing.length > 0) {
+    throw new ConflictError(API_MESSAGES.recommendationDuplicate);
   }
+
+  const id = randomUUID();
+  await db.insert(productRecommendations).values({
+    id,
+    product_id: productId,
+    recommended_product_id: recommendedId,
+    type: 'manual',
+    sort_order: sortOrder,
+  });
+  const [data] = await db.select().from(productRecommendations).where(eq(productRecommendations.id, id)).limit(1);
+  return data;
 }
 
 export async function removeRecommendation(id: string) {
-  try {
-    await db.delete(productRecommendations).where(eq(productRecommendations.id, id));
-  } catch (error) {
-    throw error;
-  }
+  await db.delete(productRecommendations).where(eq(productRecommendations.id, id));
 }
 
 export async function getManualRecommendations(productId: string) {

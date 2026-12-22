@@ -452,25 +452,21 @@ export async function submitStripeRefund(
 }
 
 export async function getRefund(id: string, allowedStoreId?: string | null) {
-  try {
-    const [rows] = await db.$client.execute(
-      'SELECT r.*, o.order_no, o.total_amount, o.wallet_amount, o.currency, o.payment_method, o.store_id, o.source FROM refunds r ' +
-      'LEFT JOIN orders o ON r.order_id = o.id WHERE r.id = ? LIMIT 1',
-      [id]
-    );
-    const row = (rows as Record<string, unknown>[])[0];
-    if (!row) return null;
-    if (allowedStoreId && String(row.store_id || '') !== allowedStoreId) {
-      throw new AuthError('Access denied for this store refund', 403);
-    }
-
-    // 前端读 selected.order.order_no（嵌套对象），所以把扁平 JOIN 字段封装为嵌套对象，
-    // 同时保留 order_no / total_amount 在顶层保持向后兼容。
-    const items = await db.select().from(orderItems).where(eq(orderItems.order_id, String(row.order_id)));
-    return { ...withOrder(row), items };
-  } catch (error) {
-    throw error;
+  const [rows] = await db.$client.execute(
+    'SELECT r.*, o.order_no, o.total_amount, o.wallet_amount, o.currency, o.payment_method, o.store_id, o.source FROM refunds r ' +
+    'LEFT JOIN orders o ON r.order_id = o.id WHERE r.id = ? LIMIT 1',
+    [id]
+  );
+  const row = (rows as Record<string, unknown>[])[0];
+  if (!row) return null;
+  if (allowedStoreId && String(row.store_id || '') !== allowedStoreId) {
+    throw new AuthError('Access denied for this store refund', 403);
   }
+
+  // 前端读 selected.order.order_no（嵌套对象），所以把扁平 JOIN 字段封装为嵌套对象，
+  // 同时保留 order_no / total_amount 在顶层保持向后兼容。
+  const items = await db.select().from(orderItems).where(eq(orderItems.order_id, String(row.order_id)));
+  return { ...withOrder(row), items };
 }
 export async function processRefund(
   id: string,

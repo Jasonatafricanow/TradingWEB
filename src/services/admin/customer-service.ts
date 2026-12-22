@@ -445,35 +445,31 @@ export async function getCustomerDetail(
 }
 
 export async function updateCustomerTags(userId: string, tags: string) {
-  try {
-    // Find the user's email first
-    const [userRows] = await db.$client.execute(
-      'SELECT email FROM users WHERE id = ? LIMIT 1',
-      [userId]
-    );
-    const user = (userRows as { email?: string }[])[0];
-    if (!user?.email) throw new Error('User not found');
+  // Find the user's email first
+  const [userRows] = await db.$client.execute(
+    'SELECT email FROM users WHERE id = ? LIMIT 1',
+    [userId]
+  );
+  const user = (userRows as { email?: string }[])[0];
+  if (!user?.email) throw new Error('User not found');
 
-    // profiles.email is non-unique; update existing row(s) instead of inserting duplicates.
-    const [existingRows] = await db.$client.execute(
-      'SELECT id FROM profiles WHERE email = ? LIMIT 1',
-      [user.email]
+  // profiles.email is non-unique; update existing row(s) instead of inserting duplicates.
+  const [existingRows] = await db.$client.execute(
+    'SELECT id FROM profiles WHERE email = ? LIMIT 1',
+    [user.email]
+  );
+  if ((existingRows as { id?: string }[]).length > 0) {
+    await db.$client.execute(
+      'UPDATE profiles SET tags = ?, updated_at = NOW() WHERE email = ?',
+      [tags, user.email]
     );
-    if ((existingRows as { id?: string }[]).length > 0) {
-      await db.$client.execute(
-        'UPDATE profiles SET tags = ?, updated_at = NOW() WHERE email = ?',
-        [tags, user.email]
-      );
-    } else {
-      await db.$client.execute(
-        'INSERT INTO profiles (id, email, tags, created_at) VALUES (UUID(), ?, ?, NOW())',
-        [user.email, tags]
-      );
-    }
-    return { success: true };
-  } catch (error) {
-    throw error;
+  } else {
+    await db.$client.execute(
+      'INSERT INTO profiles (id, email, tags, created_at) VALUES (UUID(), ?, ?, NOW())',
+      [user.email, tags]
+    );
   }
+  return { success: true };
 }
 
 export async function getCustomerStats(options?: { storeId?: string | null }) {
