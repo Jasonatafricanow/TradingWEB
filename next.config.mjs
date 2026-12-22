@@ -19,7 +19,6 @@ const nextConfig = {
   devIndicators: false,
   // 允许局域网设备（手机预览）访问开发期资源；可用 DEV_ALLOWED_ORIGINS 追加
   allowedDevOrigins: [
-    '192.0.2.201',
     'localhost',
     '127.0.0.1',
     ...(process.env.DEV_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
