@@ -24,21 +24,31 @@ export interface RedirectListFilters {
   pageSize?: number;
 }
 
-function normalizePath(value: string): string {
+const UNSAFE_REDIRECT_CHARS = /[\x00-\x1f\x7f\\]/;
+
+export function normalizePath(value: string): string {
   const trimmed = String(value || "").trim();
   if (!trimmed) throw new Error("path is required");
+  if (UNSAFE_REDIRECT_CHARS.test(trimmed)) {
+    throw new Error("Invalid redirect path");
+  }
+  if (trimmed.startsWith("//")) {
+    throw new Error("Protocol-relative redirect path is not allowed");
+  }
   let path = trimmed;
-  try {
-    if (/^https?:\/\//i.test(trimmed)) {
-      const url = new URL(trimmed);
-      path = `${url.pathname}${url.search}`;
-    }
-  } catch {
-    path = trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    const url = new URL(trimmed);
+    path = `${url.pathname}${url.search}`;
+  }
+  if (UNSAFE_REDIRECT_CHARS.test(path) || path.startsWith("//")) {
+    throw new Error("Invalid redirect path");
   }
   if (!path.startsWith("/")) path = `/${path}`;
   path = path.replace(/\/{2,}/g, "/");
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  if (!path.startsWith("/") || path.startsWith("//") || UNSAFE_REDIRECT_CHARS.test(path)) {
+    throw new Error("Invalid redirect path");
+  }
   return path;
 }
 
@@ -150,7 +160,12 @@ export async function deleteUrlRedirect(id: string) {
 }
 
 export async function resolveUrlRedirect(path: string) {
-  const oldPath = normalizePath(path);
+  let oldPath: string;
+  try {
+    oldPath = normalizePath(path);
+  } catch {
+    return null;
+  }
   const [rows] = await db.$client.execute(
     "SELECT * FROM url_redirects WHERE old_path = ? AND is_active = true LIMIT 1",
     [oldPath],

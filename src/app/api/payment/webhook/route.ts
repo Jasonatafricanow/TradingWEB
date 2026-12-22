@@ -13,6 +13,7 @@ import { API_MESSAGES } from "@/lib/api-messages";
  * production environments must use provider signatures.
  */
 function allowUnsignedWebhookDebug(requestUrl: string): boolean {
+  if (process.env.NODE_ENV === "production") return false;
   if (process.env.ALLOW_UNSIGNED_WEBHOOKS !== "true") return false;
 
   try {

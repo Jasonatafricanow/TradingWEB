@@ -1,6 +1,6 @@
 import { db } from '@/lib/db';
-import { eq, desc } from 'drizzle-orm';
-import { orders } from '@/storage/database/shared/schema';
+import { and, eq, desc, inArray } from 'drizzle-orm';
+import { orders, refunds } from '@/storage/database/shared/schema';
 import { paidOrderCondition } from '@/services/orders/paid-criteria';
 import { markOrderPaidIfNotAlready } from '@/services/orders/order-service';
 import { restoreInventoryForOrder } from '@/services/orders/order-stock-service';
@@ -497,43 +497,84 @@ export async function updateAdminOrder(id: string, data: Record<string, unknown>
     delete updates.payment_id;
   }
 
-  await db.update(orders).set(updates).where(eq(orders.id, id));
+  // 敏感转换 2:取消订单在单一 FOR UPDATE 事务内校验活跃退款、更新状态并原子回补钱包/佣金
+  if (nextStatus === 'cancelled') {
+    const transitionedToCancelled = await db.transaction(async (tx) => {
+      const [locked] = await tx.select().from(orders).where(eq(orders.id, id)).for('update').limit(1);
+      if (!locked) return false;
+      if (allowedStoreId && String(locked.store_id || '') !== allowedStoreId) {
+        throw new AuthError('Access denied for this store order', 403);
+      }
+      if (locked.status === 'cancelled') {
+        await tx.update(orders).set(updates).where(eq(orders.id, id));
+        return false;
+      }
+      if (
+        locked.fulfillment_status === 'fulfilled' ||
+        locked.status === 'delivered' ||
+        locked.status === 'delivering'
+      ) {
+        throw new ConflictError('已发货/配送中/已送达订单不能直接取消,请走退款流程');
+      }
 
-  // 敏感转换 2:取消订单要幂等回补已扣库存 & 钱包余额
-  if (nextStatus === 'cancelled' && current.status !== 'cancelled') {
-    try {
-      await restoreInventoryForOrder(id, { operatorId, reason: '订单取消回补库存' });
-    } catch (e) {
-      console.error('[orders-service] restore inventory on cancel failed:', e);
-    }
+      const lockedExternalCents = parseMoneyToCents(String(locked.total_amount ?? '0.00'));
+      const lockedWalletCents = parseMoneyToCents(String(locked.wallet_amount ?? '0.00'));
+      const lockedRefundedCents = parseMoneyToCents(String(locked.refunded_total ?? '0.00'));
+      const lockedIsWalletOnlyPaid = locked.payment_status === 'paid' && lockedExternalCents === 0 && lockedWalletCents > 0;
+      if (lockedIsWalletOnlyPaid && lockedRefundedCents > 0) {
+        throw new ConflictError('订单已有退款记录,请通过退款流程处理');
+      }
 
-    if (current.payment_status !== 'paid' && walletCents > 0) {
-      const programs = await getProgramSettings();
-      await db.transaction((tx) => restoreWalletForOrder(id, tx, {
-        graceDays: programs.wallet.restoreGraceDays,
-        reason: `cancelled by staff ${operatorId ?? ''}`.trim(),
-      }));
-    } else if (isWalletOnlyPaid) {
-      const programs = await getProgramSettings();
-      await db.transaction(async (tx) => {
+      const [activeRefund] = await tx
+        .select({ id: refunds.id, status: refunds.status })
+        .from(refunds)
+        .where(and(
+          eq(refunds.order_id, id),
+          inArray(refunds.status, ['pending', 'approved', 'returned', 'processing', 'completed']),
+        ))
+        .for('update')
+        .limit(1);
+      if (activeRefund) {
+        throw new ConflictError('订单已有活跃退款记录,请通过退款流程处理');
+      }
+
+      const txUpdates: Record<string, unknown> = { ...updates };
+      if (lockedIsWalletOnlyPaid) {
+        const programs = await getProgramSettings(tx);
         await restoreWalletForOrder(id, tx, {
           graceDays: programs.wallet.restoreGraceDays,
           reason: `cancelled wallet order by staff ${operatorId ?? ''}`.trim(),
         });
         await reverseCommissionForRefund({
-          order: current,
+          order: locked,
           refundId: `cancel:${id}`,
-          refundCents: walletCents,
+          refundCents: lockedWalletCents,
           full: true,
         }, tx);
-        await tx.update(orders).set({
-          payment_status: 'refunded',
-          financial_status: 'refunded',
-          refunded_total: formatCents(walletCents),
-          updated_at: new Date(),
-        }).where(eq(orders.id, id));
-      });
+        txUpdates.payment_status = 'refunded';
+        txUpdates.financial_status = 'refunded';
+        txUpdates.refunded_total = formatCents(lockedWalletCents);
+      } else if (locked.payment_status !== 'paid' && lockedWalletCents > 0) {
+        const programs = await getProgramSettings(tx);
+        await restoreWalletForOrder(id, tx, {
+          graceDays: programs.wallet.restoreGraceDays,
+          reason: `cancelled by staff ${operatorId ?? ''}`.trim(),
+        });
+      }
+
+      await tx.update(orders).set(txUpdates).where(eq(orders.id, id));
+      return true;
+    });
+
+    if (transitionedToCancelled) {
+      try {
+        await restoreInventoryForOrder(id, { operatorId, reason: '订单取消回补库存' });
+      } catch (e) {
+        console.error('[orders-service] restore inventory on cancel failed:', e);
+      }
     }
+  } else {
+    await db.update(orders).set(updates).where(eq(orders.id, id));
   }
 
   // 状态变更时间线(以数据库当前值为旧值,不依赖前端传 _old_status)

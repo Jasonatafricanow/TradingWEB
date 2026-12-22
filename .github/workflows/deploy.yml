@@ -24,9 +24,9 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "${{ env.NODE_VERSION }}"
           cache: "pnpm"
@@ -35,7 +35,7 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Run E2E tests
         run: pnpm test:e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: playwright-report
@@ -48,9 +48,9 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "${{ env.NODE_VERSION }}"
           cache: "pnpm"
@@ -59,6 +59,19 @@ jobs:
         run: pnpm build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+      - name: Upload production build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tradingweb-build
+          include-hidden-files: true
+          retention-days: 1
+          path: |
+            .next/
+            package.json
+            pnpm-lock.yaml
+            next.config.mjs
+            ecosystem.config.js
+            public/
 
   deploy:
     name: Deploy (manual only)
@@ -67,63 +80,86 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
-    env:
-      SERVER_HOST: "${{ secrets.DEPLOY_HOST }}"
-      SERVER_USER: "${{ secrets.DEPLOY_USER }}"
-      SERVER_PATH: "${{ secrets.DEPLOY_PATH }}"
-      DEPLOY_KEY: "${{ secrets.DEPLOY_KEY }}"
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - name: Download production build artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          node-version: "${{ env.NODE_VERSION }}"
-          cache: "pnpm"
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-        env:
-          NEXT_TELEMETRY_DISABLED: "1"
+          name: tradingweb-build
 
       - name: Validate deployment secrets
         shell: bash
+        env:
+          SERVER_HOST: "${{ secrets.DEPLOY_HOST }}"
+          SERVER_USER: "${{ secrets.DEPLOY_USER }}"
+          SERVER_PATH: "${{ secrets.DEPLOY_PATH }}"
+          DEPLOY_KEY: "${{ secrets.DEPLOY_KEY }}"
+          DEPLOY_KNOWN_HOSTS: "${{ secrets.DEPLOY_KNOWN_HOSTS }}"
         run: |
+          set -euo pipefail
           test -n "$SERVER_HOST" || { echo "DEPLOY_HOST is not configured"; exit 1; }
           test -n "$SERVER_USER" || { echo "DEPLOY_USER is not configured"; exit 1; }
           test -n "$SERVER_PATH" || { echo "DEPLOY_PATH is not configured"; exit 1; }
           test -n "$DEPLOY_KEY" || { echo "DEPLOY_KEY is not configured"; exit 1; }
+          test -n "$DEPLOY_KNOWN_HOSTS" || { echo "DEPLOY_KNOWN_HOSTS is not configured"; exit 1; }
 
       - name: Setup SSH
         shell: bash
+        env:
+          DEPLOY_KEY: "${{ secrets.DEPLOY_KEY }}"
+          DEPLOY_KNOWN_HOSTS: "${{ secrets.DEPLOY_KNOWN_HOSTS }}"
         run: |
+          set -euo pipefail
           mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
           printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
 
       - name: Sync .next build
-        run: >
-          rsync -avz --delete
-          -e "ssh -i ~/.ssh/deploy_key"
-          .next/
-          "${SERVER_USER}@${SERVER_HOST}:${SERVER_PATH}/.next/"
+        shell: bash
+        env:
+          SERVER_HOST: "${{ secrets.DEPLOY_HOST }}"
+          SERVER_USER: "${{ secrets.DEPLOY_USER }}"
+          SERVER_PATH: "${{ secrets.DEPLOY_PATH }}"
+        run: |
+          set -euo pipefail
+          rsync -avz --delete \
+            -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts" \
+            .next/ \
+            "${SERVER_USER}@${SERVER_HOST}:${SERVER_PATH}/.next/"
 
       - name: Sync config files
-        run: >
-          rsync -avz
-          -e "ssh -i ~/.ssh/deploy_key"
-          package.json pnpm-lock.yaml next.config.mjs ecosystem.config.js public/
-          "${SERVER_USER}@${SERVER_HOST}:${SERVER_PATH}/"
+        shell: bash
+        env:
+          SERVER_HOST: "${{ secrets.DEPLOY_HOST }}"
+          SERVER_USER: "${{ secrets.DEPLOY_USER }}"
+          SERVER_PATH: "${{ secrets.DEPLOY_PATH }}"
+        run: |
+          set -euo pipefail
+          rsync -avz \
+            -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts" \
+            package.json pnpm-lock.yaml next.config.mjs ecosystem.config.js public/ \
+            "${SERVER_USER}@${SERVER_HOST}:${SERVER_PATH}/"
 
       - name: Install deps and restart
-        run: >
-          ssh -i ~/.ssh/deploy_key
-          "${SERVER_USER}@${SERVER_HOST}"
-          "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin;
-          cd ${SERVER_PATH};
-          pnpm install --prod --frozen-lockfile;
-          pm2 startOrReload ecosystem.config.js --update-env;
-          pm2 save"
+        shell: bash
+        env:
+          SERVER_HOST: "${{ secrets.DEPLOY_HOST }}"
+          SERVER_USER: "${{ secrets.DEPLOY_USER }}"
+          SERVER_PATH: "${{ secrets.DEPLOY_PATH }}"
+        run: |
+          set -euo pipefail
+          printf -v REMOTE_PATH '%q' "${SERVER_PATH}"
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "${SERVER_USER}@${SERVER_HOST}" \
+            "set -euo pipefail; export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; cd -- ${REMOTE_PATH} && pnpm install --prod --frozen-lockfile && pm2 startOrReload ecosystem.config.js --update-env && pm2 save"
+
+      - name: Clean up SSH key
+        if: always()
+        shell: bash
+        run: rm -f ~/.ssh/deploy_key
 
       - name: Health check
         run: |

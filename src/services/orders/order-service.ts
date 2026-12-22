@@ -1,6 +1,6 @@
 import { afterPosTransactionCommit, posTransaction } from "@/services/admin/pos-idempotency-service";
 import { db } from '@/lib/db';
-import { eq, desc, and, isNull, ne, or } from 'drizzle-orm';
+import { eq, desc, and, inArray, isNull, ne, or } from 'drizzle-orm';
 import { orders, orderItems, products, productVariants, inventory, deliveryZones } from '@/storage/database/shared/schema';
 import { computeZoneShipping } from '@/services/admin/delivery-zone-service';
 import { recordOrderPayment } from './order-payment-service';
@@ -421,12 +421,23 @@ export async function listUserOrders(userId: string, status?: string) {
       .where(where)
       .orderBy(desc(orders.created_at));
 
-    const withItems = await Promise.all(
-      data.map(async (order) => {
-        const items = await db.select().from(orderItems).where(eq(orderItems.order_id, order.id));
-        return { ...order, items, order_items: items };
-      })
-    );
+    const orderIds = data.map((order) => order.id);
+    const itemsByOrderId = new Map<string, Array<typeof orderItems.$inferSelect>>();
+    if (orderIds.length > 0) {
+      const batchedItems = await db
+        .select()
+        .from(orderItems)
+        .where(inArray(orderItems.order_id, orderIds));
+      for (const item of batchedItems) {
+        const list = itemsByOrderId.get(item.order_id);
+        if (list) list.push(item);
+        else itemsByOrderId.set(item.order_id, [item]);
+      }
+    }
+    const withItems = data.map((order) => {
+      const items = itemsByOrderId.get(order.id) ?? [];
+      return { ...order, items, order_items: items };
+    });
     return { data: withItems, error: null };
   } catch (error) {
     return { data: [], error };

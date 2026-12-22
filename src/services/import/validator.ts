@@ -827,14 +827,17 @@ export function validateDiscounts(
   return errors;
 }
 
-function isValidRedirectPath(value: unknown): boolean {
+const UNSAFE_REDIRECT_CHARS = /[\x00-\x1f\x7f\\]/;
+
+export function isValidRedirectPath(value: unknown): boolean {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
-  if (!trimmed) return false;
+  if (!trimmed || UNSAFE_REDIRECT_CHARS.test(trimmed) || trimmed.startsWith("//")) return false;
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const url = new URL(trimmed);
-      return Boolean(url.pathname);
+      const combined = `${url.pathname}${url.search}`;
+      return Boolean(url.pathname) && !UNSAFE_REDIRECT_CHARS.test(combined) && !combined.startsWith("//");
     } catch {
       return false;
     }

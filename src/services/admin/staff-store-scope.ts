@@ -1,8 +1,10 @@
 import type { AuthenticatedUser } from "@/services/auth/auth-service";
+import type { ManagerGrant } from "@/lib/admin-sections";
 import { AuthError } from "@/services/auth/auth-middleware";
 
 export interface StaffStoreLookup {
   findStaffStoreId(staffId: string): Promise<string | null | undefined>;
+  loadManagerGrant?: () => Promise<ManagerGrant>;
 }
 
 const databaseLookup: StaffStoreLookup = {
@@ -34,6 +36,7 @@ export async function resolveStaffStoreScope(
 
 /**
  * Verifies that a user owns an order OR is an active staff member allowed to access its store.
+ * For managers accessing non-self orders, also enforces the dynamic `orders` section grant.
  */
 export async function assertCanAccessOrder(
   user: AuthenticatedUser,
@@ -45,6 +48,15 @@ export async function assertCanAccessOrder(
   }
   if (!user.staffId || !STAFF_ORDER_READ_ROLES.has(user.role || "")) {
     throw new AuthError("Unauthorized", 403);
+  }
+  if (user.role === "manager") {
+    const { managerMayUse } = await import("@/lib/admin-sections");
+    const grant = lookup.loadManagerGrant
+      ? await lookup.loadManagerGrant()
+      : await (await import("@/services/admin/role-permissions-service")).loadManagerGrant();
+    if (!managerMayUse(grant, "/api/admin/orders")) {
+      throw new AuthError("Unauthorized", 403);
+    }
   }
   const allowedStoreId = await resolveStaffStoreScope(user, lookup);
   if (allowedStoreId !== null && String(order.store_id || "") !== allowedStoreId) {

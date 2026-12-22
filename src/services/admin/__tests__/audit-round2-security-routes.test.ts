@@ -15,6 +15,7 @@ const state = {
     payment_status: "paid",
   } as Record<string, unknown> | null,
   staffStoreId: "store-a" as string | null | undefined,
+  managerGrant: { all: false, sections: ["orders"] as string[] },
 };
 
 vi.mock("@/services/auth/auth-middleware", async () => {
@@ -51,6 +52,10 @@ vi.mock("@/lib/db", () => {
 vi.mock("@/services/orders/order-service", () => ({
   getOrder: vi.fn(async () => state.order),
   cancelUnpaidOrder: vi.fn(async () => true),
+}));
+
+vi.mock("@/services/admin/role-permissions-service", () => ({
+  loadManagerGrant: vi.fn(async () => state.managerGrant),
 }));
 
 vi.mock("@/services/invoice-service", () => ({
@@ -110,6 +115,7 @@ describe("Audit Round 2 — Route handler security enforcement", () => {
     state.user = { id: "user-1", email: "user@example.com", role: "customer" };
     state.order = { id: "ord-1", user_id: "user-owner", store_id: "store-b" };
     state.staffStoreId = "store-a";
+    state.managerGrant = { all: false, sections: ["orders"] };
   });
 
   it("strips cost_price and seller_id on GET /api/products/[id]", async () => {

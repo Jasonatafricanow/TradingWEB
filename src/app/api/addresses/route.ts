@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from "next/server"
+import { API_MESSAGES } from "@/lib/api-messages"
 import { requireUser, errorResponse } from "@/services/auth/auth-middleware"
-import { listAddresses, createAddress, updateAddress, deleteAddress } from "@/services/address-service"
+import {
+  listAddresses,
+  createAddress,
+  updateAddress,
+  deleteAddress,
+  sanitizeCreateAddressInput,
+  sanitizeUpdateAddressInput,
+} from "@/services/address-service"
 
 export async function GET(request: NextRequest) {
   try {
@@ -13,11 +21,12 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const user = await requireUser(request)
-    const body = await request.json()
-    if (!body.address_line1 || !body.city) {
-      return NextResponse.json({ error: "address_line1 and city are required" }, { status: 400 })
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: API_MESSAGES.invalidRequestBody }, { status: 400 })
     }
-    const data = await createAddress(user.id, body)
+    const cleanInput = sanitizeCreateAddressInput(body)
+    const data = await createAddress(user.id, cleanInput)
     return NextResponse.json({ data })
   } catch (err) { return errorResponse(err) }
 }
@@ -25,10 +34,19 @@ export async function POST(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   try {
     const user = await requireUser(request)
-    const body = await request.json()
-    if (!body.id) return NextResponse.json({ error: "id is required" }, { status: 400 })
-    const { id, ...updates } = body
-    const data = await updateAddress(id, user.id, updates)
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: API_MESSAGES.invalidRequestBody }, { status: 400 })
+    }
+    const rawId = (body as Record<string, unknown>).id
+    if (typeof rawId !== "string" || !rawId.trim() || rawId.trim().length > 64) {
+      return NextResponse.json({ error: "id is required" }, { status: 400 })
+    }
+    const cleanUpdates = sanitizeUpdateAddressInput(body)
+    const data = await updateAddress(rawId.trim(), user.id, cleanUpdates)
+    if (!data) {
+      return NextResponse.json({ error: API_MESSAGES.addressNotFound }, { status: 404 })
+    }
     return NextResponse.json({ data })
   } catch (err) { return errorResponse(err) }
 }
@@ -36,9 +54,12 @@ export async function PUT(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     const user = await requireUser(request)
-    const { id } = await request.json()
-    if (!id) return NextResponse.json({ error: "id is required" }, { status: 400 })
-    await deleteAddress(id, user.id)
+    const body = await request.json().catch(() => null)
+    const rawId = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).id : undefined
+    if (typeof rawId !== "string" || !rawId.trim() || rawId.trim().length > 64) {
+      return NextResponse.json({ error: "id is required" }, { status: 400 })
+    }
+    await deleteAddress(rawId.trim(), user.id)
     return NextResponse.json({ success: true })
   } catch (err) { return errorResponse(err) }
 }

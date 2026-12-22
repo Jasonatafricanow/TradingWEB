@@ -4,6 +4,7 @@ import { NextRequest } from "next/server"
 import { POST } from "../webhook/route"
 
 const originalEnv = {
+  NODE_ENV: process.env.NODE_ENV,
   ALLOW_UNSIGNED_WEBHOOKS: process.env.ALLOW_UNSIGNED_WEBHOOKS,
   PAYPAL_WEBHOOK_ID: process.env.PAYPAL_WEBHOOK_ID,
   STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET,
@@ -88,5 +89,27 @@ describe("payment webhook signature policy", () => {
 
     assert.strictEqual(response.status, 503)
     assert.match(await response.text(), /STRIPE_WEBHOOK_SECRET not configured/)
+  })
+
+  it("never allows unsigned localhost webhooks when NODE_ENV is production", async () => {
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = "production"
+    process.env.ALLOW_UNSIGNED_WEBHOOKS = "true"
+    delete process.env.PAYPAL_WEBHOOK_ID
+    delete process.env.STRIPE_WEBHOOK_SECRET
+    delete process.env.WEBHOOK_SECRET
+
+    const ppRes = await POST(makeWebhookRequest(
+      "http://localhost:5000/api/payment/webhook",
+      "paypal",
+      { event_type: "CHECKOUT.ORDER.APPROVED", resource: {} },
+    ))
+    assert.strictEqual(ppRes.status, 503)
+
+    const stripeRes = await POST(makeWebhookRequest(
+      "http://localhost:5000/api/payment/webhook",
+      "stripe",
+      { type: "payment_intent.created", data: { object: {} } },
+    ))
+    assert.strictEqual(stripeRes.status, 503)
   })
 })

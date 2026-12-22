@@ -266,6 +266,7 @@ describe("Audit Round 5 — Daily Operations regressions (Orders, Refunds, Shipm
 
       for (const loadRoute of routes) {
         state.dbSelectQueue = [[storeBOrder]];
+        state.txSelectQueue = [[storeBOrder]];
         const mod = await loadRoute();
         const res = await mod.POST(
           new NextRequest("http://localhost/api/admin/orders/ord-b/action", {
@@ -486,7 +487,8 @@ describe("Audit Round 5 — Daily Operations regressions (Orders, Refunds, Shipm
         refunded_total: "0.00",
         currency: "USD",
       };
-      state.dbSelectQueue = [[walletOrder], [{ ...walletOrder, status: "cancelled", payment_status: "refunded" }]];
+      state.txSelectQueue = [[walletOrder], []];
+      state.dbSelectQueue = [[{ ...walletOrder, status: "cancelled", payment_status: "refunded" }]];
       const result = await cancelAction("ord-wallet", { id: "u-op-a", allowedStoreId: "store-a" }, "customer cancelled");
       expect(result.changed).toBe(true);
       expect(state.restoreWalletSpy).toHaveBeenCalledWith(
@@ -655,7 +657,7 @@ describe("Audit Round 5 — Daily Operations regressions (Orders, Refunds, Shipm
       await expect(markDeliveredAction("o1", { id: "u1" })).rejects.toMatchObject({ status: 409 });
 
       const delivering = { ...unpaid, status: "delivering", payment_status: "paid", financial_status: "paid" };
-      state.dbSelectQueue = [[delivering]];
+      state.txSelectQueue = [[delivering]];
       await expect(cancelAction("o1", { id: "u1" })).rejects.toMatchObject({ status: 409 });
 
       const delivered = { ...delivering, status: "delivered", fulfillment_status: "fulfilled" };

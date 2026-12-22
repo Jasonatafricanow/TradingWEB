@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireUser, errorResponse } from "@/services/auth/auth-middleware";
 import { getPaymentProvider, type PaymentProviderType } from "@/services/payment/payment-service";
-import { getOrderForPayment, markOrderPaidIfNotAlready } from "@/services/orders/order-service";
+import { getOrderForPayment, markOrderPaidIfNotAlready, updateOrderStatus } from "@/services/orders/order-service";
+import { isValidProviderPaymentId } from "@/services/payment/payment-validation";
 import { IS_DEMO_MODE } from "@/config/constants";
 
 /**
@@ -56,9 +57,12 @@ export async function POST(request: NextRequest) {
           const result = await paypalProvider.createPayment({
             orderId, items, totalAmount, currency,
             discountAmount: Number(order.discount_amount || 0),
-            returnUrl: `${domain}/api/payment/callback?provider=paypal&order_id=${orderId}`,
+            returnUrl: `${domain}/api/payment/callback?provider=paypal&order_id=${encodeURIComponent(orderId)}`,
             cancelUrl: `${domain}/checkout?cancelled=true`,
           });
+          if (result.success && isValidProviderPaymentId(result.paymentId)) {
+            await updateOrderStatus(orderId, undefined, undefined, undefined, undefined, result.paymentId);
+          }
           return NextResponse.json({ data: result });
         }
       }
@@ -71,9 +75,12 @@ export async function POST(request: NextRequest) {
         if (stripeProvider) {
           const result = await stripeProvider.createPayment({
             orderId, items, totalAmount, currency,
-            returnUrl: `${domain}/api/payment/callback?provider=stripe&order_id=${orderId}&session_id={CHECKOUT_SESSION_ID}`,
+            returnUrl: `${domain}/api/payment/callback?provider=stripe&order_id=${encodeURIComponent(orderId)}&session_id={CHECKOUT_SESSION_ID}`,
             cancelUrl: `${domain}/checkout?cancelled=true`,
           });
+          if (result.success && isValidProviderPaymentId(result.paymentId)) {
+            await updateOrderStatus(orderId, undefined, undefined, undefined, undefined, result.paymentId);
+          }
           return NextResponse.json({ data: result });
         }
       }

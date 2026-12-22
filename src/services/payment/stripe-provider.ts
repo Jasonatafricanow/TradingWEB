@@ -2,6 +2,7 @@
  * Stripe 支付提供者
  */
 import type { VerifyPaymentResult } from "./payment-service"
+import { isValidProviderPaymentId } from "./payment-validation"
 
 export class StripeProvider {
   name = "Stripe"
@@ -70,8 +71,11 @@ export class StripeProvider {
   }
 
   async verifyPayment(paymentId: string): Promise<VerifyPaymentResult> {
+    if (!isValidProviderPaymentId(paymentId)) {
+      return { success: false, status: "failed", message: "Invalid Stripe payment ID" }
+    }
     try {
-      const res = await fetch(`${this.baseUrl}/checkout/sessions/${paymentId}`, {
+      const res = await fetch(`${this.baseUrl}/checkout/sessions/${encodeURIComponent(paymentId)}`, {
         headers: { Authorization: `Bearer ${this.secretKey}` },
       })
       const data = await res.json()
@@ -102,19 +106,25 @@ export class StripeProvider {
     }
   }
 
-  async refund(params: { paymentId: string; amount: number }): Promise<{ success: boolean; refundId?: string; message?: string }> {
+  async refund(params: { paymentId: string; amount: number; refundId: string }): Promise<{ success: boolean; refundId?: string; message?: string }> {
+    if (!isValidProviderPaymentId(params.paymentId)) {
+      return { success: false, message: "Invalid Stripe payment ID" }
+    }
+    if (!params.refundId || !params.refundId.trim()) {
+      return { success: false, message: "refundId is required for idempotent Stripe refunds" }
+    }
     try {
       // 解析 Payment Intent ID
       let paymentIntentId = params.paymentId
       if (paymentIntentId.startsWith("cs_")) {
-        const sessionRes = await fetch(`${this.baseUrl}/checkout/sessions/${paymentIntentId}`, {
+        const sessionRes = await fetch(`${this.baseUrl}/checkout/sessions/${encodeURIComponent(paymentIntentId)}`, {
           headers: { Authorization: `Bearer ${this.secretKey}` },
         })
         const session = await sessionRes.json()
         paymentIntentId = session.payment_intent
       }
-      if (!paymentIntentId) {
-        return { success: false, message: "Unable to resolve payment intent ID" }
+      if (!isValidProviderPaymentId(paymentIntentId)) {
+        return { success: false, message: "Unable to resolve valid payment intent ID" }
       }
 
       const formData = new URLSearchParams()
@@ -126,6 +136,7 @@ export class StripeProvider {
         headers: {
           Authorization: `Bearer ${this.secretKey}`,
           "Content-Type": "application/x-www-form-urlencoded",
+          "Idempotency-Key": `refund-${params.refundId}`,
         },
         body: formData.toString(),
       })

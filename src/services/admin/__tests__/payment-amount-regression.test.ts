@@ -24,7 +24,7 @@ describe("payment amount regressions", () => {
     const fetcher = vi.fn().mockResolvedValueOnce({ json: async () => ({ access_token: "test" }) })
       .mockResolvedValueOnce({ json: async () => ({ id: "refund", status: "COMPLETED" }) });
     vi.stubGlobal("fetch", fetcher);
-    await new PayPalProvider("test", "test", true).refund({ paymentId: "capture", amount: 12, currency: "EUR", refundId: "local-refund" });
+    await new PayPalProvider("test", "test", true).refund({ paymentId: "capture_0001", amount: 12, currency: "EUR", refundId: "local-refund" });
     expect(JSON.parse(fetcher.mock.calls[1][1].body).amount.currency_code).toBe("EUR");
     expect(fetcher.mock.calls[1][1].headers["PayPal-Request-Id"]).toBe("local-refund");
   });
