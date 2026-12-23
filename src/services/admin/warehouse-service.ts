@@ -3,6 +3,7 @@ import { and, asc, eq, gt, inArray, ne, or } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { API_MESSAGES } from "@/lib/api-messages";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import {
   inventory,
   posPurchaseOrders,
@@ -237,15 +238,6 @@ export async function updateWarehouse(
     const [data] = await tx.select().from(warehouses).where(eq(warehouses.id, id)).limit(1);
     return data;
   });
-}
-
-function isDuplicateKeyError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const candidate = error as { code?: string; errno?: number; cause?: { code?: string; errno?: number } };
-  return candidate.code === "ER_DUP_ENTRY"
-    || candidate.errno === 1062
-    || candidate.cause?.code === "ER_DUP_ENTRY"
-    || candidate.cause?.errno === 1062;
 }
 
 export async function restock(params: {

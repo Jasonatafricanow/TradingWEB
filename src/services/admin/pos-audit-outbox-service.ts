@@ -4,6 +4,7 @@ import { and, asc, eq, isNull, lte, or } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/lib/db";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import type { DbTx } from "@/services/orders/order-pricing-service";
 import { auditLogs, posAuditOutbox, posDeviceAuditLogs } from "@/storage/database/shared/schema";
 import type { PosOperatorContext } from "./pos-operator-session-service";
@@ -38,13 +39,6 @@ export async function enqueuePosAuditEvent(tx: DbTx, event: PosAuditOutboxEventI
     status: "pending",
     attempts: 0,
   });
-}
-
-function isDuplicateKeyError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const candidate = error as { code?: string; errno?: number; cause?: { code?: string; errno?: number } };
-  return candidate.code === "ER_DUP_ENTRY" || candidate.errno === 1062
-    || candidate.cause?.code === "ER_DUP_ENTRY" || candidate.cause?.errno === 1062;
 }
 
 interface PosAuditDispatcherDependencies {

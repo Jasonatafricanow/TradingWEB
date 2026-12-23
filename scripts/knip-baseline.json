@@ -9,9 +9,6 @@
     "src/app/admin/_components/index.ts": {
       "exports": 1
     },
-    "src/app/admin/staff/staff-pos-form.ts": {
-      "exports": 1
-    },
     "src/components/ui/alert-dialog.tsx": {
       "exports": 3
     },

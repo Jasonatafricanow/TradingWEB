@@ -2,6 +2,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { API_MESSAGES } from "@/lib/api-messages";
 import { AppError, ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import { logAction } from "@/services/admin/audit-service";
 import {
   evaluateProductPublishReadiness,
@@ -93,18 +94,7 @@ interface ExpectedVariantSnapshot {
   image?: string | null;
 }
 
-function isDuplicateEntryError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as { code?: unknown; errno?: unknown; cause?: unknown };
-  if (e.code === "ER_DUP_ENTRY" || e.errno === 1062) return true;
-  if (e.cause && typeof e.cause === "object") {
-    const c = e.cause as { code?: unknown; errno?: unknown };
-    if (c.code === "ER_DUP_ENTRY" || c.errno === 1062) return true;
-  }
-  return false;
-}
-
-function mapDuplicateProductError(err: unknown): ConflictError {
+export function mapDuplicateProductError(err: unknown): ConflictError {
   const e = err as {
     sqlMessage?: string;
     message?: string;
@@ -412,7 +402,7 @@ export async function updateAdminProduct(
           .set(updatePayload as Partial<typeof products.$inferInsert>)
           .where(eq(products.id, productId));
       } catch (err) {
-        if (isDuplicateEntryError(err)) {
+        if (isDuplicateKeyError(err)) {
           throw mapDuplicateProductError(err);
         }
         throw err;

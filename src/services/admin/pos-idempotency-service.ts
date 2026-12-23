@@ -10,6 +10,7 @@ import type { DbTx } from "@/services/orders/order-pricing-service";
  * 4. 业务写入、响应及占位同事务提交；失败整体回滚。历史 processing 记录不盲删。
  */
 import { db } from "@/lib/db";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import { posIdempotencyKeys } from "@/storage/database/shared/schema";
 import { eq } from "drizzle-orm";
 
@@ -106,17 +107,6 @@ interface IdempotencyRecord {
   created_at: Date;
   updated_at: Date;
   expires_at: Date | null;
-}
-
-function isDuplicateKeyError(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) {
-    return false;
-  }
-
-  const mysqlError = error as { errno?: number; code?: string; cause?: unknown };
-  const cause = mysqlError.cause as { errno?: number; code?: string } | undefined;
-  return mysqlError.errno === 1062 || mysqlError.code === "ER_DUP_ENTRY"
-    || cause?.errno === 1062 || cause?.code === "ER_DUP_ENTRY";
 }
 
 // ==================== 执行函数 ====================

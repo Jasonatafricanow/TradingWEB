@@ -23,7 +23,9 @@ import { db } from "@/lib/db";
 import { randomUUID } from "node:crypto";
 import { categories, productImages, products, productVariants } from "@/storage/database/shared/schema";
 import { asc, eq } from "drizzle-orm";
-import { AppError, ConflictError, ValidationError } from "@/lib/errors";
+import { AppError, ValidationError } from "@/lib/errors";
+import { isDuplicateKeyError } from "@/lib/db-errors";
+import { mapDuplicateProductError } from "@/services/admin/product-edit-service";
 import { normalizeProductPayload } from "@/services/admin/product-payload";
 import { isAllowedImageUrl } from "@/lib/image-url";
 import { API_MESSAGES } from "@/lib/api-messages";
@@ -73,33 +75,6 @@ function extractSelectionScope(body: Record<string, unknown>): BulkSelectionScop
       : undefined,
     excluded_ids: rawExcluded,
   };
-}
-
-function isDuplicateEntryError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as { code?: unknown; errno?: unknown; cause?: unknown };
-  if (e.code === "ER_DUP_ENTRY" || e.errno === 1062) return true;
-  if (e.cause && typeof e.cause === "object") {
-    const c = e.cause as { code?: unknown; errno?: unknown };
-    if (c.code === "ER_DUP_ENTRY" || c.errno === 1062) return true;
-  }
-  return false;
-}
-
-function mapDuplicateProductError(err: unknown): ConflictError {
-  const e = err as {
-    sqlMessage?: string;
-    message?: string;
-    cause?: { sqlMessage?: string; message?: string };
-  };
-  const msg = String(e?.cause?.sqlMessage || e?.sqlMessage || e?.message || "").toLowerCase();
-  if (msg.includes("slug")) {
-    return new ConflictError("Product slug already exists", "DUPLICATE_SLUG");
-  }
-  if (msg.includes("barcode")) {
-    return new ConflictError("Product barcode already exists", "DUPLICATE_BARCODE");
-  }
-  return new ConflictError("Duplicate product entry", "DUPLICATE_ENTRY");
 }
 
 function hasOwn(input: Record<string, unknown>, key: string) {
@@ -275,7 +250,7 @@ export async function POST(request: Request) {
       try {
         await tx.insert(products).values(normalizeProductPayload(productPayload) as typeof products.$inferInsert);
       } catch (err) {
-        if (isDuplicateEntryError(err)) {
+        if (isDuplicateKeyError(err)) {
           throw mapDuplicateProductError(err);
         }
         throw err;
@@ -369,7 +344,7 @@ export async function POST(request: Request) {
     return NextResponse.json(result);
   } catch (err) {
     console.error("[POST /api/admin/products] 创建商品失败:", err);
-    if (isDuplicateEntryError(err)) {
+    if (isDuplicateKeyError(err)) {
       return errorResponse(mapDuplicateProductError(err));
     }
     return errorResponse(err);

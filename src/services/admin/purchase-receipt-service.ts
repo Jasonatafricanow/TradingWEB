@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { API_MESSAGES, TIMELINE_MESSAGES } from "@/lib/api-messages";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import { logAction } from "@/services/admin/audit-service";
 import { mutateLocationInventoryWithTx } from "@/services/admin/location-inventory-service";
 import { upsertOpenAdminTask } from "@/services/admin/task-service";
@@ -183,15 +184,6 @@ function cleanText(val: unknown): string | null {
   if (val === undefined || val === null) return null;
   const trimmed = String(val).trim();
   return trimmed || null;
-}
-
-function isDuplicateKeyError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const candidate = error as { code?: string; errno?: number; cause?: { code?: string; errno?: number } };
-  return candidate.code === "ER_DUP_ENTRY"
-    || candidate.errno === 1062
-    || candidate.cause?.code === "ER_DUP_ENTRY"
-    || candidate.cause?.errno === 1062;
 }
 
 function generateReceiptNumber(): string {

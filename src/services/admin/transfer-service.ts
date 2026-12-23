@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, isNull, ne, or } from "drizzle-orm";
 
 import { db } from "@/lib/db";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import type { DbTx } from "@/services/orders/order-pricing-service";
 import {
   inventory,
@@ -99,13 +100,6 @@ function inventoryCondition(target: TransferInventoryTarget) {
     target.storeId === null ? isNull(inventory.store_id) : eq(inventory.store_id, target.storeId),
     eq(inventory.warehouse_id, target.warehouseId),
   );
-}
-
-function isDuplicateKeyError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const candidate = error as { code?: string; errno?: number; cause?: { code?: string; errno?: number } };
-  return candidate.code === "ER_DUP_ENTRY" || candidate.errno === 1062
-    || candidate.cause?.code === "ER_DUP_ENTRY" || candidate.cause?.errno === 1062;
 }
 
 function toHeader(row: typeof stockTransfers.$inferSelect): TransferHeader {

@@ -1,7 +1,7 @@
 import { AppError } from "@/lib/errors";
 
 /** 抛错用稳定错误码：客户端可 i18n 化。 */
-export const STAFF_POS_ERROR_CODES = {
+const STAFF_POS_ERROR_CODES = {
   PIN_CONFIRM_MISMATCH: "PIN_CONFIRM_MISMATCH",
   PIN_FORMAT_INVALID: "PIN_FORMAT_INVALID",
   POS_STORE_REQUIRED: "POS_STORE_REQUIRED",

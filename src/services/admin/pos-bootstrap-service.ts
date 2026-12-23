@@ -11,10 +11,6 @@ export class PosBootstrapError extends Error {
   }
 }
 
-function metadataObject(value: unknown): Record<string, unknown> {
-  return parseStoreMetadata(value);
-}
-
 export async function getPosBootstrap(storeId: string) {
   const [store] = await db.select({
     id: stores.id,
@@ -30,7 +26,7 @@ export async function getPosBootstrap(storeId: string) {
     label: paymentMethods.name,
     type: paymentMethods.type,
   }).from(paymentMethods).where(eq(paymentMethods.enabled, true)).orderBy(asc(paymentMethods.sort_order));
-  const metadata = metadataObject(store.metadata);
+  const metadata = parseStoreMetadata(store.metadata);
   return {
     contract_version: "pos-v1",
     store: { id: store.id, name: store.name },

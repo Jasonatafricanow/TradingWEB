@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 import { db } from "@/lib/db";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import { auditLogs } from "@/storage/database/shared/schema";
 import type { PosOperatorContext } from "./pos-operator-session-service";
 import { PosApiError } from "./pos-errors";
@@ -85,11 +86,6 @@ export async function getPosTelemetryHealth(input: { storeId: string; repository
   };
 }
 
-function duplicate(error: unknown): boolean {
-  const candidate = error as { code?: unknown; errno?: unknown };
-  return candidate.code === "ER_DUP_ENTRY" || candidate.errno === 1062;
-}
-
 const databaseRepository: PosTelemetryRepository = {
   async insert(records) {
     let accepted = 0;
@@ -109,7 +105,7 @@ const databaseRepository: PosTelemetryRepository = {
         });
         accepted += 1;
       } catch (error) {
-        if (!duplicate(error)) throw error;
+        if (!isDuplicateKeyError(error)) throw error;
         duplicates += 1;
       }
     }

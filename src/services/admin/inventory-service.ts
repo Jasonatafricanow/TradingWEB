@@ -19,6 +19,7 @@ import { enqueuePosAuditEvent, type EnqueuePosAuditEvent } from './pos-audit-out
 import { runIdempotent, type IdempotencyCompletion, type IdempotencyInput } from './pos-idempotency-service';
 import { createTransfer, type CreateTransferParams, type TransferResult } from './transfer-service';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
+import { isDuplicateKeyError } from '@/lib/db-errors';
 import { API_MESSAGES } from '@/lib/api-messages';
 import { logAction } from './audit-service';
 import {
@@ -184,23 +185,23 @@ interface InventoryMutationOptions {
   hooks?: LocationInventoryMutationHooks;
 }
 
-export async function adjustStock(
+async function mutateTargetStock(
   target: string | InventoryTarget,
-  targetStock: number,
-  reason?: string,
+  mode: 'in' | 'out' | 'adjust',
+  quantity: number,
+  note: string | null,
   operatorId?: string,
   options: InventoryMutationOptions = {},
 ) {
-  if (!Number.isInteger(targetStock) || targetStock < 0) throw new Error('目标库存必须是非负整数');
   const normalized = normalizeTarget(target);
   const result = await runLocationInventoryMutation({
     productId: normalized.productId,
     variantId: normalized.variantId,
     storeId: normalized.storeId,
     warehouseId: normalized.warehouseId,
-    mode: 'adjust',
-    quantity: targetStock,
-    note: reason || 'manual set',
+    mode,
+    quantity,
+    note,
     operatorId: operatorId ?? null,
     idempotencyKey: options.idempotencyKey ?? null,
     requireExplicitLocation: options.requireExplicitLocation,
@@ -211,6 +212,17 @@ export async function adjustStock(
 
   const joined = await getJoinedInventoryById(result.inventory_id);
   return joined ? { ...joined, deduplicated: result.deduplicated, transaction_id: result.transaction_id } : joined;
+}
+
+export async function adjustStock(
+  target: string | InventoryTarget,
+  targetStock: number,
+  reason?: string,
+  operatorId?: string,
+  options: InventoryMutationOptions = {},
+) {
+  if (!Number.isInteger(targetStock) || targetStock < 0) throw new Error('目标库存必须是非负整数');
+  return mutateTargetStock(target, 'adjust', targetStock, reason || 'manual set', operatorId, options);
 }
 
 interface TransactionLocationFilters {
@@ -228,11 +240,11 @@ interface TransactionLocationFilters {
   limit?: number;
 }
 
-async function getStockTransactions(
+export async function listTransactions(
   productId?: string,
-  limit = 100,
   variantId?: string | null,
   locationFilters: TransactionLocationFilters = {},
+  limit = 100,
 ) {
   try {
     const where: string[] = [];
@@ -246,13 +258,6 @@ async function getStockTransactions(
     }
     if (locationFilters.unattributedOnly) {
       where.push('tx.warehouse_id IS NULL AND tx.store_id IS NULL');
-    } else if (locationFilters.locationScope === 'exact') {
-      if (locationFilters.warehouseId !== undefined) {
-        addNullableColumnMatch(where, params, 'tx.warehouse_id', locationFilters.warehouseId);
-      }
-      if (locationFilters.storeId !== undefined) {
-        addNullableColumnMatch(where, params, 'tx.store_id', locationFilters.storeId);
-      }
     } else {
       if (locationFilters.warehouseId !== undefined) {
         addNullableColumnMatch(where, params, 'tx.warehouse_id', locationFilters.warehouseId);
@@ -429,25 +434,7 @@ export async function stockIn(
   options: InventoryMutationOptions = {},
 ) {
   if (!Number.isInteger(quantity) || quantity <= 0) throw new Error('数量必须大于 0');
-  const normalized = normalizeTarget(target);
-  const result = await runLocationInventoryMutation({
-    productId: normalized.productId,
-    variantId: normalized.variantId,
-    storeId: normalized.storeId,
-    warehouseId: normalized.warehouseId,
-    mode: 'in',
-    quantity,
-    note: note ?? null,
-    operatorId: operatorId ?? null,
-    idempotencyKey: options.idempotencyKey ?? null,
-    requireExplicitLocation: options.requireExplicitLocation,
-    requireVariantIfMulti: options.requireVariantIfMulti,
-    referenceType: options.referenceType ?? null,
-    referenceId: options.referenceId ?? null,
-  }, options.hooks);
-
-  const joined = await getJoinedInventoryById(result.inventory_id);
-  return joined ? { ...joined, deduplicated: result.deduplicated, transaction_id: result.transaction_id } : joined;
+  return mutateTargetStock(target, 'in', quantity, note ?? null, operatorId, options);
 }
 
 export async function stockOut(
@@ -458,34 +445,7 @@ export async function stockOut(
   options: InventoryMutationOptions = {},
 ) {
   if (!Number.isInteger(quantity) || quantity <= 0) throw new Error('数量必须大于 0');
-  const normalized = normalizeTarget(target);
-  const result = await runLocationInventoryMutation({
-    productId: normalized.productId,
-    variantId: normalized.variantId,
-    storeId: normalized.storeId,
-    warehouseId: normalized.warehouseId,
-    mode: 'out',
-    quantity,
-    note: note ?? null,
-    operatorId: operatorId ?? null,
-    idempotencyKey: options.idempotencyKey ?? null,
-    requireExplicitLocation: options.requireExplicitLocation,
-    requireVariantIfMulti: options.requireVariantIfMulti,
-    referenceType: options.referenceType ?? null,
-    referenceId: options.referenceId ?? null,
-  }, options.hooks);
-
-  const joined = await getJoinedInventoryById(result.inventory_id);
-  return joined ? { ...joined, deduplicated: result.deduplicated, transaction_id: result.transaction_id } : joined;
-}
-
-export async function listTransactions(
-  productId?: string,
-  variantId?: string | null,
-  locationFilters: TransactionLocationFilters = {},
-  limit = 100,
-) {
-  return getStockTransactions(productId, limit, variantId, locationFilters);
+  return mutateTargetStock(target, 'out', quantity, note ?? null, operatorId, options);
 }
 
 // ==================== authenticated POS inventory boundary ====================
@@ -545,13 +505,6 @@ function inventoryCondition(target: {
     eq(inventory.store_id, target.storeId),
     target.warehouseId === null ? isNull(inventory.warehouse_id) : eq(inventory.warehouse_id, target.warehouseId),
   );
-}
-
-function isDuplicateKeyError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const candidate = error as { code?: string; errno?: number; cause?: { code?: string; errno?: number } };
-  return candidate.code === 'ER_DUP_ENTRY' || candidate.errno === 1062
-    || candidate.cause?.code === 'ER_DUP_ENTRY' || candidate.cause?.errno === 1062;
 }
 
 export const databasePosInventoryDependencies: PosInventoryDependencies = {

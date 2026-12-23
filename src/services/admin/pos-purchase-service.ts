@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import type { DbTx } from "@/services/orders/order-pricing-service";
 import {
   inventory,
@@ -161,13 +162,6 @@ function toItem(row: PurchaseItemDisplayRow): PosPurchaseOrderItemRecord {
     variantTitle: row.variantTitle ?? null,
     sku: row.sku ?? null,
   };
-}
-
-function isDuplicateKeyError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const candidate = error as { code?: string; errno?: number; cause?: { code?: string; errno?: number } };
-  return candidate.code === "ER_DUP_ENTRY" || candidate.errno === 1062
-    || candidate.cause?.code === "ER_DUP_ENTRY" || candidate.cause?.errno === 1062;
 }
 
 const purchaseItemSelect = {

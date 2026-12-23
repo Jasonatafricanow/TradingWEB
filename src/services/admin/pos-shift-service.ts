@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
+import { isDuplicateKeyError } from "@/lib/db-errors";
 import { formatCents, parseMoneyToCents } from "@/services/orders/order-money";
 import type { DbTx } from "@/services/orders/order-pricing-service";
 import {
@@ -328,13 +329,6 @@ export async function getCurrentShift(
   if (!shift) return null;
   assertShiftAccess(shift, input.operator);
   return shiftDto(shift);
-}
-
-function isDuplicateKeyError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const candidate = error as { code?: string; errno?: number; cause?: { code?: string; errno?: number } };
-  return candidate.code === "ER_DUP_ENTRY" || candidate.errno === 1062
-    || candidate.cause?.code === "ER_DUP_ENTRY" || candidate.cause?.errno === 1062;
 }
 
 function movementDto(movement: PosCashMovementRecord) {
