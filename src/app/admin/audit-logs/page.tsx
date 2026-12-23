@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState, useCallback } from "react"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
@@ -85,9 +85,9 @@ export default function AdminAuditLogsPage() {
     { value: "payment_method", label: t("audit.entity_payment_method") },
   ]
 
-  const loadLogs = useCallback(async (p?: number) => {
+  const loadLogs = useCallback(async (p = 1) => {
     setLoading(true)
-    const currentPage = p ?? page
+    const currentPage = p
     try {
       const params = new URLSearchParams()
       if (search) params.set("search", search)

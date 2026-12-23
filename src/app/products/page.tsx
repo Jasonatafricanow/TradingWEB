@@ -58,6 +58,8 @@ interface Product {
   description_ja: string | null;
   description_es: string | null;
   price: string;
+  price_min?: string | null;
+  price_max?: string | null;
   category_id: string;
   type: string;
   duration: string | null;
@@ -232,9 +234,9 @@ function ProductCard({
         <div className="mb-4 h-px bg-border-subtle" />
         <div className="flex items-center justify-between gap-3">
           <div>
-            {(product as any).price_min && (product as any).price_max && (product as any).price_min !== (product as any).price_max ? (
+            {product.price_min && product.price_max && product.price_min !== product.price_max ? (
               <span className="text-[22px] font-medium text-foreground">
-                {formatPrice(parseFloat((product as any).price_min))} – {formatPrice(parseFloat((product as any).price_max))}
+                {formatPrice(parseFloat(product.price_min))} – {formatPrice(parseFloat(product.price_max))}
               </span>
             ) : (
               <span className="text-[22px] font-medium text-foreground">

@@ -140,7 +140,8 @@ export async function PUT(
     }
 
     const data = await updateStaff(id, update)
-    const { pos_pin: _pin, ...auditable } = update as StaffUpdate & { pos_pin?: unknown }
+    const auditable = { ...(update as Record<string, unknown>) }
+    delete auditable.pos_pin
     await logActionSafely({
       userId: user.id,
       action: "staff.update",

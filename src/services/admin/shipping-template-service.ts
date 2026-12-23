@@ -1,6 +1,6 @@
 ﻿import { db } from '@/lib/db';
 import { shippingTemplates } from '@/storage/database/shared/schema';
-import { eq, desc, asc } from 'drizzle-orm';
+import { eq, asc } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
 export interface ShippingTemplateInput {

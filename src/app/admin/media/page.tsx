@@ -74,7 +74,8 @@ export default function AdminMediaPage() {
         setMedia(rows);
         setTotal(typeof data.total === "number" ? data.total : rows.length);
       }
-    } catch {
+    } catch (err) {
+      console.warn("[admin/media] failed to load media:", err);
     } finally {
       setLoading(false);
     }
@@ -149,8 +150,8 @@ export default function AdminMediaPage() {
       if (res.ok && json.data?.references) {
         setDeleteReferences(json.data.references);
       }
-    } catch {
-      // Fall back to server check during delete
+    } catch (err) {
+      console.warn("[admin/media] reference lookup failed; server will re-check on delete:", err);
     } finally {
       setReferencesLoading(false);
     }

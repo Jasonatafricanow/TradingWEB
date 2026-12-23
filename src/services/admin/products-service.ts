@@ -680,7 +680,9 @@ export async function createProduct(input: Record<string, unknown>) {
         low_stock_threshold: 10,
       } as typeof inventory.$inferInsert);
     }
-  } catch { /* inventory init 失败不阻塞商品创建 */ }
+  } catch (err) {
+    console.warn('[products] default inventory init failed:', err);
+  }
 
   return data;
 }

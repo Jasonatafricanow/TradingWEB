@@ -24,8 +24,8 @@ export async function GET(request: NextRequest) {
         else if (r.status === "sent") emailOutbox.sent += Number(r.cnt || 0);
         else if (r.status === "failed") emailOutbox.failed += Number(r.cnt || 0);
       }
-    } catch {
-      // email_outbox may not exist yet
+    } catch (err) {
+      console.warn("[ops-health] email_outbox probe failed:", err);
     }
 
     try {
@@ -37,8 +37,8 @@ export async function GET(request: NextRequest) {
         else if (r.status === "processed") posOutbox.processed += Number(r.cnt || 0);
         else if (r.status === "failed") posOutbox.failed += Number(r.cnt || 0);
       }
-    } catch {
-      // pos_audit_outbox may not exist yet
+    } catch (err) {
+      console.warn("[ops-health] pos_audit_outbox probe failed:", err);
     }
 
     return NextResponse.json({ data: { emailOutbox, posOutbox, registeredCrons } });

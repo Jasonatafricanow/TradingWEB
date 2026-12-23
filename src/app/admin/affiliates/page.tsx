@@ -18,8 +18,7 @@ import {
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/client-api";
 import { getErrorMessage } from "@/lib/error-message";
-import { PageHeader } from "../_components";
-import { ArrowsClockwise, CheckCircle, Plus, ShareNetwork, SignOut, Warning, XCircle } from "@phosphor-icons/react";
+import { ArrowsClockwise, CheckCircle, Plus, ShareNetwork, XCircle } from "@phosphor-icons/react";
 import { AffiliateCommissionDialog } from "./commission-dialog";
 
 interface AffiliateData {

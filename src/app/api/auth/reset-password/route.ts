@@ -85,8 +85,8 @@ export async function POST(request: NextRequest) {
            AND (account_user_id = ? OR staff_id IN (SELECT id FROM staff WHERE user_id = ?))`,
         [user.id, user.id],
       )
-    } catch {
-      // Legacy deployments without pos_operator_sessions can still complete password reset.
+    } catch (err) {
+      console.warn("[auth/reset-password] pos_operator_sessions revoke skipped:", err)
     }
 
     return NextResponse.json({

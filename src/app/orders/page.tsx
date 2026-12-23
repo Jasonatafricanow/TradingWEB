@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -88,15 +88,7 @@ export default function OrdersPage() {
   const [filter, setFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
 
-  useEffect(() => {
-    if (!user) {
-      setLoading(false);
-      return;
-    }
-    fetchOrders();
-  }, [user]);
-
-  async function fetchOrders() {
+  const fetchOrders = useCallback(async () => {
     try {
       const res = await apiFetch("/api/orders");
       const result = await res.json();
@@ -108,7 +100,15 @@ export default function OrdersPage() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [t]);
+
+  useEffect(() => {
+    if (!user) {
+      setLoading(false);
+      return;
+    }
+    fetchOrders();
+  }, [user, fetchOrders]);
 
   function orderDisplayNo(order: Order): string {
     return order.order_no || order.id.slice(0, 8).toUpperCase();
@@ -129,7 +129,7 @@ export default function OrdersPage() {
       const json = await res.json();
       if (!res.ok || json.error) throw new Error("PAYMENT_CREATE_FAILED");
       if (json.data?.approvalUrl) {
-        window.location.href = json.data.approvalUrl;
+        window.location.assign(json.data.approvalUrl);
         return;
       }
       if (json.data?.message?.includes("Mock")) {

@@ -42,10 +42,6 @@ export function getStoredToken(): string | null {
   return null
 }
 
-export function setStoredToken(_token: string) {
-  clearStoredToken()
-}
-
 export function clearStoredToken() {
   if (typeof window === "undefined") return
   try {

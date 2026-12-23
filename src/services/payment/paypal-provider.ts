@@ -365,8 +365,8 @@ export class PayPalProvider {
             const orderData = (await orderRes.json()) as PayPalOrderPayload;
             referenceOrderId = orderData.purchase_units?.[0]?.reference_id;
           }
-        } catch {
-          // reference_id 缺失时 upstream 校验会报 missing_reference
+        } catch (err) {
+          console.warn('[paypal] order reference lookup failed:', err);
         }
       }
 

@@ -105,7 +105,6 @@ export const DEFAULT_FORM: ProductFormData = {
 };
 
 const FORM_DECIMAL_FIELDS = new Set<keyof ProductFormData>(["price", "compare_at_price", "cost_price"]);
-const VARIANT_DECIMAL_FIELDS = new Set<keyof ProductVariant>(["price", "compare_at_price", "cost", "weight"]);
 const COMPARED_VARIANT_FIELDS: Array<keyof ProductVariant> = [
   "title",
   "sku",

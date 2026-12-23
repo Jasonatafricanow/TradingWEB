@@ -122,8 +122,8 @@ export async function triggerAbandonedCartCheck() {
           body = dbTemplate.body_html;
           contentType = 'html';
         }
-      } catch {
-        // Fall back to static EMAIL_TEMPLATES.abandonedCart when email_templates is unavailable
+      } catch (err) {
+        console.warn('[abandoned-cart] email_templates lookup failed, using fallback template:', err);
       }
     }
 

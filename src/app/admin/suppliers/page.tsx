@@ -211,8 +211,8 @@ export default function AdminSuppliersPage() {
       if (res.ok && json.data) {
         setApDetail(json.data as ApInvoiceRow);
       }
-    } catch {
-      /* keep summary items */
+    } catch (err) {
+      console.warn("[admin/suppliers] failed to load invoice detail:", err);
     }
   };
   const [legacySuppliers, setLegacySuppliers] = useState<Array<{ id: string; code: string; name: string; is_active: boolean }>>([]);
@@ -248,8 +248,8 @@ export default function AdminSuppliersPage() {
       setLegacyPOs(json.data.unlinkedPurchaseOrders || []);
       setLegacyWarehouses(json.data.candidateWarehouses || []);
       setLegacySuppliers(json.data.suppliers || []);
-    } catch {
-      /* ignore legacy panel errors */
+    } catch (err) {
+      console.warn("[admin/suppliers] failed to load legacy match panel:", err);
     }
   }, []);
 

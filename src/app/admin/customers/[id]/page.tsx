@@ -9,18 +9,38 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Separator } from "@/components/ui/separator"
 import Link from "next/link"
 import { toast } from "sonner"
 import { Skeleton } from "@/components/ui/skeleton"
-import { PageHeader } from "../../_components";
 import { ArrowLeft, CalendarBlank, Crown, CurrencyDollar, Envelope, Heart, MapPin, Package, Phone, ShoppingBag, UserMinus, Wallet, WhatsappLogo } from "@phosphor-icons/react";
+
+interface CustomerDetailInfo {
+  user_id?: string;
+  name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  whatsapp?: string | null;
+  tags?: string | null;
+  total_orders?: number;
+  total_spent?: number | string;
+  spent_by_currency?: Record<string, number>;
+}
+
+interface CustomerDetailData extends CustomerDetailInfo {
+  info?: CustomerDetailInfo;
+  tier?: string | null;
+  membership?: { tier?: { name?: string; discount_percent?: string | number } } | null;
+  wallet?: { balance?: number; active_lots?: number };
+  wishlist?: Array<{ id: string; product_id: string; title: string; price: string; created_at: string }>;
+  addresses?: Array<{ id: string; is_default?: boolean; label?: string; address_line1?: string; city?: string; state?: string; zip?: string; country?: string; phone?: string }>;
+  orders?: Array<{ id: string; order_no?: string; total_amount?: string; currency?: string; status: string; payment_method?: string; created_at: string; order_items?: { product_title: string }[] }>;
+}
 
 export default function CustomerDetailPage() {
   const { t } = useI18n()
   const { id } = useParams<{ id: string }>()
   const router = useRouter()
-  const [data, setData] = useState<any>(null)
+  const [data, setData] = useState<CustomerDetailData | null>(null)
   const [loading, setLoading] = useState(true)
   const [tagInput, setTagInput] = useState("")
 
@@ -123,7 +143,7 @@ export default function CustomerDetailPage() {
               {/* WhatsApp contact */}
               {info.phone && (
                 <Button variant="outline" size="sm" className="w-full gap-2 border-green-500 text-green-700 hover:bg-green-50 mt-2"
-                  onClick={() => window.open(`https://wa.me/${info.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent('您好，我是 GlobalTrade 运营团队')}`, '_blank')}>
+                  onClick={() => window.open(`https://wa.me/${String(info.phone).replace(/[^0-9]/g, '')}?text=${encodeURIComponent('您好，我是 GlobalTrade 运营团队')}`, '_blank')}>
                   <WhatsappLogo className="h-4 w-4" /> WhatsApp 联系
                 </Button>
               )}

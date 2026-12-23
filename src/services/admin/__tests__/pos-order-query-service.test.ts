@@ -78,7 +78,7 @@ describe("POS order query", () => {
 
   it("keeps customer history filtering on the server", async () => {
     const repository: PosOrderQueryRepository = {
-      list: vi.fn(async (query) => ({ rows: [order(1)], total: 61 })),
+      list: vi.fn(async () => ({ rows: [order(1)], total: 61 })),
       withTransaction: vi.fn(),
     };
     await listPosOrders({

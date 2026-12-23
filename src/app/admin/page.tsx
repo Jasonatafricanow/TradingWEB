@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { formatMoney } from "@/lib/format";
 import { PageHeader, StatCard, StatCardGrid, DataTable, type ColumnDef } from "./_components";
 import { Button } from "@/components/ui/button";
@@ -72,6 +73,7 @@ const statusColor: Record<string, string> = {
 };
 
 export default function AdminDashboardPage() {
+  const router = useRouter();
   const { t } = useI18n();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -85,8 +87,8 @@ export default function AdminDashboardPage() {
           const data = await res.json();
           setStats(data.data);
         }
-      } catch {
-        // silently fail
+      } catch (err) {
+        console.warn("[admin/dashboard] failed to fetch stats:", err);
       } finally {
         setLoading(false);
       }
@@ -311,7 +313,7 @@ export default function AdminDashboardPage() {
             columns={orderColumns}
             keyExtractor={(r) => r.id}
             loading={loading}
-            onRowClick={(r) => { window.location.href = `/admin/orders/${r.id}`; }}
+            onRowClick={(r) => { router.push(`/admin/orders/${r.id}`); }}
           />
         </div>
       </div>

@@ -14,7 +14,6 @@
 import { sql } from "drizzle-orm";
 import mysql from "mysql2/promise";
 
-import { db } from "@/lib/db";
 import { posTransaction, runIdempotent } from "@/services/admin/pos-idempotency-service";
 
 if (process.env.IDEMPOTENCY_EXPERIMENT_ALLOW_DISPOSABLE_DB !== "1" || !/^tw_replay_[a-z0-9_]+$/.test(process.env.DB_NAME ?? "")) {

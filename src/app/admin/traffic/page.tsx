@@ -1,7 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
-import { useI18n } from "@/contexts/i18n-context"
+import { useCallback, useEffect, useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -12,13 +11,12 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   AreaChart, Area, Legend, PieChart, Pie, Cell,
 } from "@/components/charts"
 import { toast } from "sonner"
 import { apiFetch } from "@/lib/client-api"
 import { getErrorMessage } from "@/lib/error-message"
-import { PageHeader } from "../_components";
 import { ArrowSquareOut, ArrowsClockwise, Eye, Globe, Users, WhatsappLogo } from "@phosphor-icons/react";
 
 interface TrafficSummary {
@@ -39,12 +37,11 @@ interface TrafficSummary {
 const COLORS = ["#3b82f6", "#22c55e", "#eab308", "#ef4444", "#8b5cf6", "#ec4899", "#14b8a6", "#f97316"]
 
 export default function AdminTrafficPage() {
-  const { t } = useI18n()
   const [days, setDays] = useState("30")
   const [data, setData] = useState<TrafficSummary | null>(null)
   const [loading, setLoading] = useState(true)
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true)
     try {
       const res = await apiFetch(`/api/admin/traffic?days=${days}`)
@@ -58,9 +55,9 @@ export default function AdminTrafficPage() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [days])
 
-  useEffect(() => { loadData() }, [days])
+  useEffect(() => { loadData() }, [loadData])
 
   if (loading) {
     return (

@@ -302,8 +302,8 @@ export async function getCustomerDetail(
         list.push(item);
         itemsByOrder.set(item.order_id, list);
       }
-    } catch {
-      // order_items lookup failure degrades gracefully to empty items
+    } catch (err) {
+      console.warn('[admin/customers] order_items lookup failed, degrading to empty items:', err);
     }
   }
   const ordersWithItems = userOrders.map((o) => ({
@@ -482,48 +482,44 @@ export async function getCustomerStats(options?: { storeId?: string | null }) {
 
   let total = 0;
   try {
-    try {
-      if (storeId) {
-        const [totalRow] = await db.$client.execute(
-          'SELECT COUNT(DISTINCT user_id) AS count FROM orders WHERE store_id = ?',
-          [storeId],
-        );
-        total = Number((totalRow as Record<string, unknown>[])[0]?.count || 0);
-      } else {
-        const [totalRow] = await db.$client.execute('SELECT COUNT(*) AS count FROM users');
-        total = Number((totalRow as Record<string, unknown>[])[0]?.count || 0);
-      }
-    } catch {
-      // users table may not exist
+    if (storeId) {
+      const [totalRow] = await db.$client.execute(
+        'SELECT COUNT(DISTINCT user_id) AS count FROM orders WHERE store_id = ?',
+        [storeId],
+      );
+      total = Number((totalRow as Record<string, unknown>[])[0]?.count || 0);
+    } else {
+      const [totalRow] = await db.$client.execute('SELECT COUNT(*) AS count FROM users');
+      total = Number((totalRow as Record<string, unknown>[])[0]?.count || 0);
     }
-
-    const [ordersRow] = await db.$client.execute(
-      `SELECT COUNT(DISTINCT user_id) AS count FROM orders WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) AND ${paid}${storeClause}`,
-      storeParams,
-    );
-    const active = Number((ordersRow as Record<string, unknown>[])[0]?.count || 0);
-
-    const [revenueRows] = await db.$client.execute(
-      `SELECT COALESCE(NULLIF(UPPER(currency), ''), 'USD') AS currency,
-              COALESCE(SUM(${net}), 0) AS total
-       FROM orders
-       WHERE ${paid}${storeClause}
-       GROUP BY COALESCE(NULLIF(UPPER(currency), ''), 'USD')`,
-      storeParams,
-    );
-    const agg = aggregateCurrencyAmounts(
-      (revenueRows as Array<{ currency?: string; total?: number | string }>) || [],
-      rates,
-    );
-
-    return {
-      totalCustomers: total,
-      activeCustomers: active,
-      totalRevenue: agg.usdTotal,
-      revenueByCurrency: agg.byCurrency,
-      baseCurrency: 'USD' as const,
-    };
-  } catch (error) {
-    throw error;
+  } catch (err) {
+    console.warn('[admin/customers] users count lookup failed:', err);
   }
+
+  const [ordersRow] = await db.$client.execute(
+    `SELECT COUNT(DISTINCT user_id) AS count FROM orders WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) AND ${paid}${storeClause}`,
+    storeParams,
+  );
+  const active = Number((ordersRow as Record<string, unknown>[])[0]?.count || 0);
+
+  const [revenueRows] = await db.$client.execute(
+    `SELECT COALESCE(NULLIF(UPPER(currency), ''), 'USD') AS currency,
+            COALESCE(SUM(${net}), 0) AS total
+     FROM orders
+     WHERE ${paid}${storeClause}
+     GROUP BY COALESCE(NULLIF(UPPER(currency), ''), 'USD')`,
+    storeParams,
+  );
+  const agg = aggregateCurrencyAmounts(
+    (revenueRows as Array<{ currency?: string; total?: number | string }>) || [],
+    rates,
+  );
+
+  return {
+    totalCustomers: total,
+    activeCustomers: active,
+    totalRevenue: agg.usdTotal,
+    revenueByCurrency: agg.byCurrency,
+    baseCurrency: 'USD' as const,
+  };
 }

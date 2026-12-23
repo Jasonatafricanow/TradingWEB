@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useI18n } from "@/contexts/i18n-context";
 import { apiFetch } from "@/lib/client-api";
 import { PageHeader, DataTable, type ColumnDef } from "../_components";
 import { Button } from "@/components/ui/button";
@@ -9,7 +8,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
@@ -50,7 +48,6 @@ const columns: ColumnDef<PaymentMethod>[] = [
 ];
 
 export default function AdminPaymentMethodsPage() {
-  const { t } = useI18n();
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [loading, setLoading] = useState(true);
 

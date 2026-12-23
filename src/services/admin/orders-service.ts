@@ -94,7 +94,7 @@ export async function listOrdersPaginated(params: PaginationParams = {}): Promis
   const offset = (page - 1) * limit;
 
   const conditions: string[] = [];
-  const bindings: any[] = [];
+  const bindings: (string | number)[] = [];
 
   if (params.storeId) {
     conditions.push('o.store_id = ?');
@@ -264,91 +264,87 @@ export async function getOrderStats(storeId?: string | null) {
 }
 
 export async function getAdminOrderDetail(orderId: string, allowedStoreId?: string | null) {
-  try {
-    const [orderRows] = await db.$client.execute(
-      'SELECT * FROM orders WHERE id = ? LIMIT 1',
-      [orderId]
-    );
-    const order = (orderRows as Record<string, unknown>[])[0];
-    if (!order) return null;
-    if (allowedStoreId && String(order.store_id || '') !== allowedStoreId) {
-      throw new AuthError('Access denied for this store order', 403);
-    }
-
-    const [items] = await db.$client.execute(
-      'SELECT * FROM order_items WHERE order_id = ?',
-      [orderId]
-    );
-
-    let timeline: Record<string, unknown>[] = [];
-    try {
-      const [tlRows] = await db.$client.execute(
-        'SELECT * FROM order_timeline WHERE order_id = ? ORDER BY created_at DESC LIMIT 50',
-        [orderId]
-      );
-      timeline = (tlRows as Record<string, unknown>[]) || [];
-    } catch {
-      // timeline table may not exist yet
-    }
-
-    let refundRecords: Record<string, unknown>[] = [];
-    try {
-      const [rfRows] = await db.$client.execute(
-        'SELECT * FROM refunds WHERE order_id = ? ORDER BY created_at DESC',
-        [orderId]
-      );
-      refundRecords = (rfRows as Record<string, unknown>[]) || [];
-    } catch {
-      // refunds table may not exist yet
-    }
-
-    let shipmentRecords: Record<string, unknown>[] = [];
-    try {
-      const [shRows] = await db.$client.execute(
-        'SELECT * FROM shipments WHERE order_id = ? ORDER BY created_at DESC',
-        [orderId]
-      );
-      shipmentRecords = (shRows as Record<string, unknown>[]) || [];
-    } catch {
-      // shipments table may not exist yet
-    }
-
-    let customerOrders: Record<string, unknown>[] = [];
-    const buyerEmail = order.buyer_email as string | null;
-    const userId = order.user_id as string | null;
-
-    if (buyerEmail || userId) {
-      try {
-        const storeFilterSql = allowedStoreId ? ' AND store_id = ?' : '';
-        if (buyerEmail) {
-          const [coRows] = await db.$client.execute(
-            `SELECT id, order_no, status, total_amount, created_at FROM orders WHERE buyer_email = ? AND id != ?${storeFilterSql} ORDER BY created_at DESC LIMIT 10`,
-            allowedStoreId ? [buyerEmail, orderId, allowedStoreId] : [buyerEmail, orderId]
-          );
-          customerOrders = (coRows as Record<string, unknown>[]) || [];
-        } else if (userId) {
-          const [coRows] = await db.$client.execute(
-            `SELECT id, order_no, status, total_amount, created_at FROM orders WHERE user_id = ? AND id != ?${storeFilterSql} ORDER BY created_at DESC LIMIT 10`,
-            allowedStoreId ? [userId, orderId, allowedStoreId] : [userId, orderId]
-          );
-          customerOrders = (coRows as Record<string, unknown>[]) || [];
-        }
-      } catch {
-        // non-critical
-      }
-    }
-
-    return {
-      ...order,
-      items: items || [],
-      timeline: timeline || [],
-      refunds: refundRecords,
-      shipments: shipmentRecords,
-      customer_orders: customerOrders || [],
-    };
-  } catch (error) {
-    throw error;
+  const [orderRows] = await db.$client.execute(
+    'SELECT * FROM orders WHERE id = ? LIMIT 1',
+    [orderId]
+  );
+  const order = (orderRows as Record<string, unknown>[])[0];
+  if (!order) return null;
+  if (allowedStoreId && String(order.store_id || '') !== allowedStoreId) {
+    throw new AuthError('Access denied for this store order', 403);
   }
+
+  const [items] = await db.$client.execute(
+    'SELECT * FROM order_items WHERE order_id = ?',
+    [orderId]
+  );
+
+  let timeline: Record<string, unknown>[] = [];
+  try {
+    const [tlRows] = await db.$client.execute(
+      'SELECT * FROM order_timeline WHERE order_id = ? ORDER BY created_at DESC LIMIT 50',
+      [orderId]
+    );
+    timeline = (tlRows as Record<string, unknown>[]) || [];
+  } catch (err) {
+    console.warn('[admin/orders] timeline lookup failed:', err);
+  }
+
+  let refundRecords: Record<string, unknown>[] = [];
+  try {
+    const [rfRows] = await db.$client.execute(
+      'SELECT * FROM refunds WHERE order_id = ? ORDER BY created_at DESC',
+      [orderId]
+    );
+    refundRecords = (rfRows as Record<string, unknown>[]) || [];
+  } catch (err) {
+    console.warn('[admin/orders] refunds lookup failed:', err);
+  }
+
+  let shipmentRecords: Record<string, unknown>[] = [];
+  try {
+    const [shRows] = await db.$client.execute(
+      'SELECT * FROM shipments WHERE order_id = ? ORDER BY created_at DESC',
+      [orderId]
+    );
+    shipmentRecords = (shRows as Record<string, unknown>[]) || [];
+  } catch (err) {
+    console.warn('[admin/orders] shipments lookup failed:', err);
+  }
+
+  let customerOrders: Record<string, unknown>[] = [];
+  const buyerEmail = order.buyer_email as string | null;
+  const userId = order.user_id as string | null;
+
+  if (buyerEmail || userId) {
+    try {
+      const storeFilterSql = allowedStoreId ? ' AND store_id = ?' : '';
+      if (buyerEmail) {
+        const [coRows] = await db.$client.execute(
+          `SELECT id, order_no, status, total_amount, created_at FROM orders WHERE buyer_email = ? AND id != ?${storeFilterSql} ORDER BY created_at DESC LIMIT 10`,
+          allowedStoreId ? [buyerEmail, orderId, allowedStoreId] : [buyerEmail, orderId]
+        );
+        customerOrders = (coRows as Record<string, unknown>[]) || [];
+      } else if (userId) {
+        const [coRows] = await db.$client.execute(
+          `SELECT id, order_no, status, total_amount, created_at FROM orders WHERE user_id = ? AND id != ?${storeFilterSql} ORDER BY created_at DESC LIMIT 10`,
+          allowedStoreId ? [userId, orderId, allowedStoreId] : [userId, orderId]
+        );
+        customerOrders = (coRows as Record<string, unknown>[]) || [];
+      }
+    } catch (err) {
+      console.warn('[admin/orders] related customer orders lookup failed:', err);
+    }
+  }
+
+  return {
+    ...order,
+    items: items || [],
+    timeline: timeline || [],
+    refunds: refundRecords,
+    shipments: shipmentRecords,
+    customer_orders: customerOrders || [],
+  };
 }
 
 export async function updateAdminOrder(id: string, data: Record<string, unknown>) {

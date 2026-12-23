@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
 import { listCategories, createCategory } from "@/services/admin/categories-service";
 

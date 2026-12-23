@@ -1,6 +1,6 @@
 import { db } from '@/lib/db';
-import { eq, gte, ne, and, inArray, like } from 'drizzle-orm';
-import { products, orders, productRecommendations } from '@/storage/database/shared/schema';
+import { eq, gte, ne, and, inArray } from 'drizzle-orm';
+import { products, productRecommendations } from '@/storage/database/shared/schema';
 import { pageViews } from '@/storage/database/shared/schema';
 import { orderItems } from '@/storage/database/shared/schema';
 import { sanitizePublicProduct } from '@/services/products/product-service';

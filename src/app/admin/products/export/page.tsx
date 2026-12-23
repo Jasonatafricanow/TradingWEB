@@ -60,8 +60,8 @@ export default function AdminProductsExportPage() {
             );
           }
         }
-      } catch {
-        // silently fail
+      } catch (err) {
+        console.warn("[admin/products/export] failed to load filter options:", err);
       }
     };
     fetchOptions();

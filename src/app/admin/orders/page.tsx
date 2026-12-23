@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { useI18n } from "@/contexts/i18n-context";
 import { PageHeader, DataTable, FilterBar, type ColumnDef } from "../_components";
 import { CatalogSkuPicker, type CatalogSkuOption } from "../_components/CatalogSkuPicker";
@@ -104,6 +105,7 @@ const orderColumns: ColumnDef<Order>[] = [
 ];
 
 export default function AdminOrdersPage() {
+  const router = useRouter();
   const { t } = useI18n();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
@@ -232,7 +234,9 @@ export default function AdminOrdersPage() {
         const sJson = await statsRes.json().catch(() => ({}));
         if (sJson?.data) setStats(sJson.data);
       }
-    } catch { /* 角标计数失败不影响列表 */ }
+    } catch (err) {
+      console.warn("[admin/orders] view counts load failed:", err);
+    }
   }, []);
 
   const fetchOrders = useCallback(async () => {
@@ -409,7 +413,7 @@ export default function AdminOrdersPage() {
         keyExtractor={(r) => r.id}
         loading={loading}
         pagination={{ page, pageSize, total, onPageChange: setPage }}
-        onRowClick={(r) => window.location.href = `/admin/orders/${r.id}`}
+        onRowClick={(r) => router.push(`/admin/orders/${r.id}`)}
       />
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>

@@ -9,9 +9,8 @@ import { allocateInventory } from '@/services/inventory/inventory-allocation-ser
 import { formatCents, parseMoneyToCents } from '@/services/orders/order-money';
 import { recordOrderPayment } from '@/services/orders/order-payment-service';
 import { priceOrder, type DbTx, type PricedOrder } from '@/services/orders/order-pricing-service';
-import { orderItems, orders, orderTimeline, paymentMethods, posExchanges, stores } from '@/storage/database/shared/schema';
+import { orderItems, orders, paymentMethods, posExchanges, stores } from '@/storage/database/shared/schema';
 import {
-  hashPosRequest,
   type PosExchangeRequest,
   type PosOrderDto,
   type PosPaymentInput,

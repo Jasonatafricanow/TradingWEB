@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react"
 import { useI18n } from "@/contexts/i18n-context"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -20,7 +20,6 @@ import { toast } from "sonner"
 import { apiFetch } from "@/lib/client-api"
 import { getErrorMessage } from "@/lib/error-message"
 import { CURRENCIES } from "@/config/currency"
-import { PageHeader } from "../_components";
 import { ArrowsClockwise, PencilSimple, Plus, Storefront } from "@phosphor-icons/react";
 
 interface WarehouseOption {
@@ -201,7 +200,7 @@ export default function AdminStoresPage() {
     return <Badge variant={colors[status] || "secondary"}>{labels[status] || status}</Badge>
   }
 
-  const renderStoreFields = (isEdit: boolean) => (
+  const renderStoreFields = () => (
     <div className="grid grid-cols-2 gap-3">
       <div className="col-span-2"><Label>店铺名称 *</Label><Input value={name} onChange={e => setName(e.target.value)} /></div>
       <div className="col-span-2"><Label>Slug</Label><Input value={slug} onChange={e => setSlug(e.target.value)} /></div>
@@ -295,7 +294,7 @@ export default function AdminStoresPage() {
               </Button></DialogTrigger>
               <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
                 <DialogHeader><DialogTitle>添加店铺</DialogTitle></DialogHeader>
-                {renderStoreFields(false)}
+                {renderStoreFields()}
                 <Button onClick={() => handleSave(false)} className="w-full mt-2">确认添加</Button>
               </DialogContent>
             </Dialog>
@@ -357,7 +356,7 @@ export default function AdminStoresPage() {
         <Dialog open={editOpen} onOpenChange={setEditOpen}>
           <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader><DialogTitle>编辑店铺</DialogTitle></DialogHeader>
-            {renderStoreFields(true)}
+            {renderStoreFields()}
             <Button onClick={() => handleSave(true)} className="w-full mt-2">保存修改</Button>
           </DialogContent>
         </Dialog>

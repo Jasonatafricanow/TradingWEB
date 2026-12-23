@@ -6,13 +6,15 @@ import { isValidProviderPaymentId } from "./payment-validation"
 
 export class StripeProvider {
   name = "Stripe"
+  readonly sandbox: boolean
   private publicKey: string
   private secretKey: string
   private baseUrl = "https://api.stripe.com/v1"
 
-  constructor(publicKey: string, secretKey: string, _sandbox: boolean) {
+  constructor(publicKey: string, secretKey: string, sandbox = true) {
     this.publicKey = publicKey
     this.secretKey = secretKey
+    this.sandbox = sandbox
   }
 
   async createPayment(params: {

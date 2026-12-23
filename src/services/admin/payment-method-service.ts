@@ -62,7 +62,7 @@ export async function createPaymentMethod(input: PaymentMethodInput) {
     type: input.type,
     enabled: input.enabled ?? true,
     sort_order: input.sort_order ?? 0,
-  } as any);
+  } as typeof paymentMethods.$inferInsert);
   const [data] = await db.select().from(paymentMethods).where(eq(paymentMethods.id, id)).limit(1);
   return data;
 }
@@ -78,11 +78,11 @@ export async function updatePaymentMethod(id: string, input: Partial<PaymentMeth
 
   if (Object.keys(updates).length === 0) return getPaymentMethod(id);
 
-  await db.update(paymentMethods).set(updates as any).where(eq(paymentMethods.id, id));
+  await db.update(paymentMethods).set(updates as Partial<typeof paymentMethods.$inferInsert>).where(eq(paymentMethods.id, id));
   return getPaymentMethod(id);
 }
 
 export async function deletePaymentMethod(id: string) {
   // Soft delete: set enabled=false
-  await db.update(paymentMethods).set({ enabled: false } as any).where(eq(paymentMethods.id, id));
+  await db.update(paymentMethods).set({ enabled: false } as Partial<typeof paymentMethods.$inferInsert>).where(eq(paymentMethods.id, id));
 }

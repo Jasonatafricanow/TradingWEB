@@ -2,13 +2,12 @@
 
 import { useEffect, useState } from "react"
 import { useI18n } from "@/contexts/i18n-context"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
@@ -17,7 +16,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { toast } from "sonner"
 import { apiFetch } from "@/lib/client-api"
 import { getErrorMessage } from "@/lib/error-message"
-import { PageHeader } from "../_components";
 import { ArrowsClockwise, Package, PencilSimple, Plus, ToggleLeft, ToggleRight, Trash, Truck } from "@phosphor-icons/react";
 
 interface ShippingTemplate {
@@ -307,8 +305,9 @@ export default function AdminShippingTemplatesPage() {
         const ptJson = await ptRes.json().catch(() => ({}))
         setProductTypes(ptJson.data || [])
       }
-    } catch { /* ignore */ }
-    finally { setMethodsLoading(false) }
+    } catch (err) {
+      console.warn("[admin/shipping-templates] failed to load delivery methods:", err)
+    } finally { setMethodsLoading(false) }
   }
 
   const openMethodCreate = () => {

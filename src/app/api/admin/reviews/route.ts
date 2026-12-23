@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
+import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware"
 import { listAllReviews, approveReview, deleteReview } from "@/services/review-service"
 
 export async function GET(request: NextRequest) {

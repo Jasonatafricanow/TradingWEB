@@ -37,8 +37,8 @@ export async function adminCreateAffiliate(input: {
     if (matched?.id) {
       userId = String(matched.id);
     }
-  } catch {
-    // Fallback to placeholder id if users lookup fails
+  } catch (err) {
+    console.warn('[affiliate] users lookup failed, using placeholder id:', err);
   }
   const rate = rateNum.toFixed(2);
   const status = input.status || 'active';
@@ -52,13 +52,13 @@ export async function adminCreateAffiliate(input: {
     throw error;
   }
   const [rows] = await db.$client.execute('SELECT * FROM affiliates WHERE id = ?', [id]);
-  return (rows as Record<string, any>[])[0];
+  return (rows as Record<string, unknown>[])[0];
 }
 
 export async function applyAffiliate(userId: string, nickname: string) {
   try {
     const [existingRows] = await db.$client.execute('SELECT * FROM affiliates WHERE user_id = ? LIMIT 1', [userId]);
-    const existing = (existingRows as Record<string, any>[])[0];
+    const existing = (existingRows as Record<string, unknown>[])[0];
     if (existing) return existing;
 
     const code = generateAffiliateCode(nickname);
@@ -68,19 +68,34 @@ export async function applyAffiliate(userId: string, nickname: string) {
       [id, userId, code, nickname, 'pending']
     );
     const [rows] = await db.$client.execute('SELECT * FROM affiliates WHERE id = ?', [id]);
-    return (rows as Record<string, any>[])[0];
+    return (rows as Record<string, unknown>[])[0];
   } catch (error) {
     if (isDuplicateError(error)) throw new ConflictError('推广码生成冲突，请重试');
     throw error;
   }
 }
 
-export async function getMyAffiliate(userId: string): Promise<Record<string, any> | null> {
-  const [rows] = await db.$client.execute('SELECT * FROM affiliates WHERE user_id = ? LIMIT 1', [userId]);
-  return (rows as Record<string, any>[])[0] || null;
+interface AffiliateRow {
+  id: string;
+  user_id: string;
+  email?: string | null;
+  code: string;
+  nickname: string;
+  rate?: string | null;
+  balance?: string | null;
+  total_earned?: string | null;
+  total_paid?: string | null;
+  min_payout?: string | null;
+  status: string;
+  [key: string]: unknown;
 }
 
-export async function getAffiliateDashboard(affiliateId: string): Promise<Record<string, any>> {
+export async function getMyAffiliate(userId: string): Promise<AffiliateRow | null> {
+  const [rows] = await db.$client.execute('SELECT * FROM affiliates WHERE user_id = ? LIMIT 1', [userId]);
+  return (rows as AffiliateRow[])[0] || null;
+}
+
+export async function getAffiliateDashboard(affiliateId: string): Promise<Record<string, unknown>> {
   const [[affRows], [refRows]] = await Promise.all([
     db.$client.execute('SELECT * FROM affiliates WHERE id = ?', [affiliateId]),
     db.$client.execute(
@@ -88,8 +103,8 @@ export async function getAffiliateDashboard(affiliateId: string): Promise<Record
       [affiliateId],
     ),
   ]);
-  const affiliate = (affRows as Record<string, any>[])[0];
-  const referrals = refRows as Record<string, any>[];
+  const affiliate = (affRows as Record<string, unknown>[])[0];
+  const referrals = refRows as Record<string, unknown>[];
   // Sum in cents: a commission and its refund reversals must net to exactly 0.
   const cents = (value: unknown) => Math.round(parseFloat(String(value ?? '0')) * 100);
   const sumCents = (status: string) => referrals.filter((r) => r.status === status).reduce((s, r) => s + cents(r.commission), 0);
@@ -103,7 +118,7 @@ export async function getAffiliateDashboard(affiliateId: string): Promise<Record
   };
 }
 
-export async function requestPayout(affiliateId: string, amount: number): Promise<Record<string, any> | void> {
+export async function requestPayout(affiliateId: string, amount: number): Promise<Record<string, unknown> | void> {
   const payoutAmount = Math.round(Number(amount) * 100) / 100;
   if (!Number.isFinite(amount) || payoutAmount <= 0) throw new ValidationError('提现金额无效');
   const payoutCents = Math.round(payoutAmount * 100);
@@ -117,7 +132,7 @@ export async function requestPayout(affiliateId: string, amount: number): Promis
       'SELECT id, balance, min_payout, status FROM affiliates WHERE id = ? FOR UPDATE',
       [affiliateId]
     );
-    const affiliate = (affRows as Record<string, any>[])[0];
+    const affiliate = (affRows as Record<string, unknown>[])[0];
     if (!affiliate) throw new NotFoundError('推广者不存在');
     if (affiliate.status !== 'active') throw new ValidationError('推广账号未激活');
 
@@ -148,7 +163,7 @@ export async function requestPayout(affiliateId: string, amount: number): Promis
   }
 
   const [rows] = await db.$client.execute('SELECT * FROM referrals WHERE id = ?', [id]);
-  return (rows as Record<string, any>[])[0];
+  return (rows as Record<string, unknown>[])[0];
 }
 
 export async function listAffiliates() {
@@ -180,7 +195,7 @@ export async function reviewAffiliate(id: string, status: 'active' | 'suspended'
     throw new ConflictError('推广账号状态已变更，无法更新');
   }
   const [rows] = await db.$client.execute('SELECT * FROM affiliates WHERE id = ?', [id]);
-  return (rows as Record<string, any>[])[0];
+  return (rows as Record<string, unknown>[])[0];
 }
 
 export async function listPayouts(status: string = 'pending') {
@@ -280,7 +295,7 @@ export async function approvePayout(id: string) {
   }
 
   const [rows] = await db.$client.execute('SELECT * FROM referrals WHERE id = ?', [id]);
-  return (rows as Record<string, any>[])[0];
+  return (rows as Record<string, unknown>[])[0];
 }
 
 export async function rejectPayout(id: string) {
@@ -314,5 +329,5 @@ export async function rejectPayout(id: string) {
   }
 
   const [rows] = await db.$client.execute('SELECT * FROM referrals WHERE id = ?', [id]);
-  return (rows as Record<string, any>[])[0];
+  return (rows as Record<string, unknown>[])[0];
 }

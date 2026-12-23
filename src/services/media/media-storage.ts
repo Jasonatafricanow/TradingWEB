@@ -1,6 +1,7 @@
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import type { S3ClientConfig } from "@aws-sdk/client-s3";
 import { db } from "@/lib/db";
 import { ValidationError } from "@/lib/errors";
 import { mediaLibrary } from "@/storage/database/shared/schema";
@@ -54,9 +55,9 @@ function isS3Configured(): boolean {
   return Boolean(getS3Bucket() && getS3Region());
 }
 
-async function createS3Client(): Promise<any> {
+async function createS3Client() {
   const { S3Client } = await import("@aws-sdk/client-s3");
-  const config: any = {
+  const config: S3ClientConfig = {
     region: getS3Region() || "us-east-1",
   };
 

@@ -137,8 +137,8 @@ export default function AdminProductsImportPage() {
         if (active && codes.length > 0) {
           setValidTypes(codes);
         }
-      } catch {
-        // Keep built-in fallback types
+      } catch (err) {
+        console.warn("[admin/products/import] failed to load product types, using built-in defaults:", err);
       }
     })();
     return () => {

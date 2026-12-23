@@ -251,8 +251,8 @@ export default function AdminPurchaseOrderDetailPage() {
         const firstReady = list.find((a) => a.has_pin) || list[0];
         if (firstReady) setApproverStaffId(firstReady.id);
       }
-    } catch {
-      // keep dialog open; submission will surface any error
+    } catch (err) {
+      console.warn("[admin/purchase-orders] failed to load approvers:", err);
     }
   };
 
@@ -345,8 +345,8 @@ export default function AdminPurchaseOrderDetailPage() {
       const list = ((json.data || []) as Array<{ id: string; name: string; type: string; is_active: boolean }>)
         .filter((w) => w.is_active && w.type !== "supplier");
       setWarehousesList(list);
-    } catch {
-      // non-blocking
+    } catch (err) {
+      console.warn("[admin/purchase-orders] failed to load warehouses for draft editor:", err);
     }
   };
 

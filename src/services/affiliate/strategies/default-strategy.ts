@@ -1,6 +1,4 @@
 ﻿import { db } from '@/lib/db';
-import { eq, gte } from 'drizzle-orm';
-import { orders } from '@/storage/database/shared/schema';
 import type { WithdrawEligibility } from './types';
 
 export const defaultStrategy = {
@@ -21,14 +19,14 @@ export const defaultStrategy = {
     const none = { maxWithdrawable: 0, achieved: 0, required: 0 };
     try {
       const [affRows] = await db.$client.execute('SELECT balance, min_payout FROM affiliates WHERE id = ?', [affiliateId]);
-      const affiliate = (affRows as Record<string, any>[])[0];
+      const affiliate = (affRows as Array<{ balance?: string | null; min_payout?: string | null }>)[0];
       if (!affiliate) return { eligible: false, reason: 'affiliate_not_found', ...none };
       const balance = parseFloat(affiliate.balance || '0');
       const minimum = parseFloat(affiliate.min_payout || '10');
       const amounts = { maxWithdrawable: balance, achieved: balance, required: minimum };
       if (balance < minimum) return { eligible: false, reason: 'min_payout_not_reached', ...amounts };
       return { eligible: true, ...amounts };
-    } catch (error) {
+    } catch {
       return { eligible: false, reason: 'eligibility_check_failed', ...none };
     }
   },
@@ -37,7 +35,7 @@ export const defaultStrategy = {
     const eligibility = await this.checkWithdrawEligibility(affiliateId);
     if (!eligibility.eligible) return { approved: false, finalAmount: 0, reason: eligibility.reason };
     const [affRows] = await db.$client.execute('SELECT balance FROM affiliates WHERE id = ?', [affiliateId]);
-    const affiliate = (affRows as Record<string, any>[])[0];
+    const affiliate = (affRows as Array<{ balance?: string | null }>)[0];
     const balance = parseFloat(affiliate.balance || '0');
     const finalAmount = Math.min(amount, balance);
     return { approved: true, finalAmount };
@@ -46,17 +44,17 @@ export const defaultStrategy = {
   async processExitSettlement(affiliateId: string): Promise<{ eligible: boolean; finalPayout: number; reason?: string }> {
     try {
       const [affRows] = await db.$client.execute('SELECT balance FROM affiliates WHERE id = ?', [affiliateId]);
-      const affiliate = (affRows as Record<string, any>[])[0];
+      const affiliate = (affRows as Array<{ balance?: string | null }>)[0];
       if (!affiliate) return { eligible: false, finalPayout: 0, reason: 'Affiliate not found' };
       const balance = parseFloat(affiliate.balance || '0');
       if (balance <= 0) return { eligible: true, finalPayout: 0 };
       return { eligible: true, finalPayout: balance };
-    } catch (error) {
+    } catch {
       return { eligible: false, finalPayout: 0, reason: 'Error processing exit' };
     }
   },
 
-  getDashboardExtra(affiliateId: string): Record<string, any> {
+  getDashboardExtra(): Record<string, unknown> {
     return {};
   },
 };

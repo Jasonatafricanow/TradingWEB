@@ -16,7 +16,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog"
 import {
-  Gear, Envelope, User, Spinner, FloppyDisk, Crown, TrendUp, MapPin, Phone,
+  Envelope, User, Spinner, FloppyDisk, Crown, MapPin, Phone,
   Plus, Trash, Wallet, Gift, Tag, Clock,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
@@ -59,6 +59,19 @@ interface AvailableCoupon {
   discount: string
   expires_at: string | null
   is_used: boolean
+}
+
+interface CustomerAddress {
+  id: string;
+  label?: string;
+  phone?: string;
+  address_line1: string;
+  address_line2?: string;
+  city: string;
+  state?: string;
+  zip?: string;
+  country?: string;
+  is_default?: boolean;
 }
 
 export default function AccountPage() {
@@ -108,7 +121,7 @@ export default function AccountPage() {
       : t("account.wallet_usable_at_checkout")
   }
 
-  const [addresses, setAddresses] = useState<any[]>([])
+  const [addresses, setAddresses] = useState<CustomerAddress[]>([])
   const [addrForm, setAddrForm] = useState({ label: "", phone: "", address_line1: "", address_line2: "", city: "", state: "", zip: "", country: "Moz", is_default: false })
   const [addrOpen, setAddrOpen] = useState(false)
 
@@ -117,7 +130,9 @@ export default function AccountPage() {
       const res = await apiFetch("/api/addresses")
       const json = await res.json()
       setAddresses(json.data || [])
-    } catch {}
+    } catch (err) {
+      console.warn("[account] failed to load addresses:", err)
+    }
   }
 
   const saveAddress = async () => {

@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "sonner"
-import { PageHeader, DataTable, type ColumnDef } from "../_components";
+import { DataTable, type ColumnDef } from "../_components";
 import { ArrowsClockwise, ChartBar, Copy, DownloadSimple, MagnifyingGlass, PencilSimple, Plus, Tag, Trash } from "@phosphor-icons/react";
 
 const COUPON_PAGE_SIZE = 20;

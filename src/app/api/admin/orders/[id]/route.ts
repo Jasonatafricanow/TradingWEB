@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
 import { getAdminOrderDetail, updateAdminOrder } from "@/services/admin/orders-service";
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";

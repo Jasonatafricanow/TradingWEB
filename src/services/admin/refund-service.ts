@@ -31,7 +31,7 @@ import {
   type RefundTender, type RefundTenderBasis,
 } from './pos-refund-tenders';
 import { restoreInventory } from '@/services/inventory/inventory-allocation-service';
-import { RefundStatus, isRefundStatus } from '@/lib/enums';
+import { RefundStatus } from '@/lib/enums';
 import { TIMELINE_MESSAGES } from "@/lib/api-messages";
 import { logAction } from './audit-service';
 import { recordRefundRequestedEvent } from '@/services/notifications/order-notification-service';

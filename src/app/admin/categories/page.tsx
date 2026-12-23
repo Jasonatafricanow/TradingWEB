@@ -101,8 +101,8 @@ export default function AdminCategoriesPage() {
         const data = await res.json();
         setCategories(data.data || []);
       }
-    } catch {
-      // silently fail
+    } catch (err) {
+      console.warn("[admin/categories] failed to fetch categories:", err);
     } finally {
       setLoading(false);
     }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useI18n } from "@/contexts/i18n-context";
 import { formatMoney } from "@/lib/format";
@@ -19,7 +19,6 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton"
 import Link from "next/link";
 import { toast } from "sonner";
-import { PageHeader } from "../../_components";
 import { ArrowLeft, ArrowsClockwise, Clock, CreditCard, FileText, FloppyDisk, Package, Printer, ShoppingBag, Truck, User } from "@phosphor-icons/react";
 
 interface OrderItem {
@@ -109,18 +108,6 @@ const statusColors: Record<string, string> = {
   payment_conflict: "bg-red-100 text-red-800 border-red-300",
 };
 
-const ORDER_STATUS_SELECT_OPTIONS: Array<{ value: string; key: string }> = [
-  { value: "pending", key: "orders.status.pending" },
-  { value: "paid", key: "orders.status.paid" },
-  { value: "processing", key: "orders.status.processing" },
-  { value: "delivering", key: "orders.status.delivering" },
-  { value: "delivered", key: "orders.status.delivered" },
-  { value: "delivery_failed", key: "orders.status.delivery_failed" },
-  { value: "completed", key: "orders.status.completed" },
-  { value: "cancelled", key: "orders.status.cancelled" },
-  { value: "refunded", key: "orders.status.refunded" },
-];
-
 const actionLabels: Record<string, string> = {
   created: "Order Created",
   status_change: "Status Changed",
@@ -206,7 +193,7 @@ export default function AdminOrderDetailPage() {
       .catch(() => {});
   }, []);
 
-  const loadOrder = async () => {
+  const loadOrder = useCallback(async () => {
     if (!id) { setLoading(false); return; }
     try {
       const { apiFetch } = await import("@/lib/client-api");
@@ -232,9 +219,9 @@ export default function AdminOrderDetailPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [id]);
 
-  const loadTimeline = async () => {
+  const loadTimeline = useCallback(async () => {
     if (!id) return;
     try {
       const { apiFetch } = await import("@/lib/client-api");
@@ -243,15 +230,15 @@ export default function AdminOrderDetailPage() {
         const json = await res.json();
         setTimeline(json.data || []);
       }
-    } catch {
-      // silently fail
+    } catch (err) {
+      console.warn("[admin/orders] failed to load order timeline:", err);
     }
-  };
+  }, [id]);
 
   useEffect(() => {
     loadOrder();
     loadTimeline();
-  }, [id]);
+  }, [loadOrder, loadTimeline]);
 
   const saveOrder = async () => {
     setSaving(true);

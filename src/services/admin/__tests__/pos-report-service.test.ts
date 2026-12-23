@@ -29,7 +29,7 @@ describe("POS range report", () => {
         refunds,
         refundsForOrdersCents: 4000,
         payments: orders.map((order) => ({ orderId: order.id, method: "cash", label: "Cash", amountCents: 1000, orderTotalCents: 1000 })),
-        items: orders.map((order) => ({ name: "Product", quantity: 1, amountCents: 1000 })),
+        items: orders.map(() => ({ name: "Product", quantity: 1, amountCents: 1000 })),
       })),
     };
 

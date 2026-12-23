@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 
-function isPublicIpv4Octets(a: number, b: number, c: number, _d: number): boolean {
+function isPublicIpv4Octets(a: number, b: number, c: number): boolean {
   if (a === 0) return false; // 0.0.0.0/8 ("this network")
   if (a === 10) return false; // 10.0.0.0/8 (RFC 1918)
   if (a === 100 && b >= 64 && b <= 127) return false; // 100.64.0.0/10 (CGNAT / RFC 6598)
@@ -80,8 +80,7 @@ function isPublicIpv6Groups(g: number[]): boolean {
     const a = (g[1] >> 8) & 0xff;
     const b = g[1] & 0xff;
     const c = (g[2] >> 8) & 0xff;
-    const d = g[2] & 0xff;
-    if (!isPublicIpv4Octets(a, b, c, d)) return false;
+    if (!isPublicIpv4Octets(a, b, c)) return false;
   }
   // fc00::/7 (Unique Local Address)
   if ((g[0] & 0xfe00) === 0xfc00) return false;
@@ -111,7 +110,7 @@ export function isPublicIpAddress(rawIp: string): boolean {
   const family = isIP(candidate);
   if (family === 4) {
     const octets = parseIpv4Octets(candidate);
-    return octets !== null && isPublicIpv4Octets(octets[0], octets[1], octets[2], octets[3]);
+    return octets !== null && isPublicIpv4Octets(octets[0], octets[1], octets[2]);
   }
   if (family === 6) {
     const groups = expandIpv6Groups(candidate);

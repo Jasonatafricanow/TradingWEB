@@ -11,10 +11,20 @@ import { apiFetch } from "@/lib/client-api"
 import { useI18n } from "@/contexts/i18n-context"
 import { eligibilityReason } from "@/lib/affiliate-eligibility"
 
+interface AffiliateBalanceInfo {
+  balance?: string;
+}
+
+interface PayoutEligibilityInfo {
+  eligible: boolean;
+  reason?: string;
+  maxWithdrawable: number;
+}
+
 export default function AffiliatePayoutsPage() {
   const { t } = useI18n()
-  const [affiliate, setAffiliate] = useState<any>(null)
-  const [eligibility, setEligibility] = useState<any>(null)
+  const [affiliate, setAffiliate] = useState<AffiliateBalanceInfo | null>(null)
+  const [eligibility, setEligibility] = useState<PayoutEligibilityInfo | null>(null)
   const [amount, setAmount] = useState("")
   const [loading, setLoading] = useState(false)
   const [fetching, setFetching] = useState(true)

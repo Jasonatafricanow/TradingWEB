@@ -493,7 +493,7 @@ describe("Round-5 Governance, RBAC, Staff, Store, Seed, Audit & POS regressions"
         ["existing orders", [[], [], [], [{ id: "ord-1" }]]],
       ];
 
-      for (const [_label, results] of scenarios) {
+      for (const [, results] of scenarios) {
         state.selectQueue.push([{ id: "store-a" }], ...results);
         await expect(deleteStore("store-a")).rejects.toBeInstanceOf(ConflictError);
       }

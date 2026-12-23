@@ -1,5 +1,5 @@
 import { db } from '@/lib/db';
-import { eq, desc, and } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { conversations, messages } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 

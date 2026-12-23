@@ -243,7 +243,9 @@ export default function PosPage() {
         order_discount: discountNum.toFixed(2), pricing_preview: { subtotal: subtotal.toFixed(2), discount: discountNum.toFixed(2), tax: tax.toFixed(2), total: total.toFixed(2) }, pricing_version: bootstrap.pricing_version,
         payments: [{ method: paymentMethod, label: bootstrap.payment_methods.find(method => method.code === paymentMethod)?.label || paymentMethod, amount: total.toFixed(2), reference: null }] };
       if (pendingRequest.current) {
-        const { idempotency_key: _key, approval_token: _token, ...previous } = pendingRequest.current;
+        const previous: Record<string, unknown> = { ...pendingRequest.current };
+        delete previous.idempotency_key;
+        delete previous.approval_token;
         if (JSON.stringify(previous) !== JSON.stringify(payload)) pendingRequest.current = null;
       }
       pendingRequest.current ??= { ...payload, idempotency_key: crypto.randomUUID() };

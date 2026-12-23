@@ -15,18 +15,61 @@ import { toast } from "sonner"
 import { copyText } from "@/lib/client-safe"
 import { apiFetch } from "@/lib/client-api"
 import { translate } from "@/i18n"
-import { Copy, CurrencyDollar, ShareNetwork, SignOut, TrendUp, Users, Warning } from "@phosphor-icons/react";
+import { Copy, CurrencyDollar, ShareNetwork, SignOut, Warning } from "@phosphor-icons/react";
 import { eligibilityReason } from "@/lib/affiliate-eligibility"
+
+interface AffiliateProfile {
+  code: string;
+  status: string;
+  total_earned?: string;
+  balance?: string;
+}
+
+interface AffiliateReferralRow {
+  id: string;
+  order_id?: string;
+  kind?: string;
+  commission?: string;
+  rate?: string;
+  status?: string;
+  created_at: string;
+}
+
+interface AffiliateDashboardData {
+  program?: { enabled?: boolean; hold_days?: number };
+  totalReferrals?: number;
+  referrals?: AffiliateReferralRow[];
+}
+
+interface AffiliateExtraData {
+  daysLeft: number;
+  canExit: boolean;
+  pushedOrders: number;
+  targetOrders: number;
+}
+
+interface AffiliateEligibilityData {
+  eligible: boolean;
+  reason?: string;
+  maxWithdrawable: number;
+  achieved: number;
+  required: number;
+}
+
+interface AffiliateSettlementData {
+  finalPayout?: number;
+  settlementNote?: string;
+}
 
 export default function AffiliateDashboardPage() {
   const router = useRouter()
   const { t, locale } = useI18n()
   const { user } = useAuth()
-  const [affiliate, setAffiliate] = useState<any>(null)
-  const [dashboard, setDashboard] = useState<any>(null)
-  const [extra, setExtra] = useState<any>(null)
-  const [eligibility, setEligibility] = useState<any>(null)
-  const [settlement, setSettlement] = useState<any>(null)
+  const [affiliate, setAffiliate] = useState<AffiliateProfile | null>(null)
+  const [dashboard, setDashboard] = useState<AffiliateDashboardData | null>(null)
+  const [extra, setExtra] = useState<AffiliateExtraData | null>(null)
+  const [eligibility, setEligibility] = useState<AffiliateEligibilityData | null>(null)
+  const [settlement, setSettlement] = useState<AffiliateSettlementData | null>(null)
   const [loading, setLoading] = useState(true)
   const [showExitDialog, setShowExitDialog] = useState(false)
   const [exiting, setExiting] = useState(false)
@@ -95,11 +138,11 @@ export default function AffiliateDashboardPage() {
           <CardHeader><CardTitle className="text-sm flex items-center gap-2"><Warning className="h-4 w-4 text-yellow-500" /> 提现条件未满足</CardTitle></CardHeader>
           <CardContent>
             <p className="text-sm mb-2">{eligibilityReason(t, eligibility?.reason)}</p>
-            <Progress value={eligibility?.required > 0 ? Math.min(100, (eligibility.achieved / eligibility.required) * 100) : 0} className="h-2" />
-            {eligibility?.required > 0 && (
-              <p className="text-xs text-muted-foreground mt-2">{translate(locale, "affiliate.payout_progress", { balance: "$" + Number(eligibility.achieved).toFixed(2), minimum: "$" + Number(eligibility.required).toFixed(2) })}</p>
+            <Progress value={(eligibility?.required ?? 0) > 0 ? Math.min(100, ((eligibility?.achieved ?? 0) / (eligibility?.required ?? 1)) * 100) : 0} className="h-2" />
+            {(eligibility?.required ?? 0) > 0 && (
+              <p className="text-xs text-muted-foreground mt-2">{translate(locale, "affiliate.payout_progress", { balance: "$" + Number(eligibility?.achieved ?? 0).toFixed(2), minimum: "$" + Number(eligibility?.required ?? 0).toFixed(2) })}</p>
             )}
-            {extra?.daysLeft > 0 && <p className="text-xs text-muted-foreground">还需等待 {extra.daysLeft} 天</p>}
+            {(extra?.daysLeft ?? 0) > 0 && <p className="text-xs text-muted-foreground">还需等待 {extra?.daysLeft} 天</p>}
           </CardContent>
         </Card>
       )}

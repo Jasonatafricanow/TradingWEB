@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useI18n } from "@/contexts/i18n-context";
 import { translate } from "@/i18n";
 import {
-  Card, CardContent, CardHeader, CardTitle,
+  Card, CardContent,
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,8 +18,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-import { PageHeader } from "../_components";
-import { ArrowsClockwise, Bell, ChatCircle, CheckFat, Envelope, Funnel, Info, Megaphone, ShoppingBag, Warning } from "@phosphor-icons/react";
+import { ArrowsClockwise, Bell, ChatCircle, CheckFat, Funnel, Info, Megaphone, ShoppingBag, Warning } from "@phosphor-icons/react";
 
 interface Notification {
   id: string;
@@ -127,7 +126,9 @@ export default function AdminNotificationsPage() {
           prev.map((n) => (n.id === id ? { ...n, is_read: true } : n))
         );
       }
-    } catch { /* ignore */ }
+    } catch (err) {
+      console.warn("[admin/notifications] markRead failed:", err);
+    }
   };
 
   const markAllRead = async () => {

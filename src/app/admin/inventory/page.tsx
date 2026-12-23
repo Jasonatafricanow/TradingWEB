@@ -464,8 +464,9 @@ export default function AdminInventoryPage() {
       const res = await apiFetch("/api/admin/inventory/valuation")
       const json = await res.json().catch(() => ({}))
       if (res.ok && json.data) setValuation(json.data)
-    } catch { /* ignore */ }
-    finally { setValuationLoading(false) }
+    } catch (err) {
+      console.warn("[admin/inventory] failed to load valuation:", err)
+    } finally { setValuationLoading(false) }
   }
 
   const loadInventory = async () => {

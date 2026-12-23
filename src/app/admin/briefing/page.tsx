@@ -10,10 +10,21 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "sonner"
 import { CalendarBlank, CheckCircle, PaperPlaneTilt, Spinner, WarningCircle } from "@phosphor-icons/react";
 
+interface BriefingResult {
+  summary?: {
+    revenue?: number | string;
+    orders?: number;
+    pv?: number;
+    lowStock?: number;
+    recovered?: number;
+  };
+  emailSent?: boolean;
+}
+
 export default function AdminBriefingPage() {
   const { t } = useI18n()
   const [loading, setLoading] = useState(false)
-  const [result, setResult] = useState<any>(null)
+  const [result, setResult] = useState<BriefingResult | null>(null)
 
   const trigger = async () => {
     setLoading(true)

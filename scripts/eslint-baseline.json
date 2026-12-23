@@ -1,193 +1,19 @@
 {
   "version": 1,
   "files": {
-    "scripts/integration/idempotency-crash-experiment.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/app/account/page.tsx": {
-      "@typescript-eslint/no-explicit-any": 1,
-      "@typescript-eslint/no-unused-vars": 2,
-      "no-empty": 1
-    },
-    "src/app/admin/affiliates/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 3
-    },
-    "src/app/admin/audit-logs/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 2,
-      "react-hooks/exhaustive-deps": 1
-    },
-    "src/app/admin/briefing/page.tsx": {
-      "@typescript-eslint/no-explicit-any": 1
-    },
-    "src/app/admin/coupons/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/app/admin/customers/[id]/page.tsx": {
-      "@typescript-eslint/no-explicit-any": 1,
-      "@typescript-eslint/no-unused-vars": 2
-    },
-    "src/app/admin/customers/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
     "src/app/admin/media/page.tsx": {
       "@next/next/no-img-element": 1,
-      "no-empty": 1,
       "react-hooks/exhaustive-deps": 1,
       "react/no-unescaped-entities": 2
-    },
-    "src/app/admin/memberships/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 7
-    },
-    "src/app/admin/notifications/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 4
-    },
-    "src/app/admin/orders/[id]/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 2,
-      "react-hooks/exhaustive-deps": 1
-    },
-    "src/app/admin/orders/page.tsx": {
-      "@next/next/no-location-assign-relative-destination": 1
-    },
-    "src/app/admin/page.tsx": {
-      "@next/next/no-location-assign-relative-destination": 1
-    },
-    "src/app/admin/payment-methods/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 5
-    },
-    "src/app/admin/pos/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 2
-    },
-    "src/app/admin/products/product-editor-state.ts": {
-      "@typescript-eslint/no-unused-vars": 1
     },
     "src/app/admin/purchase-orders/page.tsx": {
       "react-hooks/exhaustive-deps": 1
     },
-    "src/app/admin/refunds/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 6
-    },
-    "src/app/admin/shipments/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/app/admin/shipping-templates/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 4
-    },
-    "src/app/admin/stores/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 4
-    },
-    "src/app/admin/traffic/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 4,
-      "react-hooks/exhaustive-deps": 1
-    },
     "src/app/admin/warehouses/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 1,
       "react/no-unescaped-entities": 4
     },
-    "src/app/affiliate/dashboard/page.tsx": {
-      "@typescript-eslint/no-explicit-any": 5,
-      "@typescript-eslint/no-unused-vars": 2
-    },
-    "src/app/affiliate/payouts/page.tsx": {
-      "@typescript-eslint/no-explicit-any": 2
-    },
-    "src/app/api/admin/categories/[id]/route.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/app/api/admin/categories/route.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/app/api/admin/inventory/transfers/[id]/route.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/app/api/admin/orders/[id]/route.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/app/api/admin/orders/route.ts": {
-      "@typescript-eslint/no-explicit-any": 2
-    },
-    "src/app/api/admin/reviews/route.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/app/api/admin/staff/[id]/route.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/app/checkout/success/page.tsx": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/app/orders/page.tsx": {
-      "react-hooks/exhaustive-deps": 1
-    },
     "src/app/products/[id]/page.tsx": {
-      "no-empty": 1,
       "react-hooks/exhaustive-deps": 1
-    },
-    "src/app/products/page.tsx": {
-      "@typescript-eslint/no-explicit-any": 6
-    },
-    "src/contexts/auth-context.tsx": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/lib/net-ip.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/admin/__tests__/audit-round5-governance-pos.test.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/admin/__tests__/audit-round5-growth-analytics.test.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/admin/__tests__/pos-order-query-service.test.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/admin/__tests__/pos-report-service.test.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/admin/__tests__/transfer-service.test.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/admin/audit-service.ts": {
-      "@typescript-eslint/no-explicit-any": 1
-    },
-    "src/services/admin/customer-service.ts": {
-      "no-useless-catch": 1
-    },
-    "src/services/admin/inventory-service.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/admin/orders-service.ts": {
-      "@typescript-eslint/no-explicit-any": 1,
-      "no-useless-catch": 1
-    },
-    "src/services/admin/payment-method-service.ts": {
-      "@typescript-eslint/no-explicit-any": 3
-    },
-    "src/services/admin/pos-exchange-service.ts": {
-      "@typescript-eslint/no-unused-vars": 2
-    },
-    "src/services/admin/refund-service.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/admin/shipping-template-service.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/affiliate/affiliate-service.ts": {
-      "@typescript-eslint/no-explicit-any": 14
-    },
-    "src/services/affiliate/strategies/default-strategy.ts": {
-      "@typescript-eslint/no-explicit-any": 4,
-      "@typescript-eslint/no-unused-vars": 6
-    },
-    "src/services/chat/chat-service.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/media/media-storage.ts": {
-      "@typescript-eslint/no-explicit-any": 2
-    },
-    "src/services/payment/stripe-provider.ts": {
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/services/recommendation-service.ts": {
-      "@typescript-eslint/no-unused-vars": 2
     }
   }
 }

@@ -143,8 +143,8 @@ export async function POST(request: NextRequest) {
           );
           userId = newId;
         }
-      } catch {
-        // users table may not exist, fallback to guest
+      } catch (err) {
+        console.warn("[admin/orders] buyer user lookup failed, falling back to guest:", err);
       }
     }
     
@@ -222,7 +222,7 @@ export async function POST(request: NextRequest) {
       shipping_cost: shippingCostStr,
       delivery_date: dateOrNull(body.delivery_date),
       delivery_time_slot: emptyToNull(body.delivery_time_slot),
-      shipping_address: shippingAddress as any,
+      shipping_address: shippingAddress as typeof orders.$inferInsert["shipping_address"],
       notes: emptyToNull(body.notes),
       ...(paymentStatus === "paid" ? { paid_at: new Date() } : {}),
     };
@@ -297,11 +297,12 @@ export async function POST(request: NextRequest) {
 
     const [row] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
     return NextResponse.json({ data: row });
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const dbErr = err as { cause?: { code?: string; sqlMessage?: string } };
     console.error("Order insert failed:", err);
-    console.error("Database cause:", err?.cause);
-    console.error("DB code:", err?.cause?.code);
-    console.error("DB message:", err?.cause?.sqlMessage);
+    console.error("Database cause:", dbErr?.cause);
+    console.error("DB code:", dbErr?.cause?.code);
+    console.error("DB message:", dbErr?.cause?.sqlMessage);
     return errorResponse(err);
   }
 }

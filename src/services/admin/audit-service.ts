@@ -6,8 +6,18 @@ import { API_MESSAGES } from '@/lib/api-messages';
 import { AppError, ForbiddenError } from '@/lib/errors';
 import { AuthError } from '@/services/auth/auth-middleware';
 
+interface MockAuditLog {
+  id: string;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  user_id: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
 // 模拟日志数据
-const MOCK_LOGS: any[] = [];
+const MOCK_LOGS: MockAuditLog[] = [];
 function ensureMockSeeded() {
   if (MOCK_LOGS.length > 0) return;
   const actions = ['create', 'update', 'delete', 'login', 'logout'];

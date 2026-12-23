@@ -163,40 +163,6 @@ async function getJoinedInventoryById(id: string) {
   return row ? toInventoryDto(row) : null;
 }
 
-async function findInventoryRecord(target: Required<InventoryTarget>) {
-  const where: string[] = ['product_id = ?'];
-  const params: SqlValue[] = [target.productId];
-  addNullableColumnMatch(where, params, 'variant_id', target.variantId);
-  addNullableColumnMatch(where, params, 'store_id', target.storeId);
-  addNullableColumnMatch(where, params, 'warehouse_id', target.warehouseId);
-
-  const [rows] = await db.$client.execute(
-    `SELECT * FROM inventory WHERE ${where.join(' AND ')} LIMIT 1`,
-    params
-  );
-  return (rows as Array<typeof inventory.$inferSelect>)[0] || null;
-}
-
-async function findOrCreateInventoryRecord(target: Required<InventoryTarget>) {
-  const existing = await findInventoryRecord(target);
-  if (existing) return existing;
-
-  const id = randomUUID();
-  await db.insert(inventory).values({
-    id,
-    product_id: target.productId,
-    variant_id: target.variantId,
-    store_id: target.storeId,
-    warehouse_id: target.warehouseId,
-    stock: 0,
-    low_stock_threshold: 10,
-  } as typeof inventory.$inferInsert);
-
-  const created = await findInventoryRecord(target);
-  if (!created) throw new Error('Inventory record create failed');
-  return created;
-}
-
 // 所有库存变动统一从这里写流水;reference_type/reference_id 用于关联订单、调拨等来源
 export async function recordInventoryTransaction(input: {
   product_id: string;
@@ -227,7 +193,9 @@ export async function recordInventoryTransaction(input: {
         input.reference_id ?? null,
       ]
     );
-  } catch { /* transaction table may not exist */ }
+  } catch (err) {
+    console.warn('[inventory] failed to record transaction:', err);
+  }
 }
 
 export async function listInventory(filters: InventoryFilters = {}) {

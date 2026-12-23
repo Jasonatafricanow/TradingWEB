@@ -253,7 +253,9 @@ export default function ProductDetailPage() {
           if (vResult.data && vResult.data.length > 0) {
             setVariants(vResult.data);
           }
-        } catch {}
+        } catch (err) {
+          console.warn("[product] failed to load variants:", err);
+        }
       } catch (err) {
         console.error("Failed to fetch product:", err);
       } finally {

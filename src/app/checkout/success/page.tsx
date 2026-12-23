@@ -44,7 +44,7 @@ const PAYMENT_STATE = { loading: "loading", paid: "paid", pending: "pending", un
 type Status = (typeof PAYMENT_STATE)[keyof typeof PAYMENT_STATE];
 
 export default function CheckoutSuccessPage() {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const { format } = useCurrency();
   const { loading: authLoading, user } = useAuth();
   const [status, setStatus] = useState<Status>("loading");

@@ -980,8 +980,8 @@ export default function AdminProductsPage() {
       if (res.ok && Array.isArray(json.data)) {
         setSavedViews(json.data);
       }
-    } catch {
-      // Keep page non-blocking if saved views fail to load
+    } catch (err) {
+      console.warn("[admin/products] failed to load saved views:", err);
     }
   }, []);
 
@@ -1504,8 +1504,8 @@ export default function AdminProductsPage() {
       setNewAdjustTargetStock("");
       setNewAdjustNote("");
       setNewAdjustIdemKey(createClientIdempotencyKey());
-    } catch {
-      // Keep editor non-blocking if location inventory metadata fails to load
+    } catch (err) {
+      console.warn("[admin/products] failed to load location inventory metadata:", err);
     }
   };
 

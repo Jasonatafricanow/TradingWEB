@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "sonner"
-import { PageHeader, CatalogSkuPicker, type CatalogSkuOption } from "../_components";
+import { CatalogSkuPicker, type CatalogSkuOption } from "../_components";
 import { ArrowsClockwise, ArrowsLeftRight, Eye, Package, PencilSimple, Plus, Printer, Truck, Warehouse, X } from "@phosphor-icons/react";
 
 interface Warehouse {

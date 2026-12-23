@@ -133,7 +133,7 @@ describe("transfer service transaction boundary", () => {
     const { deps, headers, inventory } = dependencies();
     await createTransfer(createInput, deps);
     await approveTransfer("transfer-1", "manager-1", deps);
-    vi.mocked(deps.insertInventory).mockImplementationOnce(async (input) => {
+    vi.mocked(deps.insertInventory).mockImplementationOnce(async () => {
       inventory.set("store-2|warehouse-2|product-1|", { id: "destination-winner", stock: 4 });
       return false;
     });

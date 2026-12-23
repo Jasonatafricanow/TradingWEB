@@ -279,8 +279,8 @@ export async function sendAdminStaffReply(input: {
         reference_id: input.conversationId,
         is_read: false,
       });
-    } catch {
-      // Do not fail message delivery if notification insert fails
+    } catch (err) {
+      console.warn('[chat] failed to insert support reply notification:', err);
     }
   }
 
