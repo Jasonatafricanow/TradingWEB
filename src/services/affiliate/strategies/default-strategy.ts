@@ -26,7 +26,8 @@ export const defaultStrategy = {
       const amounts = { maxWithdrawable: balance, achieved: balance, required: minimum };
       if (balance < minimum) return { eligible: false, reason: 'min_payout_not_reached', ...amounts };
       return { eligible: true, ...amounts };
-    } catch {
+    } catch (error) {
+      console.warn('[affiliate/default-strategy] checkWithdrawEligibility failed:', error);
       return { eligible: false, reason: 'eligibility_check_failed', ...none };
     }
   },
@@ -49,7 +50,8 @@ export const defaultStrategy = {
       const balance = parseFloat(affiliate.balance || '0');
       if (balance <= 0) return { eligible: true, finalPayout: 0 };
       return { eligible: true, finalPayout: balance };
-    } catch {
+    } catch (error) {
+      console.warn('[affiliate/default-strategy] processExitSettlement failed:', error);
       return { eligible: false, finalPayout: 0, reason: 'Error processing exit' };
     }
   },

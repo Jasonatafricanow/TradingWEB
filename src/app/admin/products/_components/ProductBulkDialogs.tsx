@@ -257,26 +257,29 @@ function BulkRuleOptions({ t }: { t: (key: string) => string }) {
   );
 }
 
+const DEFAULT_BULK_SKU_RULES = {
+  priceMode: "none" as BulkRuleMode,
+  priceValue: "",
+  costMode: "none" as BulkRuleMode,
+  costValue: "",
+  categoryId: KEEP_CATEGORY_VALUE,
+  tagMode: "none" as "none" | BulkTagMode,
+  tagsText: "",
+};
+
 export function BulkSkuEditDialog(props: BulkDialogBaseProps) {
   const { t, locale, open, selectedCount, buildScope, onOpenChange, onCompleted } = props;
   const [busy, setBusy] = useState(false);
-  const [priceMode, setPriceMode] = useState<BulkRuleMode>("none");
-  const [priceValue, setPriceValue] = useState("");
-  const [costMode, setCostMode] = useState<BulkRuleMode>("none");
-  const [costValue, setCostValue] = useState("");
-  const [categoryId, setCategoryId] = useState(KEEP_CATEGORY_VALUE);
-  const [tagMode, setTagMode] = useState<"none" | BulkTagMode>("none");
-  const [tags, setTags] = useState("");
+  const [ruleState, setRuleState] = useState(DEFAULT_BULK_SKU_RULES);
   const [preview, setPreview] = useState<BulkSkuPreviewResponse | null>(null);
 
   const resetForm = () => {
-    setPriceMode("none");
-    setPriceValue("");
-    setCostMode("none");
-    setCostValue("");
-    setCategoryId(KEEP_CATEGORY_VALUE);
-    setTagMode("none");
-    setTags("");
+    setRuleState(DEFAULT_BULK_SKU_RULES);
+    setPreview(null);
+  };
+
+  const patchRules = (patch: Partial<typeof DEFAULT_BULK_SKU_RULES>) => {
+    setRuleState((prev) => ({ ...prev, ...patch }));
     setPreview(null);
   };
 
@@ -292,7 +295,7 @@ export function BulkSkuEditDialog(props: BulkDialogBaseProps) {
     if (selectedCount === 0) return;
     setBusy(true);
     try {
-      const rules = buildBulkSkuRulesPayload({ priceMode, priceValue, costMode, costValue, categoryId, tagMode, tagsText: tags });
+      const rules = buildBulkSkuRulesPayload(ruleState);
       const json = await requestProductJson<{ data?: BulkSkuPreviewResponse & { updated_skus?: number; updated_products?: number } }>(
         "/api/admin/products",
         {
@@ -334,28 +337,28 @@ export function BulkSkuEditDialog(props: BulkDialogBaseProps) {
             <div className="space-y-2 rounded-md border p-3">
               <Label>{t("products.bulk_price_rule")}</Label>
               <div className="grid grid-cols-[1fr_110px] gap-2">
-                <Select value={priceMode} onValueChange={(v) => setPriceMode(v as BulkRuleMode)}>
+                <Select value={ruleState.priceMode} onValueChange={(v) => patchRules({ priceMode: v as BulkRuleMode })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <BulkRuleOptions t={t} />
                 </Select>
-                <Input type="number" step="0.01" min="0" disabled={priceMode === "none"} value={priceValue} onChange={(e) => setPriceValue(e.target.value)} placeholder={t("products.bulk_number_placeholder")} />
+                <Input type="number" step="0.01" min="0" disabled={ruleState.priceMode === "none"} value={ruleState.priceValue} onChange={(e) => patchRules({ priceValue: e.target.value })} placeholder={t("products.bulk_number_placeholder")} />
               </div>
             </div>
             <div className="space-y-2 rounded-md border p-3">
               <Label>{t("products.bulk_cost_rule")}</Label>
               <div className="grid grid-cols-[1fr_110px] gap-2">
-                <Select value={costMode} onValueChange={(v) => setCostMode(v as BulkRuleMode)}>
+                <Select value={ruleState.costMode} onValueChange={(v) => patchRules({ costMode: v as BulkRuleMode })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <BulkRuleOptions t={t} />
                 </Select>
-                <Input type="number" step="0.01" min="0" disabled={costMode === "none"} value={costValue} onChange={(e) => setCostValue(e.target.value)} placeholder={t("products.bulk_number_placeholder")} />
+                <Input type="number" step="0.01" min="0" disabled={ruleState.costMode === "none"} value={ruleState.costValue} onChange={(e) => patchRules({ costValue: e.target.value })} placeholder={t("products.bulk_number_placeholder")} />
               </div>
             </div>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-2">
               <Label>{t("products.bulk_category_label")}</Label>
-              <Select value={categoryId} onValueChange={setCategoryId}>
+              <Select value={ruleState.categoryId} onValueChange={(v) => patchRules({ categoryId: v })}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value={KEEP_CATEGORY_VALUE}>{t("products.bulk_keep_category")}</SelectItem>
@@ -366,7 +369,7 @@ export function BulkSkuEditDialog(props: BulkDialogBaseProps) {
             <div className="space-y-2">
               <Label>{t("products.bulk_tags_label")}</Label>
               <div className="grid grid-cols-[120px_1fr] gap-2">
-                <Select value={tagMode} onValueChange={(v) => setTagMode(v as "none" | BulkTagMode)}>
+                <Select value={ruleState.tagMode} onValueChange={(v) => patchRules({ tagMode: v as "none" | BulkTagMode })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="none">{t("products.bulk_rule_none")}</SelectItem>
@@ -375,7 +378,7 @@ export function BulkSkuEditDialog(props: BulkDialogBaseProps) {
                     <SelectItem value="replace">{t("products.bulk_tag_replace")}</SelectItem>
                   </SelectContent>
                 </Select>
-                <Input disabled={tagMode === "none"} value={tags} onChange={(e) => setTags(e.target.value)} placeholder={t("products.bulk_tags_placeholder")} />
+                <Input disabled={ruleState.tagMode === "none"} value={ruleState.tagsText} onChange={(e) => patchRules({ tagsText: e.target.value })} placeholder={t("products.bulk_tags_placeholder")} />
               </div>
             </div>
           </div>
