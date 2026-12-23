@@ -213,11 +213,11 @@ describe("Audit fixes regression coverage", () => {
     );
     expect(posHealth).toContain('localStorage.setItem("pos_store_id"');
 
-    const productsPage = readFileSync(
-      resolve(process.cwd(), "src/app/admin/products/page.tsx"),
+    const productsEditDialog = readFileSync(
+      resolve(process.cwd(), "src/app/admin/products/_components/ProductEditDialog.tsx"),
       "utf8",
     );
-    expect(productsPage).toContain("archiveRedirectTo");
-    expect(productsPage).toContain("products.lifecycle_");
+    expect(productsEditDialog).toContain("archiveRedirectTo");
+    expect(productsEditDialog).toContain("products.lifecycle_");
   });
 });

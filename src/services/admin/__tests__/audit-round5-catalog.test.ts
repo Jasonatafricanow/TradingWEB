@@ -426,15 +426,21 @@ describe("Round 5 Catalog Audit Regressions", () => {
     });
 
     it("keeps whole_out_of_stock distinct from variant_out_of_stock in products page tabs", () => {
-      const pageSrc = readFileSync(resolve(process.cwd(), "src/app/admin/products/page.tsx"), "utf8");
-      expect(pageSrc).toContain('{ key: "whole_out_of_stock", labelKey: "products.view_whole_out_of_stock"');
-      expect(pageSrc).toContain('{ key: "variant_out_of_stock", labelKey: "products.view_variant_out_of_stock"');
+      const helpersSrc = readFileSync(
+        resolve(process.cwd(), "src/app/admin/products/product-catalog-helpers.ts"),
+        "utf8",
+      );
+      expect(helpersSrc).toContain('{ key: "whole_out_of_stock", labelKey: "products.view_whole_out_of_stock"');
+      expect(helpersSrc).toContain('{ key: "variant_out_of_stock", labelKey: "products.view_variant_out_of_stock"');
     });
 
     it("renders products.variant_oos_badge via translate(locale, ...) in ZH/EN/PT instead of humanized key fallback", () => {
-      const pageSrc = readFileSync(resolve(process.cwd(), "src/app/admin/products/page.tsx"), "utf8");
-      expect(pageSrc).toContain('translate(locale, "products.variant_oos_badge", { count: oosVariants })');
-      expect(pageSrc).not.toContain('t("products.variant_oos_badge"');
+      const columnsSrc = readFileSync(
+        resolve(process.cwd(), "src/app/admin/products/_components/product-columns.tsx"),
+        "utf8",
+      );
+      expect(columnsSrc).toContain('translate(locale, "products.variant_oos_badge", { count: oosVariants })');
+      expect(columnsSrc).not.toContain('t("products.variant_oos_badge"');
       expect(translate("zh", "products.variant_oos_badge", { count: 2 })).toBe("2 个规格断货");
       expect(translate("en", "products.variant_oos_badge", { count: 2 })).toBe("2 variant OOS");
       expect(translate("pt", "products.variant_oos_badge", { count: 2 })).toBe("2 var. sem estoque");
