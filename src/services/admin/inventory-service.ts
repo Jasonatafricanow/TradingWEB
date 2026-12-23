@@ -22,7 +22,6 @@ import { ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { API_MESSAGES } from '@/lib/api-messages';
 import { logAction } from './audit-service';
 import {
-  mutateLocationInventoryWithTx,
   runLocationInventoryMutation,
   type LocationInventoryMutationHooks,
 } from './location-inventory-service';
@@ -30,14 +29,14 @@ import {
 type SqlValue = string | number | null;
 type InventoryRow = Record<string, unknown>;
 
-export interface InventoryTarget {
+interface InventoryTarget {
   productId: string;
   variantId?: string | null;
   storeId?: string | null;
   warehouseId?: string | null;
 }
 
-export interface InventoryFilters {
+interface InventoryFilters {
   productId?: string;
   variantId?: string | null;
   storeId?: string | null;
@@ -163,41 +162,6 @@ async function getJoinedInventoryById(id: string) {
   return row ? toInventoryDto(row) : null;
 }
 
-// 所有库存变动统一从这里写流水;reference_type/reference_id 用于关联订单、调拨等来源
-export async function recordInventoryTransaction(input: {
-  product_id: string;
-  variant_id?: string | null;
-  type: 'in' | 'out' | 'restock' | 'adjust';
-  quantity: number;
-  before_stock: number;
-  after_stock: number;
-  note?: string | null;
-  operator_id?: string | null;
-  reference_type?: string | null;
-  reference_id?: string | null;
-}) {
-  try {
-    await db.$client.execute(
-      'INSERT INTO inventory_transactions (id, product_id, variant_id, type, quantity, before_stock, after_stock, note, operator_id, reference_type, reference_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [
-        randomUUID(),
-        input.product_id,
-        input.variant_id ?? null,
-        input.type,
-        input.quantity,
-        input.before_stock,
-        input.after_stock,
-        input.note ?? null,
-        input.operator_id ?? null,
-        input.reference_type ?? null,
-        input.reference_id ?? null,
-      ]
-    );
-  } catch (err) {
-    console.warn('[inventory] failed to record transaction:', err);
-  }
-}
-
 export async function listInventory(filters: InventoryFilters = {}) {
   try {
     const where = buildInventoryWhere(filters);
@@ -211,42 +175,13 @@ export async function listInventory(filters: InventoryFilters = {}) {
   }
 }
 
-export async function getInventoryByProduct(productId: string) {
-  try {
-    const data = await db.select().from(inventory).where(eq(inventory.product_id, productId));
-    return { data: data || [], error: null };
-  } catch (error) {
-    return { data: [], error };
-  }
-}
-
-export interface InventoryMutationOptions {
+interface InventoryMutationOptions {
   idempotencyKey?: string | null;
   requireExplicitLocation?: boolean;
   requireVariantIfMulti?: boolean;
   referenceType?: string | null;
   referenceId?: string | null;
   hooks?: LocationInventoryMutationHooks;
-}
-
-export async function updateStock(
-  inventoryId: string,
-  stock: number,
-  operatorId?: string,
-  options: InventoryMutationOptions = {},
-) {
-  if (!Number.isInteger(stock) || stock < 0) throw new Error('库存不能为负数');
-  const result = await runLocationInventoryMutation({
-    inventoryId,
-    mode: 'adjust',
-    quantity: stock,
-    note: 'manual set',
-    operatorId: operatorId ?? null,
-    idempotencyKey: options.idempotencyKey ?? null,
-    referenceType: options.referenceType ?? null,
-    referenceId: options.referenceId ?? null,
-  }, options.hooks);
-  return getJoinedInventoryById(result.inventory_id);
 }
 
 export async function adjustStock(
@@ -278,7 +213,7 @@ export async function adjustStock(
   return joined ? { ...joined, deduplicated: result.deduplicated, transaction_id: result.transaction_id } : joined;
 }
 
-export interface TransactionLocationFilters {
+interface TransactionLocationFilters {
   warehouseId?: string | null;
   storeId?: string | null;
   locationScope?: 'exact' | 'all';
@@ -293,7 +228,7 @@ export interface TransactionLocationFilters {
   limit?: number;
 }
 
-export async function getStockTransactions(
+async function getStockTransactions(
   productId?: string,
   limit = 100,
   variantId?: string | null,
@@ -486,47 +421,6 @@ export async function setLowStockThreshold(
   return getJoinedInventoryById(inventoryId);
 }
 
-export async function getLowStockItems() {
-  try {
-    const [rows] = await db.$client.execute(
-      `${INVENTORY_JOIN_SELECT} WHERE i.stock <= i.low_stock_threshold AND i.stock > 0 ORDER BY i.stock ASC`
-    );
-    return { data: (rows as InventoryRow[]).map(toInventoryDto), error: null };
-  } catch (error) {
-    return { data: [], error };
-  }
-}
-
-export async function getOutOfStockItems() {
-  try {
-    const [rows] = await db.$client.execute(
-      `${INVENTORY_JOIN_SELECT} WHERE i.stock <= 0 ORDER BY COALESCE(p.title, p.title_en, i.product_id) ASC`
-    );
-    return { data: (rows as InventoryRow[]).map(toInventoryDto), error: null };
-  } catch (error) {
-    return { data: [], error };
-  }
-}
-
-export async function bulkUpdateStock(updates: { inventoryId: string; stock: number }[], operatorId?: string) {
-  for (const u of updates) {
-    if (!Number.isInteger(u.stock) || u.stock < 0) throw new Error('库存不能为负数');
-  }
-  // All rows commit or roll back together: every mutation runs on the same transaction.
-  await db.transaction(async (tx) => {
-    for (const u of updates) {
-      await mutateLocationInventoryWithTx(tx, {
-        inventoryId: u.inventoryId,
-        mode: 'adjust',
-        quantity: u.stock,
-        note: 'manual set',
-        operatorId: operatorId ?? null,
-      });
-    }
-  });
-  return { updated: updates.length };
-}
-
 export async function stockIn(
   target: string | InventoryTarget,
   quantity: number,
@@ -596,7 +490,7 @@ export async function listTransactions(
 
 // ==================== authenticated POS inventory boundary ====================
 
-export interface PosInventoryRecord {
+interface PosInventoryRecord {
   id: string;
   productId: string;
   variantId: string | null;
@@ -609,13 +503,13 @@ export interface PosInventoryRecord {
   sku: string | null;
 }
 
-export interface PosStoreLocation {
+interface PosStoreLocation {
   storeId: string;
   warehouseId: string | null;
   active: boolean;
 }
 
-export interface PosInventoryDependencies {
+interface PosInventoryDependencies {
   transaction<T>(work: (tx: DbTx) => Promise<T>): Promise<T>;
   runIdempotent<T>(input: IdempotencyInput, work: () => Promise<T>, completion?: IdempotencyCompletion<T>): Promise<T>;
   getStoreLocation(storeId: string, tx?: DbTx): Promise<PosStoreLocation | null>;

@@ -37,7 +37,7 @@ import { refreshImportSessionStatus } from "./session-service";
 const SOURCE_TYPE_CUSTOMER = "customer";
 const SOURCE_TYPE_ADDRESS = "address";
 
-export interface ReceiveCustomersOptions {
+interface ReceiveCustomersOptions {
   dryRun?: boolean;
 }
 

@@ -22,7 +22,7 @@ import type { ReceiverContext } from "./product-receiver";
 
 const SOURCE_TYPE_REDIRECT = "redirect";
 
-export interface ReceiveRedirectsOptions {
+interface ReceiveRedirectsOptions {
   dryRun?: boolean;
 }
 

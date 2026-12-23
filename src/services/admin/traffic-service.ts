@@ -4,7 +4,7 @@ import { pageViews, whatsappClicks, orders } from '@/storage/database/shared/sch
 import { paidOrderWhere } from '@/services/orders/paid-criteria';
 import { randomUUID } from 'node:crypto';
 
-export interface PageViewRecord {
+interface PageViewRecord {
   path: string
   title?: string
   referrer?: string
@@ -18,7 +18,7 @@ export interface PageViewRecord {
   utm_content?: string
 }
 
-export interface TrafficSummary {
+interface TrafficSummary {
   totalPv: number
   totalUv: number
   productPageViews: number
@@ -33,7 +33,7 @@ export interface TrafficSummary {
   funnelSteps: { label: string; count: number; rate: number }[]
 }
 
-export interface WhatsAppClickRecord {
+interface WhatsAppClickRecord {
   visitor_id?: string
   product_id?: string
   variant_id?: string

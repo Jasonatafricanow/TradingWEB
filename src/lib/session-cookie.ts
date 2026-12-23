@@ -6,7 +6,7 @@ export const SESSION_COOKIE_NAME = "tradingweb_session";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-export interface ExtractedSessionToken {
+interface ExtractedSessionToken {
   token: string;
   source: "bearer" | "cookie";
 }

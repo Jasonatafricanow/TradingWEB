@@ -8,15 +8,7 @@ import { StripeProvider } from "./stripe-provider"
 
 export type PaymentProviderType = "paypal" | "stripe"
 
-export interface PaymentItem {
-  name: string
-  description?: string
-  quantity: number
-  unitPrice: number
-  currency: string
-}
-
-export interface PaymentConfig {
+interface PaymentConfig {
   clientId?: string
   clientSecret?: string
   publicKey?: string
@@ -36,10 +28,6 @@ export function getPaymentProvider(type: PaymentProviderType, config: PaymentCon
       return null
   }
 }
-
-export { PayPalProvider } from "./paypal-provider"
-export { StripeProvider } from "./stripe-provider"
-export type { PaymentResult, RefundResult, CreatePaymentParams } from "./paypal-provider"
 
 /** 统一支付验证返回结构（callback / webhook 共用） */
 export interface VerifyPaymentResult {

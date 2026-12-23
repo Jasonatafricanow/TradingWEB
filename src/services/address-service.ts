@@ -5,7 +5,7 @@ import { IS_DEMO_MODE } from "@/config/constants"
 import * as demoCommerce from "@/lib/demo/commerce"
 import { ValidationError } from "@/lib/errors"
 
-export interface AddressInput {
+interface AddressInput {
   label?: string | null
   phone?: string | null
   address_line1: string
@@ -17,7 +17,7 @@ export interface AddressInput {
   is_default?: boolean
 }
 
-export interface AddressUpdateInput {
+interface AddressUpdateInput {
   label?: string | null
   phone?: string | null
   address_line1?: string

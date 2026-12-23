@@ -12,14 +12,14 @@ function daysAgo(days: number): Date {
   return new Date(Date.now() - days * 86400000);
 }
 
-export interface CurrencySalesBreakdown {
+interface CurrencySalesBreakdown {
   currency: string;
   revenue: number;
   orders: number;
   refunds: number;
 }
 
-export interface SalesSummary {
+interface SalesSummary {
   totalRevenue: number;
   totalOrders: number;
   totalRefunds: number;
@@ -29,7 +29,7 @@ export interface SalesSummary {
   byCurrency?: CurrencySalesBreakdown[];
 }
 
-export interface ProductRank {
+interface ProductRank {
   product_id: string;
   product_title: string;
   product_type: string;
@@ -41,7 +41,7 @@ export interface ProductRank {
   order_count: number;
 }
 
-export interface DeadStockItem {
+interface DeadStockItem {
   product_id: string;
   variant_id: string | null;
   product_title: string;
@@ -55,13 +55,13 @@ export interface DeadStockItem {
   last_sold_at: string | null;
 }
 
-export interface RevenueTrendPoint {
+interface RevenueTrendPoint {
   date: string;
   revenue: number;
   orders: number;
 }
 
-export interface ChannelBreakdown {
+interface ChannelBreakdown {
   source: string;
   label: string;
   total_revenue: number;

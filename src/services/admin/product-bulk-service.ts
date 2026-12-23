@@ -18,7 +18,7 @@ import {
   mergeTags,
 } from "@/services/admin/products-service";
 
-export interface SavedViewFilters {
+interface SavedViewFilters {
   search?: string;
   type?: string;
   status?: string;
@@ -28,7 +28,7 @@ export interface SavedViewFilters {
   granularity?: ProductSearchGranularity;
 }
 
-export interface AdminSavedViewRecord {
+interface AdminSavedViewRecord {
   id: string;
   scope: string;
   name: string;
@@ -60,7 +60,7 @@ export interface BulkSkuEditRules {
   };
 }
 
-export interface ResolvedSkuTargetRow {
+interface ResolvedSkuTargetRow {
   row_id: string;
   product_id: string;
   variant_id: string | null;
@@ -75,7 +75,7 @@ export interface ResolvedSkuTargetRow {
   tags: string | null;
 }
 
-export interface BulkSkuPreviewRow {
+interface BulkSkuPreviewRow {
   row_id: string;
   product_id: string;
   variant_id: string | null;
@@ -399,7 +399,7 @@ function computeAdjustedMoney(base: number | null, rule: BulkNumericRule | undef
   return rounded;
 }
 
-export async function resolveTargetSkuRows(scope: BulkSelectionScope): Promise<ResolvedSkuTargetRow[]> {
+async function resolveTargetSkuRows(scope: BulkSelectionScope): Promise<ResolvedSkuTargetRow[]> {
   const selectSql = `SELECT
     COALESCE(pv.id, p.id) AS row_id,
     p.id AS product_id,

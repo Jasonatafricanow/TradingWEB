@@ -76,28 +76,11 @@ export async function requireStaffRole(request: Request, allowedRoles: string[])
   }
 }
 
-export async function managerGrantCovers(request: Request): Promise<boolean> {
+async function managerGrantCovers(request: Request): Promise<boolean> {
   const { managerMayUse } = await import("@/lib/admin-sections")
   const { loadManagerGrant } = await import("@/services/admin/role-permissions-service")
   const pathname = new URL(request.url).pathname
   return managerMayUse(await loadManagerGrant(), pathname)
-}
-
-export function withAuth<T extends (...args: unknown[]) => Promise<Response>>(
-  handler: (user: AuthenticatedUser, ...args: Parameters<T>) => Promise<Response>
-): T {
-  return (async (...args: unknown[]) => {
-    const request = args[0] as Request
-    try {
-      const user = await requireUser(request)
-      return handler(user, ...(args as Parameters<T>))
-    } catch (err) {
-      if (err instanceof AuthError) {
-        return NextResponse.json({ error: err.message }, { status: err.status })
-      }
-      return NextResponse.json({ error: "Authentication failed" }, { status: 500 })
-    }
-  }) as T
 }
 
 export function errorResponse(err: unknown): NextResponse {

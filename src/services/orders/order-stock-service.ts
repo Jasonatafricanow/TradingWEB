@@ -13,7 +13,7 @@ import {
 import type { DbTx } from "./order-pricing-service";
 import { addOrderTimeline } from "./order-timeline";
 
-export interface DeductResult {
+interface DeductResult {
   deducted: boolean;
   reason?: "already_deducted" | "no_physical_items";
   items: { product_id: string; variant_id: string | null; quantity: number }[];
@@ -70,25 +70,6 @@ export async function deductInventoryForOrderInTransaction(
       quantity: item.quantity,
     })),
   };
-}
-
-export async function deductInventoryForOrder(
-  orderId: string,
-  opts: { operatorId?: string | null; storeId?: string | null; source?: string } = {},
-): Promise<DeductResult> {
-  const result = await db.transaction(
-    (tx) => deductInventoryForOrderInTransaction(orderId, opts, tx),
-  );
-
-  if (result.deducted) {
-    await addOrderTimeline({
-      order_id: orderId,
-      action: "stock_deducted",
-      description: `Inventory allocated for ${result.items.length} item(s) (${opts.source ?? "payment"})`,
-      operator_id: opts.operatorId ?? null,
-    });
-  }
-  return result;
 }
 
 export async function restoreInventoryForOrder(

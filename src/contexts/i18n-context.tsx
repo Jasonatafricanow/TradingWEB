@@ -2715,11 +2715,3 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 }
 
 export const useI18n = () => useContext(I18nContext);
-
-/**
- * 多语言快速辅助函数 — 用于 `locale === "zh"` 硬编码的替换
- * 用法: _loc(locale, { zh: "你好", en: "Hello", ja: "こんにちは" })
- */
-export function _loc(locale: Locale, map: Record<string, string>): string {
-  return map[locale] || map.en || map.zh || "";
-}

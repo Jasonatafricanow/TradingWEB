@@ -16,7 +16,7 @@ const cleanupTimer = setInterval(() => {
 }, 300_000);
 cleanupTimer.unref?.();
 
-export interface RateLimitConfig {
+interface RateLimitConfig {
   windowMs: number;
   max: number;
   message?: string;

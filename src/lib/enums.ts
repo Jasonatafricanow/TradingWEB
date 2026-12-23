@@ -26,10 +26,6 @@ export const OrderStatus = {
   DeliveryFailed: "delivery_failed",
 } as const;
 export type OrderStatus = typeof OrderStatus[keyof typeof OrderStatus];
-export const ORDER_STATUS_VALUES: readonly OrderStatus[] = Object.values(OrderStatus);
-export function isOrderStatus(value: unknown): value is OrderStatus {
-  return typeof value === "string" && (ORDER_STATUS_VALUES as readonly string[]).includes(value);
-}
 
 // ─── 订单财务状态 ──────────────────────────────────────────
 export const FinancialStatus = {
@@ -40,14 +36,6 @@ export const FinancialStatus = {
   Voided: "voided",
 } as const;
 export type FinancialStatus = typeof FinancialStatus[keyof typeof FinancialStatus];
-
-// ─── 订单履约状态 ──────────────────────────────────────────
-export const FulfillmentStatus = {
-  Unfulfilled: "unfulfilled",
-  PartiallyFulfilled: "partially_fulfilled",
-  Fulfilled: "fulfilled",
-} as const;
-export type FulfillmentStatus = typeof FulfillmentStatus[keyof typeof FulfillmentStatus];
 
 // ─── 订单支付状态 ──────────────────────────────────────────
 export const PaymentStatus = {
@@ -67,42 +55,3 @@ export const RefundStatus = {
   Completed: "completed",
 } as const;
 export type RefundStatus = typeof RefundStatus[keyof typeof RefundStatus];
-export const REFUND_STATUS_VALUES: readonly RefundStatus[] = Object.values(RefundStatus);
-export function isRefundStatus(value: unknown): value is RefundStatus {
-  return typeof value === "string" && (REFUND_STATUS_VALUES as readonly string[]).includes(value);
-}
-
-// ─── 库存操作（入库/出库/调整） ────────────────────────────
-export const InventoryAction = {
-  In: "in",
-  Out: "out",
-  Restock: "restock",
-  Adjust: "adjust",
-} as const;
-export type InventoryAction = typeof InventoryAction[keyof typeof InventoryAction];
-export const INVENTORY_ACTION_VALUES: readonly InventoryAction[] = Object.values(InventoryAction);
-
-// ─── 员工角色 ──────────────────────────────────────────────
-export const StaffRole = {
-  Admin: "admin",
-  Manager: "manager",
-  Operator: "operator",
-  Support: "support",
-} as const;
-export type StaffRole = typeof StaffRole[keyof typeof StaffRole];
-export const STAFF_ROLE_VALUES: readonly StaffRole[] = Object.values(StaffRole);
-
-// ─── 商品状态 ──────────────────────────────────────────────
-export const ProductStatus = {
-  Active: "active",
-  Inactive: "inactive",
-  Sold: "sold",
-} as const;
-export type ProductStatus = typeof ProductStatus[keyof typeof ProductStatus];
-
-// ─── 支付方式类型 ──────────────────────────────────────────
-export const PaymentMethodType = {
-  OnlineGateway: "online_gateway",
-  OfflineManual: "offline_manual",
-} as const;
-export type PaymentMethodType = typeof PaymentMethodType[keyof typeof PaymentMethodType];

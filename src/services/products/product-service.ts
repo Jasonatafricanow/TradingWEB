@@ -164,7 +164,7 @@ function interleaveFeatured<T extends { type?: string }>(list: T[]): T[] {
   return mixed;
 }
 
-export type StorefrontProductResolution =
+type StorefrontProductResolution =
   | { kind: "ok"; product: Record<string, unknown>; canonicalPath: string }
   | { kind: "redirect"; location: string; statusCode: number }
   | { kind: "archived"; categoryId: string | null; categoryName: string | null }

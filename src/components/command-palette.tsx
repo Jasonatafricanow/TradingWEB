@@ -37,9 +37,9 @@ const TYPE_ICON: Record<string, React.ReactNode> = {
   virtual: <FileText className="h-4 w-4" />,
 };
 
-export const RECENT_KEY = "tradingweb_recent";
+const RECENT_KEY = "tradingweb_recent";
 
-export function readRecent(): RecentItem[] {
+function readRecent(): RecentItem[] {
   try {
     const raw = localStorage.getItem(RECENT_KEY);
     if (!raw) return [];

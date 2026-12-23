@@ -3,7 +3,7 @@ import { eq, desc, and } from 'drizzle-orm';
 import { notifications } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 
-export interface CreateNotificationInput {
+interface CreateNotificationInput {
   user_id: string;
   type: string;
   title: string;

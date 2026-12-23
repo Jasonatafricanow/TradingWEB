@@ -29,12 +29,12 @@ import {
   type PosReturnDependencies,
 } from './refund-service';
 
-export interface PosExchangeInput extends PosExchangeRequest {
+interface PosExchangeInput extends PosExchangeRequest {
   account_user_id: string;
   operator: PosOperatorContext;
 }
 
-export interface PosExchangeResult {
+interface PosExchangeResult {
   exchange_id: string;
   original_order_id: string;
   replacement_order: PosOrderDto;
@@ -60,7 +60,7 @@ interface CreateReplacementInput {
   shiftId: string | null;
 }
 
-export interface PosExchangeDependencies extends PosReturnDependencies {
+interface PosExchangeDependencies extends PosReturnDependencies {
   runIdempotent<T>(input: IdempotencyInput, work: () => Promise<T>, completion?: IdempotencyCompletion<T>): Promise<T>;
   transaction<T>(work: (tx: DbTx) => Promise<T>): Promise<T>;
   getStore(storeId: string): Promise<PosCheckoutStore | null>;

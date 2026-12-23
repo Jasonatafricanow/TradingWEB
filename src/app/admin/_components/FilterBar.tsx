@@ -12,12 +12,12 @@ import {
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import { useI18n } from "@/contexts/i18n-context";
 
-export interface FilterOption {
+interface FilterOption {
   label: string;
   value: string;
 }
 
-export interface FilterConfig {
+interface FilterConfig {
   key: string;
   label: string;
   value: string;

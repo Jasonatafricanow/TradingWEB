@@ -17,10 +17,6 @@
  * （Radix 收到 null 时默认走 document.body），保持向后兼容。
  */
 
-export function getPortalContainer(): HTMLElement | null {
-  return null;
-}
-
 /** 历史 API，保留导出以兼容 client-providers 引用，但不再有副作用 */
 export function PortalContainerInit() {
   return null;

@@ -51,7 +51,7 @@ function renderCode39Svg(rawValue: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} 38" width="100%" height="38" preserveAspectRatio="xMidYMid meet">${rects.join("")}</svg>`;
 }
 
-export interface PrintableLabelItem {
+interface PrintableLabelItem {
   title: string;
   variantTitle?: string | null;
   sku?: string | null;

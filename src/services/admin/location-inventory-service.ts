@@ -13,9 +13,9 @@ import {
   warehouses,
 } from "@/storage/database/shared/schema";
 
-export type InventoryMutationMode = "in" | "out" | "adjust" | "set" | "restock";
+type InventoryMutationMode = "in" | "out" | "adjust" | "set" | "restock";
 
-export interface LocationInventoryMutationInput {
+interface LocationInventoryMutationInput {
   inventoryId?: string;
   productId?: string;
   variantId?: string | null;
@@ -164,7 +164,7 @@ export async function resolveCanonicalLocationWithTx(
   return { storeId, warehouseId };
 }
 
-export async function validateLocationAndSkuWithTx(
+async function validateLocationAndSkuWithTx(
   tx: DbTx,
   params: {
     productId: string;

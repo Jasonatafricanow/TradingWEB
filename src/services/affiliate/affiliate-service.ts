@@ -8,7 +8,7 @@ function isDuplicateError(error: unknown): boolean {
   return err.code === 'ER_DUP_ENTRY' || err.errno === 1062 || /duplicate/i.test(err.message || '');
 }
 
-export function generateAffiliateCode(name: string): string {
+function generateAffiliateCode(name: string): string {
   const clean = name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
   const suffix = Math.random().toString(36).substring(2, 4).toUpperCase();
   return clean + suffix;

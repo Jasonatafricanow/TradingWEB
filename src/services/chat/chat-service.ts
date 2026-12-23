@@ -3,7 +3,7 @@ import { eq, and } from 'drizzle-orm';
 import { conversations, messages } from '@/storage/database/shared/schema';
 import { randomUUID } from 'node:crypto';
 
-export async function getOrCreateConversation(userId: string, title?: string) {
+async function getOrCreateConversation(userId: string, title?: string) {
   let [conv] = await db.select().from(conversations)
     .where(eq(conversations.user_id, userId)).limit(1);
 
@@ -21,7 +21,7 @@ export async function getOrCreateConversation(userId: string, title?: string) {
   return conv;
 }
 
-export async function getMessages(conversationId: string) {
+async function getMessages(conversationId: string) {
   try {
     const data = await db.select().from(messages)
       .where(eq(messages.conversation_id, conversationId))
@@ -32,7 +32,7 @@ export async function getMessages(conversationId: string) {
   }
 }
 
-export async function createMessage(conversationId: string, role: string, content: string, metadata?: unknown) {
+async function createMessage(conversationId: string, role: string, content: string, metadata?: unknown) {
   const id = randomUUID();
   await db.insert(messages).values({
     id,
@@ -43,16 +43,6 @@ export async function createMessage(conversationId: string, role: string, conten
   } );
   const [data] = await db.select().from(messages).where(eq(messages.id, id)).limit(1);
   return data;
-}
-
-export async function markConversationRead(conversationId: string) {
-  await db.update(conversations).set({ status: 'active' } )
-    .where(eq(conversations.id, conversationId));
-}
-
-export async function closeConversation(conversationId: string) {
-  await db.update(conversations).set({ status: 'closed' } )
-    .where(eq(conversations.id, conversationId));
 }
 
 export async function aiReply(data: { conversation_id: string; content: string; metadata?: unknown }) {

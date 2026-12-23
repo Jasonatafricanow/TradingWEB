@@ -38,7 +38,7 @@ const NON_UPDATABLE_PRODUCT_FIELDS = new Set([
   "categories",
 ]);
 
-export interface ProductStockAdjustmentInput {
+interface ProductStockAdjustmentInput {
   variant_id?: string | null;
   warehouse_id?: string | null;
   store_id?: string | null;
@@ -49,14 +49,14 @@ export interface ProductStockAdjustmentInput {
   idempotency_key?: string | null;
 }
 
-export interface ProductEditActor {
+interface ProductEditActor {
   id?: string | null;
   staffId?: string | null;
   email?: string | null;
   name?: string | null;
 }
 
-export interface ProductFieldConflict {
+interface ProductFieldConflict {
   scope: "product" | "variant";
   field: string;
   variant_id?: string;
@@ -66,7 +66,7 @@ export interface ProductFieldConflict {
   proposed: string | null;
 }
 
-export interface ProductFieldChange {
+interface ProductFieldChange {
   scope: "product" | "variant";
   field: string;
   before: string | null;
@@ -76,7 +76,7 @@ export interface ProductFieldChange {
   sku?: string | null;
 }
 
-export interface ExpectedVariantSnapshot {
+interface ExpectedVariantSnapshot {
   id: string;
   title?: string | null;
   sku?: string | null;

@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { managerMayUse, type AdminSection } from "@/lib/admin-sections";
 import { loadManagerGrant } from "@/services/admin/role-permissions-service";
 
-export interface GlobalSearchResultItem {
+interface GlobalSearchResultItem {
   kind: "product" | "sku" | "purchase_order" | "supplier" | "order" | "customer";
   id: string;
   title: string;

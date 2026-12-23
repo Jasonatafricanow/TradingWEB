@@ -6,7 +6,7 @@ import { conversations, messages, notifications } from "@/storage/database/share
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { API_MESSAGES, TIMELINE_MESSAGES } from "@/lib/api-messages";
 
-export interface AdminConversationSummary {
+interface AdminConversationSummary {
   id: string;
   user_id: string | null;
   title: string | null;
@@ -23,7 +23,7 @@ export interface AdminConversationSummary {
   updated_at: string | null;
 }
 
-export interface AdminChatMessage {
+interface AdminChatMessage {
   id: string;
   conversation_id: string;
   role: string;

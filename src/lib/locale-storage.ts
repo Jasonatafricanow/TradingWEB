@@ -5,7 +5,7 @@ type LocaleStorage = Pick<Storage, "getItem" | "setItem">
 const LOCALE_STORAGE_KEY = "locale"
 const SUPPORTED_LOCALES = new Set<LocaleCode>(["zh", "en", "pt"])
 
-export function isSupportedLocale(value: unknown): value is LocaleCode {
+function isSupportedLocale(value: unknown): value is LocaleCode {
   return typeof value === "string" && SUPPORTED_LOCALES.has(value as LocaleCode)
 }
 

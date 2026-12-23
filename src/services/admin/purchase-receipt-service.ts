@@ -24,7 +24,7 @@ import {
   warehouses,
 } from "@/storage/database/shared/schema";
 
-export interface BatchReceiptActor {
+interface BatchReceiptActor {
   id?: string | null;
   staffId?: string | null;
   role?: string | null;
@@ -168,7 +168,7 @@ export interface BatchReceiptLineInput {
   lot_number?: string | null;
 }
 
-export interface ReceivePurchaseOrderBatchInput {
+interface ReceivePurchaseOrderBatchInput {
   purchase_order_id: string;
   warehouse_id?: string | null;
   store_id?: string | null;

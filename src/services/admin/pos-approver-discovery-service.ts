@@ -3,7 +3,7 @@ import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { staff } from "@/storage/database/shared/schema";
 
-export interface PosApproverIdentity {
+interface PosApproverIdentity {
   id: string;
   name: string;
   role: "admin" | "manager";

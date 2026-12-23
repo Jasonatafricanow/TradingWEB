@@ -14,14 +14,14 @@ import type { ImportSource } from "@/types/import-contract";
 /** db.transaction 的 tx 也能用，故声明宽类型 */
 export type DbLike = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-export interface MappingKey {
+interface MappingKey {
   source: ImportSource;
   source_store: string;
   source_type: string;
   source_id: string;
 }
 
-export interface MappingLookup {
+interface MappingLookup {
   local_table: string;
   local_id: string;
 }

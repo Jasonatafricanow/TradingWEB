@@ -1,6 +1,6 @@
-export type FulfillmentMethod = "in_store" | "pickup" | "ship";
+type FulfillmentMethod = "in_store" | "pickup" | "ship";
 
-export interface FulfillmentValidationInput {
+interface FulfillmentValidationInput {
   method: FulfillmentMethod;
   contact_name?: string;
   phone?: string;
@@ -8,7 +8,7 @@ export interface FulfillmentValidationInput {
   pickup_at?: string;
 }
 
-export interface ValidatedFulfillment {
+interface ValidatedFulfillment {
   method: FulfillmentMethod;
   contact_name?: string;
   phone?: string;

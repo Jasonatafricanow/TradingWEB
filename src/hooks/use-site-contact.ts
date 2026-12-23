@@ -3,13 +3,13 @@
 import { useEffect, useState } from "react";
 
 /** 站点联系方式：优先读后台「站点设置」，未配置时用下面的默认值。 */
-export interface SiteContact {
+interface SiteContact {
   supportEmail: string;
   whatsappNumber: string;
   whatsappMessage: string;
 }
 
-export const DEFAULT_SITE_CONTACT: SiteContact = {
+const DEFAULT_SITE_CONTACT: SiteContact = {
   supportEmail: "support@fjglobal.online",
   whatsappNumber: "258878888181",
   whatsappMessage: "",

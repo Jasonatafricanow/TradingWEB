@@ -2,7 +2,7 @@
  * SEO 工具函数 — JSON-LD 结构化数据生成
  */
 
-export interface ProductSEO {
+interface ProductSEO {
   id: string
   title: string
   description?: string
@@ -60,9 +60,4 @@ export function breadcrumbJsonLd(items: { name: string; url: string }[]): string
       item: item.url,
     })),
   })
-}
-
-/** 将 JSON-LD 注入页面 head */
-export function jsonLdScript(json: string): string {
-  return `<script type="application/ld+json">${json}</script>`
 }

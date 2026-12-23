@@ -49,7 +49,7 @@ export interface ReceiverContext {
   seller_id: string; // staff/user 触发本次导入
 }
 
-export interface ReceiveProductsOptions {
+interface ReceiveProductsOptions {
   dryRun?: boolean;
 }
 

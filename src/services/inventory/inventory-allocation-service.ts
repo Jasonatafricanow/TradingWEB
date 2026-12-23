@@ -43,7 +43,7 @@ export interface InventoryAllocationRepository {
   createStoreRow?(productId: string, variantId: string | null, storeId: string | null, tx: DbTx): Promise<InventoryLedgerRow>;
 }
 
-export interface InventoryAllocationInput {
+interface InventoryAllocationInput {
   originalOrderId?: string;
   storeId: string | null;
   lines: Array<{
@@ -65,7 +65,7 @@ export interface InventoryAllocationInput {
   allowShortfall?: boolean;
 }
 
-export interface InventoryAllocation {
+interface InventoryAllocation {
   productId: string;
   variantId: string | null;
   quantity: number;

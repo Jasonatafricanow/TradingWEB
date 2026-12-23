@@ -35,12 +35,12 @@ import {
 
 import type { TranslationKey } from "@/i18n";
 
-export type AdminNavigationIcon = React.ComponentType<{
+type AdminNavigationIcon = React.ComponentType<{
   className?: string;
   weight?: "fill" | "regular" | "duotone";
 }>;
 
-export interface AdminNavigationItem {
+interface AdminNavigationItem {
   id: string;
   labelKey: TranslationKey;
   href: string;
@@ -48,7 +48,7 @@ export interface AdminNavigationItem {
   exact?: boolean;
 }
 
-export interface AdminNavigationGroup {
+interface AdminNavigationGroup {
   id: string;
   labelKey: TranslationKey;
   items: readonly AdminNavigationItem[];

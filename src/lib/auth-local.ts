@@ -161,13 +161,6 @@ export function verifyPassword(password: string, stored: string): boolean {
   return safeTimingEqualString(computed, hash)
 }
 
-// ==================== 生成随机 token ====================
-
-export function generateToken(length = 32): string {
-  return randomBytes(length).toString('hex')
-}
-
-
 /**
  * Bind password-reset tokens to the user's current credential state.
  * After a successful password change the version changes, so old reset

@@ -313,7 +313,7 @@ function validateItems(items: CreateTransferParams["items"]): TransferItemFact[]
 }
 
 /** Store-bound staff may only act on transfers touching their own store; admin passes no scope. */
-export interface TransferActorScope { storeId: string }
+interface TransferActorScope { storeId: string }
 
 function assertScope(scope: TransferActorScope | undefined, allowedStoreIds: Array<string | null>) {
   if (scope && !allowedStoreIds.includes(scope.storeId)) {
@@ -608,8 +608,4 @@ export async function getTransfer(id: string, allowedStoreId?: string | null) {
      WHERE ti.transfer_id = ?`, [id],
   );
   return { ...transfer, items: itemRows || [] };
-}
-
-export async function listTransfers() {
-  return getTransfers();
 }

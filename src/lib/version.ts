@@ -13,7 +13,7 @@ import path from "node:path";
  * 热部署（release 目录 + current 软链切换）后，新进程会读到新构建的元数据，
  * `/api/version` 随之变化，客户端据此提示用户刷新。
  */
-export interface VersionInfo {
+interface VersionInfo {
   appVersion: string;
   buildId: string | null;
   gitCommit: string | null;
@@ -23,7 +23,7 @@ export interface VersionInfo {
   startedAt: string;
 }
 
-export interface BuildInfoFile {
+interface BuildInfoFile {
   buildId?: unknown;
   gitCommit?: unknown;
   gitBranch?: unknown;

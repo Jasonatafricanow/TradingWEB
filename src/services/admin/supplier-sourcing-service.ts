@@ -11,12 +11,12 @@ import {
   suppliers,
 } from "@/storage/database/shared/schema";
 
-export interface SupplierSourcingActor {
+interface SupplierSourcingActor {
   id?: string | null;
   staffId?: string | null;
 }
 
-export interface UpsertSupplierSkuInput {
+interface UpsertSupplierSkuInput {
   id?: string | null;
   supplier_id: string;
   product_id: string;
@@ -130,7 +130,7 @@ function enrichSupplierSkuRow<T extends {
   };
 }
 
-export interface SupplierQuoteComparable {
+interface SupplierQuoteComparable {
   id: string;
   variant_id: string | null;
   currency: string;

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 
 const RESERVED_CODES = ['paypal', 'stripe', 'manual'];
 
-export interface PaymentMethodInput {
+interface PaymentMethodInput {
   code: string;
   name: string;
   name_en?: string;
@@ -43,7 +43,7 @@ export async function listPaymentMethods(args?: { enabled?: boolean }) {
   }
 }
 
-export async function getPaymentMethod(id: string) {
+async function getPaymentMethod(id: string) {
   try {
     const [data] = await db.select().from(paymentMethods).where(eq(paymentMethods.id, id)).limit(1);
     return data || null;

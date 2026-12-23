@@ -6,7 +6,7 @@
  */
 export type LocaleCode = "zh" | "en" | "pt"
 
-export interface LocaleInfo {
+interface LocaleInfo {
   code: LocaleCode
   label: string
   flag: string
@@ -20,17 +20,3 @@ export const LOCALES: LocaleInfo[] = [
 ]
 
 export const DEFAULT_LOCALE: LocaleCode = "zh"
-
-/** 获取语言标签映射 */
-export function getLocaleLabels(): Record<LocaleCode, string> {
-  const map = {} as Record<LocaleCode, string>
-  for (const l of LOCALES) map[l.code] = l.label
-  return map
-}
-
-/** 获取语言国旗映射 */
-export function getLocaleFlags(): Record<LocaleCode, string> {
-  const map = {} as Record<LocaleCode, string>
-  for (const l of LOCALES) map[l.code] = l.flag
-  return map
-}

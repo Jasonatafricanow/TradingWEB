@@ -5,7 +5,7 @@ export interface StaffPosSnapshot {
   pos_permissions: string[];
 }
 
-export interface StaffPosUpdateInput {
+interface StaffPosUpdateInput {
   store_id?: string | null;
   is_active?: boolean;
   pos_enabled?: boolean;
@@ -13,7 +13,7 @@ export interface StaffPosUpdateInput {
   pos_pin?: string;
 }
 
-export interface StaffPosUpdatePlan {
+interface StaffPosUpdatePlan {
   values: Record<string, unknown>;
   revokeSessions: boolean;
 }

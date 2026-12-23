@@ -6,7 +6,7 @@ import { categories, products, productTypes } from "@/storage/database/shared/sc
 
 const BUILTIN_CODES = PRODUCT_TYPE_DEFS.map((type) => type.code);
 
-export interface ProductTypeInput {
+interface ProductTypeInput {
   code: string;
   label: string;
   label_en?: string | null;
@@ -156,7 +156,7 @@ export async function createProductType(input: ProductTypeInput) {
   return created;
 }
 
-export async function getProductTypeByCode(code: string) {
+async function getProductTypeByCode(code: string) {
   const [row] = await db
     .select()
     .from(productTypes)
@@ -165,7 +165,7 @@ export async function getProductTypeByCode(code: string) {
   return row || null;
 }
 
-export async function getProductType(id: string) {
+async function getProductType(id: string) {
   const [row] = await db
     .select()
     .from(productTypes)

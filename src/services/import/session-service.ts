@@ -238,7 +238,7 @@ export async function createImportSession(
   return { session_id: id, created_at: started_at.toISOString() };
 }
 
-export interface ListImportSessionsFilters {
+interface ListImportSessionsFilters {
   source?: ImportSource;
   source_store?: string;
   status?: ImportSessionStatus;
@@ -246,7 +246,7 @@ export interface ListImportSessionsFilters {
   pageSize?: number;
 }
 
-export interface ListImportSessionsResult {
+interface ListImportSessionsResult {
   data: ImportSessionDetail[];
   total: number;
   page: number;

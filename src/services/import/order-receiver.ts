@@ -51,11 +51,11 @@ const SOURCE_TYPE_ORDER = "order";
 const SOURCE_TYPE_ORDER_ITEM = "order_item";
 const SOURCE_TYPE_CUSTOMER = "customer";
 
-export interface OrderReceiverContext extends ReceiverContext {
+interface OrderReceiverContext extends ReceiverContext {
   customer_link_strategy: CustomerLinkStrategy;
 }
 
-export interface ReceiveOrdersOptions {
+interface ReceiveOrdersOptions {
   dryRun?: boolean;
 }
 

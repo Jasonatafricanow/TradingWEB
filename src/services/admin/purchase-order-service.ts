@@ -20,7 +20,7 @@ import {
   warehouses,
 } from "@/storage/database/shared/schema";
 
-export interface PurchaseOrderActor {
+interface PurchaseOrderActor {
   id?: string | null;
   staffId?: string | null;
   allowedStoreId?: string | null;
@@ -49,7 +49,7 @@ export interface PurchaseOrderLineInput {
   currency?: string | null;
 }
 
-export interface CreateWebPurchaseOrderInput {
+interface CreateWebPurchaseOrderInput {
   supplier_id: string;
   location_id: string;
   store_id?: string | null;
@@ -62,7 +62,7 @@ export interface CreateWebPurchaseOrderInput {
   items: PurchaseOrderLineInput[];
 }
 
-export interface UpdateDraftPurchaseOrderInput {
+interface UpdateDraftPurchaseOrderInput {
   supplier_id?: string;
   location_id?: string;
   store_id?: string | null;

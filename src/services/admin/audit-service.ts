@@ -37,7 +37,7 @@ function ensureMockSeeded() {
   }
 }
 
-export interface AuditEntry {
+interface AuditEntry {
   userId?: string | null
   action: string
   entityType?: string

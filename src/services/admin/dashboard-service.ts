@@ -4,10 +4,8 @@ import { orders } from '@/storage/database/shared/schema';
 import { sql } from 'drizzle-orm';
 import {
   aggregateCurrencyAmounts,
-  convertToUsd,
   netOrderRevenueExpr,
   paidOrderCondition,
-  paidOrderWhere,
 } from '@/services/orders/paid-criteria';
 import { getEffectiveExchangeRates } from '@/services/exchange-rate-service';
 
@@ -232,46 +230,3 @@ export async function getDashboardStats(options?: { storeId?: string | null }) {
     recentOrders,
   };
 }
-
-export async function getRevenueChart(days: number = 30, options?: { storeId?: string | null }) {
-  try {
-    const safeDays = Number.isFinite(days) && days > 0 ? Math.min(Math.trunc(days), 365) : 30;
-    const storeId = options?.storeId ?? null;
-    const since = new Date(Date.now() - safeDays * 86400000);
-    const { rates } = await getEffectiveExchangeRates();
-    const storeFilter = storeId ? ' AND store_id = ?' : '';
-    const params: Array<Date | string> = storeId ? [since, storeId] : [since];
-
-    const [rows] = await db.$client.execute(
-      `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS date,
-              COALESCE(NULLIF(UPPER(currency), ''), 'USD') AS currency,
-              COUNT(*) AS orders,
-              COALESCE(SUM(${netOrderRevenueExpr()}), 0) AS revenue
-       FROM orders
-       WHERE created_at >= ? AND ${paidOrderCondition()}${storeFilter}
-       GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d'), COALESCE(NULLIF(UPPER(currency), ''), 'USD')
-       ORDER BY date ASC`,
-      params,
-    );
-
-    const byDate = new Map<string, { date: string; orders: number; revenue: number }>();
-    for (const r of (rows as Array<{ date: string; currency?: string; orders: number | string; revenue: number | string }>) || []) {
-      const date = String(r.date ?? '');
-      const existing = byDate.get(date) ?? { date, orders: 0, revenue: 0 };
-      existing.orders += Number(r.orders || 0);
-      existing.revenue += convertToUsd(Number(r.revenue || 0), r.currency, rates);
-      byDate.set(date, existing);
-    }
-
-    const data = Array.from(byDate.values())
-      .map((d) => ({ ...d, revenue: Math.round(d.revenue * 100) / 100 }))
-      .sort((a, b) => a.date.localeCompare(b.date));
-
-    return { data, error: null };
-  } catch (error) {
-    return { data: [], error };
-  }
-}
-
-// Keep paidOrderWhere re-exported reference clean if used elsewhere
-export { paidOrderWhere };

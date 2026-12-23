@@ -198,7 +198,7 @@ export function mapApiImagesToForm(rows: Array<Record<string, unknown>>): Produc
   }));
 }
 
-export function diffProductFormFields(
+function diffProductFormFields(
   initialForm: ProductFormData,
   currentForm: ProductFormData,
   options: { excludePrice?: boolean } = {},
@@ -312,7 +312,7 @@ function normalizedImagesSignature(images: ProductImageItem[]): string {
   );
 }
 
-export function hasImagesChanged(initialImages: ProductImageItem[], currentImages: ProductImageItem[]): boolean {
+function hasImagesChanged(initialImages: ProductImageItem[], currentImages: ProductImageItem[]): boolean {
   return normalizedImagesSignature(initialImages) !== normalizedImagesSignature(currentImages);
 }
 

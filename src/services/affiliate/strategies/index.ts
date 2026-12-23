@@ -3,7 +3,7 @@ import { defaultStrategy } from "@/services/affiliate/strategies/default-strateg
 
 const strategies = new Map<string, CommissionStrategy>()
 
-export function registerStrategy(name: string, strategy: CommissionStrategy) {
+function registerStrategy(name: string, strategy: CommissionStrategy) {
   strategies.set(name, strategy)
 }
 

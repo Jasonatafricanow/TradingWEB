@@ -19,7 +19,7 @@ export function toCsv(rows: unknown[][]): string {
   return rows.map((row) => row.map(escapeCsvField).join(",")).join("\n");
 }
 
-export const CSV_EXPORT_PAGE_SIZE = 500
+const CSV_EXPORT_PAGE_SIZE = 500
 
 /**
  * Streams a CSV in pages so a large export never holds every row (or one

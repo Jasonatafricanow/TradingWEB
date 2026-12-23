@@ -3,7 +3,7 @@
  */
 export type CurrencyCode = "USD" | "CNY" | "BRL" | "EUR" | "GBP" | "MZN"
 
-export interface CurrencyInfo {
+interface CurrencyInfo {
   code: CurrencyCode
   name: string
   nameZh: string
@@ -92,13 +92,6 @@ export function getStoredCurrencyOrNull(): CurrencyCode | null {
   const stored = localStorage.getItem("preferred_currency") as CurrencyCode | null
   if (stored && CURRENCIES.find((c) => c.code === stored)) return stored
   return null
-}
-
-/** 从 localStorage 读取偏好币种；未设置时返回默认币种 */
-export function getStoredCurrency(): CurrencyCode {
-  const stored = getStoredCurrencyOrNull()
-  if (stored) return stored
-  return DEFAULT_CURRENCY
 }
 
 /** 保存偏好币种 */

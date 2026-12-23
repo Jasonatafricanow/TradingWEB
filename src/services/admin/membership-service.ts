@@ -1,5 +1,5 @@
 import { db } from '@/lib/db';
-import { and, eq, desc, asc, isNull, notExists, or, lte, gte, inArray } from 'drizzle-orm';
+import { and, eq, asc, isNull, notExists, or, lte, gte, inArray } from 'drizzle-orm';
 import { abandonedCarts, coupons, orders, userMemberships, membershipTiers } from '@/storage/database/shared/schema';
 import { sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -14,7 +14,7 @@ interface AvailableCoupon {
   is_used: boolean;
 }
 
-export interface TierInfo {
+interface TierInfo {
   id: string
   name: string
   level: number
@@ -27,7 +27,7 @@ export interface TierInfo {
   discount_ends_at?: Date | null
 }
 
-export interface UserMembership {
+interface UserMembership {
   id: string
   user_id: string
   tier_id?: string
@@ -106,51 +106,6 @@ export async function getUserMembership(userId: string): Promise<UserMembership 
   }
 
   return membership as unknown as UserMembership;
-}
-
-export async function recalculateTier(userId: string, currentTotalSpent: number) {
-  const tiers = await db.select().from(membershipTiers)
-    .where(eq(membershipTiers.is_active, true))
-    .orderBy(desc(membershipTiers.level));
-
-  let newTierId: string | null = null;
-  for (const tier of tiers || []) {
-    if (currentTotalSpent >= parseFloat(tier.min_total_spent)) {
-      newTierId = tier.id;
-      break;
-    }
-  }
-
-  await db.update(userMemberships).set({
-    tier_id: newTierId,
-    total_spent: currentTotalSpent.toFixed(2),
-  }).where(eq(userMemberships.user_id, userId));
-
-  return newTierId;
-}
-
-export async function updateMembershipAfterOrder(userId: string, orderAmount: number) {
-  const membership = await getUserMembership(userId);
-  if (!membership) return;
-
-  const newTotal = parseFloat(membership.total_spent || '0') + orderAmount;
-  const newOrders = (membership.total_orders || 0) + 1;
-
-  await db.update(userMemberships).set({
-    total_spent: newTotal.toFixed(2),
-    total_orders: newOrders,
-  }).where(eq(userMemberships.user_id, userId));
-
-  const newTierId = await recalculateTier(userId, newTotal);
-  return { total_spent: newTotal, total_orders: newOrders, tier_id: newTierId };
-}
-
-export async function getUserDiscountPercent(userId: string): Promise<number> {
-  const membership = await getUserMembership(userId);
-  if (!membership?.tier_id) return 0;
-  const [tier] = await db.select({ discount_percent: membershipTiers.discount_percent }).from(membershipTiers)
-    .where(eq(membershipTiers.id, membership.tier_id)).limit(1);
-  return tier ? parseFloat(tier.discount_percent || '0') : 0;
 }
 
 // Wallet: see src/services/promotions/wallet-service.ts (credit lots with expiry).

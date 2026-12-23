@@ -27,7 +27,7 @@ export interface SupplierInvoiceLineInput {
   billed_unit_price: number | string;
 }
 
-export interface CreateSupplierInvoiceInput {
+interface CreateSupplierInvoiceInput {
   supplier_id?: string | null;
   purchase_order_id: string;
   invoice_number: string;
@@ -38,7 +38,7 @@ export interface CreateSupplierInvoiceInput {
   items: SupplierInvoiceLineInput[];
 }
 
-export interface InvoiceActor {
+interface InvoiceActor {
   id?: string | null;
   staffId?: string | null;
   role?: string | null;
@@ -687,7 +687,7 @@ export async function listSupplierInvoices(filters: {
   });
 }
 
-export interface CurrencyReconciliationSummary {
+interface CurrencyReconciliationSummary {
   currency: string;
   total_ordered_value: string;
   total_po_accepted_value: string;

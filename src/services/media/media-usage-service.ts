@@ -14,7 +14,7 @@ import { deleteMediaStorageObject } from "@/services/media/media-storage";
 
 type DbLike = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-export interface MediaReferenceItem {
+interface MediaReferenceItem {
   entity_type: "product_cover" | "product_gallery" | "product_variant";
   record_id: string;
   product_id: string;

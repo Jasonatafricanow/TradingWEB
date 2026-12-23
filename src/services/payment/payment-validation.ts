@@ -7,7 +7,7 @@
 import type { VerifyPaymentResult } from "./payment-service"
 
 /** Strict allowlist for PayPal/Stripe provider payment, capture, session, and refund IDs. */
-export const PROVIDER_PAYMENT_ID_REGEX = /^[A-Za-z0-9_-]{8,128}$/
+const PROVIDER_PAYMENT_ID_REGEX = /^[A-Za-z0-9_-]{8,128}$/
 
 export function isValidProviderPaymentId(value: unknown): value is string {
   return typeof value === "string" && PROVIDER_PAYMENT_ID_REGEX.test(value)
@@ -21,20 +21,20 @@ export interface ValidatableOrder {
   payment_status?: string | null
 }
 
-export type PaymentMismatchReason =
+type PaymentMismatchReason =
   | "missing_reference"
   | "reference_mismatch"
   | "amount_mismatch"
   | "currency_mismatch"
   | "capture_not_completed"
 
-export interface PaymentMismatch {
+interface PaymentMismatch {
   ok: false
   reason: PaymentMismatchReason
   detail: string
 }
 
-export interface PaymentMatch {
+interface PaymentMatch {
   ok: true
 }
 

@@ -10,14 +10,14 @@ import { AppError, NotFoundError, ValidationError } from "@/lib/errors";
 import { logAction } from "@/services/admin/audit-service";
 import { upsertUrlRedirect } from "@/services/admin/redirect-service";
 
-export type ProductPublishStatus =
+type ProductPublishStatus =
   | "draft"
   | "in_review"
   | "scheduled"
   | "published"
   | "archived";
 
-export const VALID_PUBLISH_STATUSES = new Set<ProductPublishStatus>([
+const VALID_PUBLISH_STATUSES = new Set<ProductPublishStatus>([
   "draft",
   "in_review",
   "scheduled",
@@ -37,7 +37,7 @@ export function statusForPublishState(publishStatus: ProductPublishStatus): "act
   return publishStatus === "published" ? "active" : "inactive";
 }
 
-export interface ProductReadinessReport {
+interface ProductReadinessReport {
   ready: boolean;
   missing: string[];
 }
@@ -95,7 +95,7 @@ export function evaluateProductPublishReadiness(input: {
   };
 }
 
-export interface LifecycleActor {
+interface LifecycleActor {
   userId?: string | null;
   ipAddress?: string | null;
 }

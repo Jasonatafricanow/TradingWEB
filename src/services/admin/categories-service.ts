@@ -7,7 +7,7 @@ import { eq, asc, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 
-export interface CategoryInput {
+interface CategoryInput {
   name: string;
   name_en?: string | null;
   name_ja?: string | null;
@@ -18,7 +18,7 @@ export interface CategoryInput {
   is_active?: boolean;
 }
 
-export interface CategoryUpdate {
+interface CategoryUpdate {
   name?: string | null;
   name_en?: string | null;
   name_ja?: string | null;

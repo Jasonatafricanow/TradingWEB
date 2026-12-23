@@ -3,7 +3,7 @@ import { deliveryZones } from '@/storage/database/shared/schema';
 import { eq, asc } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
-export interface DeliveryZoneInput {
+interface DeliveryZoneInput {
   name: string;
   name_en?: string | null;
   base_rate: string;

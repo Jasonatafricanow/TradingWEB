@@ -16,7 +16,7 @@ export interface ColumnDef<T> {
   sortable?: boolean;
 }
 
-export interface PaginationConfig {
+interface PaginationConfig {
   page: number;
   pageSize: number;
   total: number;

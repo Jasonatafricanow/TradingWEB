@@ -58,7 +58,7 @@ function withOrder(row: Record<string, unknown>) {
  * status: pending / approved / rejected / returned / processing / completed
  * search: 命中 order_no 或 reason
  */
-export interface ListRefundsOptions {
+interface ListRefundsOptions {
   page?: number;
   pageSize?: number;
   status?: string;
@@ -213,14 +213,6 @@ async function decideRefund(
     }
     return data;
   });
-}
-
-export async function approveRefund(refundId: string, adminId?: string, adminNote?: string, allowedStoreId?: string | null) {
-  return decideRefund(refundId, RefundStatus.Approved, adminId, adminNote, allowedStoreId);
-}
-
-export async function rejectRefund(refundId: string, adminNote?: string, adminId?: string, allowedStoreId?: string | null) {
-  return decideRefund(refundId, RefundStatus.Rejected, adminId, adminNote, allowedStoreId);
 }
 
 function paypalRefundProvider() {
@@ -504,8 +496,8 @@ export async function processRefund(
   userId?: string,
   allowedStoreId?: string | null,
 ) {
-  if (action === RefundStatus.Approved) return approveRefund(id, userId, adminNote, allowedStoreId);
-  if (action === RefundStatus.Rejected) return rejectRefund(id, adminNote, userId, allowedStoreId);
+  if (action === RefundStatus.Approved) return decideRefund(id, RefundStatus.Approved, userId, adminNote, allowedStoreId);
+  if (action === RefundStatus.Rejected) return decideRefund(id, RefundStatus.Rejected, userId, adminNote, allowedStoreId);
   throw new PosApiError("INVALID_REFUND_ACTION", "Invalid refund action", 400);
 }
 export async function confirmReturn(id: string, userId?: string, allowedStoreId?: string | null) {
@@ -598,13 +590,13 @@ export interface PosOriginalItem {
   subtotal: string;
 }
 
-export interface PosRefundInput extends PosRefundRequest {
+interface PosRefundInput extends PosRefundRequest {
   order_id: string;
   account_user_id: string;
   operator: PosOperatorContext;
 }
 
-export interface PosRefundResult {
+interface PosRefundResult {
   refund_id: string;
   order_id: string;
   amount: string;
@@ -614,7 +606,7 @@ export interface PosRefundResult {
   refund_tenders: RefundTender[];
 }
 
-export interface PreparedPosReturn {
+interface PreparedPosReturn {
   order: PosOriginalOrder;
   requested: Array<{ input: PosReturnItemInput; item: PosOriginalItem; previouslyReturned: number; amountCents: number }>;
   amount: string;
@@ -642,7 +634,7 @@ export interface PosReturnDependencies {
   now(): Date;
 }
 
-export interface PosRefundDependencies extends PosReturnDependencies {
+interface PosRefundDependencies extends PosReturnDependencies {
   runIdempotent<T>(input: IdempotencyInput, work: () => Promise<T>, completion?: IdempotencyCompletion<T>): Promise<T>;
   transaction<T>(work: (tx: DbTx) => Promise<T>): Promise<T>;
 }

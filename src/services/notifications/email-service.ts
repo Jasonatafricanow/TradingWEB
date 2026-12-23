@@ -20,9 +20,9 @@ import { EMAIL_TEMPLATES } from "./email-messages";
  * key, so duplicate callbacks or concurrent workers do not send twice.
  */
 
-export type EmailStatus = "queued" | "sending" | "sent" | "failed";
+type EmailStatus = "queued" | "sending" | "sent" | "failed";
 
-export interface EmailMessage {
+interface EmailMessage {
   to: string;
   subject: string;
   body: string;
@@ -33,7 +33,7 @@ export interface EmailMessage {
   retryOf?: string | null;
 }
 
-export interface EmailResult {
+interface EmailResult {
   id: string;
   status: EmailStatus;
   error: string | null;

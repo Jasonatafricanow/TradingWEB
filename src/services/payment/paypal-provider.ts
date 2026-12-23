@@ -13,7 +13,7 @@ interface PaymentItem {
   currency: string
 }
 
-export interface CreatePaymentParams {
+interface CreatePaymentParams {
   orderId: string
   items: PaymentItem[]
   totalAmount: number
@@ -24,7 +24,7 @@ export interface CreatePaymentParams {
   discountAmount?: number
 }
 
-export interface PaymentResult {
+interface PaymentResult {
   success: boolean
   paymentId: string
   approvalUrl?: string
@@ -32,7 +32,7 @@ export interface PaymentResult {
   message?: string
 }
 
-export interface RefundResult {
+interface RefundResult {
   success: boolean
   refundId?: string
   message?: string

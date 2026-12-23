@@ -1,6 +1,6 @@
 import type { PaymentProviderType } from "@/services/payment/payment-service"
 
-export interface RepayableOrderState {
+interface RepayableOrderState {
   status?: string | null
   payment_status?: string | null
   financial_status?: string | null

@@ -21,7 +21,7 @@ import { PosApiError } from "./pos-errors";
 import { runIdempotent, type IdempotencyCompletion, type IdempotencyInput } from "./pos-idempotency-service";
 import type { PosOperatorContext } from "./pos-operator-session-service";
 
-export interface PosShiftRecord {
+interface PosShiftRecord {
   id: string;
   storeId: string;
   openedBy: string;
@@ -46,14 +46,14 @@ interface PosCashMovementRecord {
   createdAt: Date;
 }
 
-export interface PosCashReconciliation {
+interface PosCashReconciliation {
   cashSalesCents: number;
   cashRefundsCents: number;
   cashInCents: number;
   cashOutCents: number;
 }
 
-export interface PosShiftDependencies {
+interface PosShiftDependencies {
   transaction<T>(work: (tx: DbTx) => Promise<T>): Promise<T>;
   runIdempotent<T>(input: IdempotencyInput, work: () => Promise<T>, completion?: IdempotencyCompletion<T>): Promise<T>;
   lockStore(storeId: string, tx: DbTx): Promise<boolean>;

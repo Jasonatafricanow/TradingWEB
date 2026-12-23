@@ -2,7 +2,7 @@ import type { AuthenticatedUser } from "@/services/auth/auth-service";
 import type { ManagerGrant } from "@/lib/admin-sections";
 import { AuthError } from "@/services/auth/auth-middleware";
 
-export interface StaffStoreLookup {
+interface StaffStoreLookup {
   findStaffStoreId(staffId: string): Promise<string | null | undefined>;
   loadManagerGrant?: () => Promise<ManagerGrant>;
 }

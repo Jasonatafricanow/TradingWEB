@@ -41,7 +41,7 @@ export interface PosOrderListRow {
   picked_up_at: Date | string | null;
 }
 
-export interface PosOrderPageItem extends Omit<PosOrderListRow, "created_at" | "pickup_ready_at" | "picked_up_at"> {
+interface PosOrderPageItem extends Omit<PosOrderListRow, "created_at" | "pickup_ready_at" | "picked_up_at"> {
   created_at: string;
   fulfillment_status: string;
   financial_status: string;
@@ -49,7 +49,7 @@ export interface PosOrderPageItem extends Omit<PosOrderListRow, "created_at" | "
   picked_up_at: string | null;
 }
 
-export interface Page<T> {
+interface Page<T> {
   items: T[];
   page: number;
   page_size: number;
@@ -57,7 +57,7 @@ export interface Page<T> {
   has_more: boolean;
 }
 
-export interface PickupOrderRow {
+interface PickupOrderRow {
   id: string;
   store_id: string | null;
   status?: string | null;
@@ -88,7 +88,7 @@ export interface PosOrderQueryRepository {
   withTransaction<T>(work: (transaction: PickupTransaction) => Promise<T>): Promise<T>;
 }
 
-export interface PosOrderDetail extends PosOrderPageItem {
+interface PosOrderDetail extends PosOrderPageItem {
   note: string | null;
   subtotal: string;
   discount_total: string;
@@ -97,7 +97,7 @@ export interface PosOrderDetail extends PosOrderPageItem {
   payments: Array<Record<string, unknown>>;
 }
 
-export interface PosOrderDetailRepository {
+interface PosOrderDetailRepository {
   get(orderId: string, storeId: string): Promise<(PosOrderListRow & {
     note: string | null;
     subtotal: string;

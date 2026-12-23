@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 type RedirectStatusCode = 301 | 302 | 307 | 308;
 type DbLike = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-export interface UrlRedirectInput {
+interface UrlRedirectInput {
   old_path: string;
   new_path: string;
   status_code?: number | null;
@@ -16,7 +16,7 @@ export interface UrlRedirectInput {
   is_active?: boolean;
 }
 
-export interface RedirectListFilters {
+interface RedirectListFilters {
   search?: string;
   source?: string;
   source_store?: string;

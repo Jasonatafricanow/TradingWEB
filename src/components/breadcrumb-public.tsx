@@ -13,7 +13,7 @@ import Link from "next/link";
 import { CaretRight, House } from "@phosphor-icons/react";
 import { useI18n } from "@/contexts/i18n-context";
 
-export interface CrumbItem {
+interface CrumbItem {
   label: string;
   href?: string;
 }

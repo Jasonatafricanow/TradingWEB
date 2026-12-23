@@ -6,37 +6,11 @@
     "src/app/admin/_components/Breadcrumb.tsx": {
       "exports": 1
     },
-    "src/app/admin/_components/DataTable.tsx": {
-      "types": 1
-    },
-    "src/app/admin/_components/FilterBar.tsx": {
-      "types": 2
-    },
     "src/app/admin/_components/index.ts": {
-      "exports": 5,
-      "types": 3
-    },
-    "src/app/admin/products/product-editor-state.ts": {
-      "exports": 2
-    },
-    "src/app/admin/staff/staff-pos-form.ts": {
-      "exports": 1,
-      "types": 4
-    },
-    "src/app/api/admin/pos/_pos-account-auth.ts": {
       "exports": 1
     },
-    "src/components/admin-navigation.ts": {
-      "types": 3
-    },
-    "src/components/admin-sidebar.tsx": {
-      "types": 1
-    },
-    "src/components/breadcrumb-public.tsx": {
-      "types": 1
-    },
-    "src/components/command-palette.tsx": {
-      "exports": 2
+    "src/app/admin/staff/staff-pos-form.ts": {
+      "exports": 1
     },
     "src/components/ui/alert-dialog.tsx": {
       "exports": 3
@@ -68,38 +42,6 @@
     "src/components/ui/table.tsx": {
       "exports": 2
     },
-    "src/config/constants.ts": {
-      "exports": 6
-    },
-    "src/config/currency.ts": {
-      "exports": 1,
-      "types": 1
-    },
-    "src/config/delivery-methods.ts": {
-      "exports": 3,
-      "types": 1
-    },
-    "src/config/locale.ts": {
-      "exports": 2,
-      "types": 1
-    },
-    "src/config/product-types.ts": {
-      "exports": 2,
-      "types": 1
-    },
-    "src/contexts/auth-context.tsx": {
-      "exports": 2
-    },
-    "src/contexts/i18n-context.tsx": {
-      "exports": 1
-    },
-    "src/hooks/use-site-contact.ts": {
-      "exports": 1,
-      "types": 1
-    },
-    "src/hooks/use-storefront-facts.ts": {
-      "types": 1
-    },
     "src/i18n/core/api-errors.ts": {
       "exports": 1,
       "types": 5
@@ -123,18 +65,6 @@
       "exports": 16,
       "types": 11
     },
-    "src/lib/auth-local.ts": {
-      "exports": 1
-    },
-    "src/lib/barcode-label-print.ts": {
-      "types": 1
-    },
-    "src/lib/client-safe.ts": {
-      "exports": 1
-    },
-    "src/lib/csv.ts": {
-      "exports": 1
-    },
     "src/lib/demo/catalog.ts": {
       "exports": 3,
       "types": 4
@@ -143,305 +73,35 @@
       "exports": 4,
       "types": 6
     },
-    "src/lib/enums.ts": {
-      "exports": 10
-    },
-    "src/lib/errors.ts": {
-      "exports": 2,
-      "types": 1
-    },
-    "src/lib/locale-storage.ts": {
-      "exports": 1
-    },
-    "src/lib/order-payment.ts": {
-      "types": 1
-    },
-    "src/lib/portal-utils.ts": {
-      "exports": 1
-    },
-    "src/lib/rate-limit.ts": {
-      "types": 1
-    },
-    "src/lib/sanitize.ts": {
-      "exports": 3
-    },
-    "src/lib/seo.ts": {
-      "exports": 1,
-      "types": 1
-    },
-    "src/lib/session-cookie.ts": {
-      "types": 1
-    },
-    "src/lib/version-check.ts": {
-      "types": 1
-    },
-    "src/lib/version.ts": {
-      "types": 2
-    },
-    "src/services/address-service.ts": {
-      "types": 2
-    },
-    "src/services/admin/audit-service.ts": {
-      "types": 1
-    },
-    "src/services/admin/categories-service.ts": {
-      "types": 2
-    },
-    "src/services/admin/chat-admin-service.ts": {
-      "types": 2
-    },
-    "src/services/admin/coupon-service.ts": {
-      "exports": 1,
-      "types": 6
-    },
     "src/services/admin/customer-service.ts": {
       "exports": 1
-    },
-    "src/services/admin/dashboard-service.ts": {
-      "exports": 2
-    },
-    "src/services/admin/delivery-zone-service.ts": {
-      "types": 1
-    },
-    "src/services/admin/global-search-service.ts": {
-      "types": 1
-    },
-    "src/services/admin/inventory-service.ts": {
-      "exports": 7,
-      "types": 7
-    },
-    "src/services/admin/location-inventory-service.ts": {
-      "exports": 1,
-      "types": 2
-    },
-    "src/services/admin/membership-service.ts": {
-      "exports": 3,
-      "types": 2
-    },
-    "src/services/admin/payment-method-service.ts": {
-      "exports": 1,
-      "types": 1
-    },
-    "src/services/admin/pos-approver-discovery-service.ts": {
-      "types": 1
-    },
-    "src/services/admin/pos-audit-outbox-service.ts": {
-      "exports": 1,
-      "types": 3
     },
     "src/services/admin/pos-bootstrap-service.ts": {
       "exports": 1
     },
-    "src/services/admin/pos-errors.ts": {
-      "types": 1
-    },
-    "src/services/admin/pos-exchange-service.ts": {
-      "types": 3
-    },
     "src/services/admin/pos-order-query-service.ts": {
-      "exports": 2,
-      "types": 5
-    },
-    "src/services/admin/pos-purchase-service.ts": {
-      "types": 3
-    },
-    "src/services/admin/pos-refund-tenders.ts": {
-      "exports": 1
+      "exports": 2
     },
     "src/services/admin/pos-report-service.ts": {
-      "exports": 1,
-      "types": 1
+      "exports": 1
     },
     "src/services/admin/pos-service.ts": {
-      "exports": 1,
-      "types": 5
-    },
-    "src/services/admin/pos-shift-service.ts": {
-      "types": 3
-    },
-    "src/services/admin/product-bulk-service.ts": {
-      "exports": 1,
-      "types": 4
-    },
-    "src/services/admin/product-edit-service.ts": {
-      "types": 5
-    },
-    "src/services/admin/product-lifecycle-service.ts": {
-      "exports": 1,
-      "types": 3
-    },
-    "src/services/admin/product-type-service.ts": {
-      "exports": 2,
-      "types": 1
-    },
-    "src/services/admin/products-service.ts": {
-      "exports": 2,
-      "types": 1
-    },
-    "src/services/admin/purchase-order-service.ts": {
-      "types": 3
-    },
-    "src/services/admin/purchase-receipt-service.ts": {
-      "types": 2
-    },
-    "src/services/admin/redirect-service.ts": {
-      "types": 2
-    },
-    "src/services/admin/refund-service.ts": {
-      "exports": 2,
-      "types": 5
-    },
-    "src/services/admin/sales-service.ts": {
-      "types": 6
-    },
-    "src/services/admin/shipping-template-service.ts": {
-      "types": 1
-    },
-    "src/services/admin/staff-pos-policy.ts": {
-      "types": 2
-    },
-    "src/services/admin/staff-service.ts": {
-      "types": 2
-    },
-    "src/services/admin/staff-store-scope.ts": {
-      "types": 1
-    },
-    "src/services/admin/supplier-invoice-service.ts": {
-      "types": 3
-    },
-    "src/services/admin/supplier-service.ts": {
-      "exports": 2,
-      "types": 3
-    },
-    "src/services/admin/supplier-sourcing-service.ts": {
-      "types": 3
-    },
-    "src/services/admin/task-service.ts": {
-      "types": 4
-    },
-    "src/services/admin/traffic-service.ts": {
-      "types": 3
-    },
-    "src/services/admin/transfer-service.ts": {
-      "exports": 1,
-      "types": 1
-    },
-    "src/services/admin/warehouse-service.ts": {
       "exports": 1
-    },
-    "src/services/affiliate/affiliate-service.ts": {
-      "exports": 1
-    },
-    "src/services/affiliate/strategies/index.ts": {
-      "exports": 1
-    },
-    "src/services/auth/auth-middleware.ts": {
-      "exports": 2
-    },
-    "src/services/auth/auth-service.ts": {
-      "exports": 2
-    },
-    "src/services/chat/chat-service.ts": {
-      "exports": 5
-    },
-    "src/services/cron/briefing-service.ts": {
-      "exports": 1
-    },
-    "src/services/exchange-rate-service.ts": {
-      "exports": 1
-    },
-    "src/services/import/customer-receiver.ts": {
-      "types": 1
-    },
-    "src/services/import/discount-receiver.ts": {
-      "types": 1
-    },
-    "src/services/import/image-mirror-service.ts": {
-      "types": 2
-    },
-    "src/services/import/order-receiver.ts": {
-      "types": 2
-    },
-    "src/services/import/product-receiver.ts": {
-      "types": 1
-    },
-    "src/services/import/redirect-receiver.ts": {
-      "types": 1
-    },
-    "src/services/import/session-service.ts": {
-      "types": 2
-    },
-    "src/services/import/source-mapping.ts": {
-      "types": 2
     },
     "src/services/inventory/inventory-allocation-service.ts": {
-      "exports": 1,
-      "types": 2
-    },
-    "src/services/media/media-usage-service.ts": {
-      "types": 1
-    },
-    "src/services/notification-service.ts": {
-      "types": 1
-    },
-    "src/services/notifications/email-service.ts": {
-      "types": 3
-    },
-    "src/services/notifications/order-notification-service.ts": {
-      "types": 2
+      "exports": 1
     },
     "src/services/orders/fulfillment-validation-service.ts": {
-      "exports": 1,
-      "types": 3
+      "exports": 1
     },
     "src/services/orders/order-money.ts": {
       "exports": 1
     },
     "src/services/orders/order-payment-service.ts": {
-      "exports": 1,
-      "types": 3
+      "exports": 1
     },
     "src/services/orders/order-pricing-service.ts": {
       "exports": 1
-    },
-    "src/services/orders/order-service.ts": {
-      "exports": 3,
-      "types": 1
-    },
-    "src/services/orders/order-stock-service.ts": {
-      "exports": 1,
-      "types": 1
-    },
-    "src/services/orders/order-timeline.ts": {
-      "types": 1
-    },
-    "src/services/payment/payment-service.ts": {
-      "exports": 2,
-      "types": 5
-    },
-    "src/services/payment/payment-validation.ts": {
-      "exports": 1,
-      "types": 3
-    },
-    "src/services/payment/paypal-provider.ts": {
-      "types": 3
-    },
-    "src/services/products/product-service.ts": {
-      "types": 1
-    },
-    "src/services/products/variant-service.ts": {
-      "exports": 5
-    },
-    "src/services/promotions/commission-ledger.ts": {
-      "types": 1
-    },
-    "src/services/promotions/member-pricing.ts": {
-      "exports": 1,
-      "types": 1
-    },
-    "src/services/promotions/money-rules.ts": {
-      "exports": 1,
-      "types": 1
     },
     "src/types/import-contract.ts": {
       "types": 1

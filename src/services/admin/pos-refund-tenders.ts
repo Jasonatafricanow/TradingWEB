@@ -35,7 +35,7 @@ export interface RefundTenderBasis {
   legacyMethod: string | null;
 }
 
-export const EXCHANGE_CREDIT_METHOD = 'exchange_credit';
+const EXCHANGE_CREDIT_METHOD = 'exchange_credit';
 const CASH = 'cash';
 const CASH_LABEL = 'Cash';
 

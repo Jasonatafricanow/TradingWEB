@@ -45,7 +45,7 @@ export async function resolveCheckoutAffiliate(code: string | null | undefined, 
   return affiliate.id;
 }
 
-export interface CommissionOrder {
+interface CommissionOrder {
   id: string;
   user_id: string;
   affiliate_id: string | null;

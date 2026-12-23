@@ -13,7 +13,7 @@ export interface TierRule {
   discountEndsAt: Date | null;
 }
 
-export interface AssignedTier {
+interface AssignedTier {
   tierId: string | null;
   until: Date | null;
 }
@@ -59,7 +59,7 @@ export function effectiveDiscountBps(tier: TierRule | null, now: Date): number {
   return inWindow(now, tier.discountStartsAt, tier.discountEndsAt) ? tier.discountBps : 0;
 }
 
-export function bpsOf(cents: number, bps: number): number {
+function bpsOf(cents: number, bps: number): number {
   return Math.round((cents * bps) / 10_000);
 }
 

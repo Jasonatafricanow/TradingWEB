@@ -7,10 +7,10 @@ export const STAFF_POS_ERROR_CODES = {
   POS_STORE_REQUIRED: "POS_STORE_REQUIRED",
   POS_PIN_REQUIRED: "POS_PIN_REQUIRED",
 } as const;
-export type StaffPosErrorCode =
+type StaffPosErrorCode =
   (typeof STAFF_POS_ERROR_CODES)[keyof typeof STAFF_POS_ERROR_CODES];
 
-export interface StaffPosFormState {
+interface StaffPosFormState {
   posEnabled: boolean;
   storeId: string;
   permissions: string[];
@@ -18,11 +18,11 @@ export interface StaffPosFormState {
   pinConfirm: string;
 }
 
-export interface StaffPosFormCurrent {
+interface StaffPosFormCurrent {
   pos_pin_configured: boolean;
 }
 
-export interface StaffPosUpdateBody {
+interface StaffPosUpdateBody {
   pos_enabled: boolean;
   store_id: string | null;
   pos_permissions: string[];

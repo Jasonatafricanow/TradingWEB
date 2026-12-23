@@ -20,12 +20,12 @@ import {
   warehouses,
 } from "@/storage/database/shared/schema";
 
-export interface SupplierActor {
+interface SupplierActor {
   id?: string | null;
   staffId?: string | null;
 }
 
-export interface CreateSupplierInput {
+interface CreateSupplierInput {
   code?: string | null;
   name: string;
   contact_name?: string | null;
@@ -37,7 +37,7 @@ export interface CreateSupplierInput {
   source_warehouse_id?: string | null;
 }
 
-export interface UpdateSupplierInput {
+interface UpdateSupplierInput {
   code?: string;
   name?: string;
   contact_name?: string | null;
@@ -447,55 +447,6 @@ export async function updateSupplier(id: string, input: UpdateSupplierInput, act
     }
     throw err;
   }
-}
-
-export async function requireActiveSupplier(supplierIdOrSourceWarehouseId: string) {
-  const [supplier] = await db
-    .select()
-    .from(suppliers)
-    .where(or(eq(suppliers.id, supplierIdOrSourceWarehouseId), eq(suppliers.source_warehouse_id, supplierIdOrSourceWarehouseId)))
-    .limit(1);
-
-  if (!supplier) {
-    throw new NotFoundError(API_MESSAGES.supplierNotFound);
-  }
-  if (!supplier.is_active) {
-    throw new ValidationError(API_MESSAGES.supplierInactive);
-  }
-  return supplier;
-}
-
-/**
- * Idempotently creates a distinct supplier profile for each legacy `warehouses` row
- * with `type = 'supplier'` that is not yet mapped via `source_warehouse_id`.
- * Same-name legacy rows are never merged silently.
- */
-export async function syncLegacySupplierWarehouses() {
-  const legacyRows = await db.select().from(warehouses).where(eq(warehouses.type, "supplier"));
-  let inserted = 0;
-
-  for (const row of legacyRows) {
-    const [existing] = await db
-      .select({ id: suppliers.id })
-      .from(suppliers)
-      .where(eq(suppliers.source_warehouse_id, row.id))
-      .limit(1);
-    if (existing) continue;
-
-    const code = `SUP-WH-${row.id.replace(/-/g, "").slice(0, 12).toUpperCase()}`;
-    await db.insert(suppliers).values({
-      id: randomUUID(),
-      code,
-      name: row.name,
-      address: row.location ?? null,
-      is_active: row.is_active,
-      source_warehouse_id: row.id,
-      created_at: row.created_at,
-    });
-    inserted++;
-  }
-
-  return { checked: legacyRows.length, inserted };
 }
 
 export async function listLegacyRecordsForMatching() {

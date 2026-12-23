@@ -50,7 +50,7 @@ const roleLabelKeys: Record<string, TranslationKey> = {
   manager: "role.manager",
 };
 
-export interface AdminSidebarStaffProps {
+interface AdminSidebarStaffProps {
   staffRole?: string | null;
   staffName?: string | null;
   staffSections?: string[];

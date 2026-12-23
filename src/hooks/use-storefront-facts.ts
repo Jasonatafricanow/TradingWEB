@@ -11,7 +11,7 @@ export interface StorefrontZone {
   free_shipping_min: string | number | null;
 }
 
-export interface StorefrontFacts {
+interface StorefrontFacts {
   loaded: boolean;
   total: number | null;
   byType: { physical: number | null; service: number | null; virtual: number | null };

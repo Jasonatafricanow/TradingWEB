@@ -2,7 +2,7 @@
  * 版本更新检测的纯逻辑（版本更新模块，客户端/服务端通用，便于单测）。
  */
 
-export interface VersionProbe {
+interface VersionProbe {
   buildId?: string | null;
 }
 

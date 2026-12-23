@@ -16,7 +16,7 @@
  *   throw new AppError("上游支付网关超时", 502, "UPSTREAM_TIMEOUT", true);
  */
 
-export interface AppErrorOptions {
+interface AppErrorOptions {
   code?: string;
   retryable?: boolean;
   details?: unknown;
@@ -64,24 +64,9 @@ export class ConflictError extends AppError {
   }
 }
 
-export class UnauthorizedError extends AppError {
-  constructor(message = "Not authenticated", details: unknown = null) {
-    super(message, 401, "UNAUTHORIZED", { details });
-    this.name = "UnauthorizedError";
-  }
-}
-
 export class ForbiddenError extends AppError {
   constructor(message = "Insufficient permissions", details: unknown = null) {
     super(message, 403, "FORBIDDEN", { details });
     this.name = "ForbiddenError";
   }
-}
-
-/**
- * 判断一个未知值是否属于本异常体系。
- * 用于在 catch 块内做窄化，而不需要每次 `instanceof AppError`。
- */
-export function isAppError(value: unknown): value is AppError {
-  return value instanceof AppError;
 }

@@ -42,7 +42,7 @@ export function getStoredToken(): string | null {
   return null
 }
 
-export function clearStoredToken() {
+function clearStoredToken() {
   if (typeof window === "undefined") return
   try {
     localStorage.removeItem(LEGACY_TOKEN_KEY)

@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import type { PosOperatorContext } from "./pos-operator-session-service";
 import { parseStoreMetadata } from "./pos-store-config";
 
-export interface PosReportQuery {
+interface PosReportQuery {
   dateFrom: string;
   dateTo: string;
   source: "pos" | "web" | null;

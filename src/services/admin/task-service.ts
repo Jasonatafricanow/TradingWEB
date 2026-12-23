@@ -16,7 +16,7 @@ import { API_MESSAGES, TIMELINE_MESSAGES } from "@/lib/api-messages";
 import { logAction } from "@/services/admin/audit-service";
 import { createWebPurchaseOrder } from "@/services/admin/purchase-order-service";
 
-export type AdminTaskType =
+type AdminTaskType =
   | "missing_info"
   | "low_stock"
   | "overdue_po"
@@ -24,15 +24,15 @@ export type AdminTaskType =
   /** An offline POS sale took more units than stock showed; a manager reconciles it. */
   | "inventory_shortfall";
 
-export type AdminTaskStatus = "open" | "in_progress" | "resolved";
-export type AdminTaskPriority = "low" | "normal" | "high" | "urgent";
+type AdminTaskStatus = "open" | "in_progress" | "resolved";
+type AdminTaskPriority = "low" | "normal" | "high" | "urgent";
 
 const VALID_TASK_STATUSES = new Set<AdminTaskStatus>(["open", "in_progress", "resolved"]);
 const VALID_TASK_PRIORITIES = new Set<AdminTaskPriority>(["low", "normal", "high", "urgent"]);
 
 type DbExecutor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-export interface UpsertTaskInput {
+interface UpsertTaskInput {
   task_type: AdminTaskType;
   source_type: string;
   source_id: string;

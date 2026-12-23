@@ -23,7 +23,7 @@ import type { ReceiverContext } from "./product-receiver";
 
 const SOURCE_TYPE_DISCOUNT = "discount";
 
-export interface ReceiveDiscountsOptions {
+interface ReceiveDiscountsOptions {
   dryRun?: boolean;
 }
 

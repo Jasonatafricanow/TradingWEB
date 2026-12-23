@@ -3,7 +3,7 @@ import { shippingTemplates } from '@/storage/database/shared/schema';
 import { eq, asc } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
-export interface ShippingTemplateInput {
+interface ShippingTemplateInput {
   name: string;
   type: 'flat' | 'weight_based' | 'price_based' | 'free_shipping';
   base_rate: string;

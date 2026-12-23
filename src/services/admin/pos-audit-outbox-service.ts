@@ -19,7 +19,7 @@ export interface PosAuditOutboxEventInput {
   payload: Record<string, unknown>;
 }
 
-export interface PosAuditOutboxEvent extends PosAuditOutboxEventInput {
+interface PosAuditOutboxEvent extends PosAuditOutboxEventInput {
   id: string;
   attempts: number;
 }
@@ -47,7 +47,7 @@ function isDuplicateKeyError(error: unknown): boolean {
     || candidate.cause?.code === "ER_DUP_ENTRY" || candidate.cause?.errno === 1062;
 }
 
-export interface PosAuditDispatcherDependencies {
+interface PosAuditDispatcherDependencies {
   listDueEvents(limit: number, now: Date): Promise<PosAuditOutboxEvent[]>;
   insertAuditLog(event: PosAuditOutboxEvent): Promise<void>;
   markProcessed(id: string, processedAt: Date): Promise<void>;
@@ -145,9 +145,9 @@ const deviceAuditRecordSchema = z.object({
 }).strict();
 
 const auditBatchSchema = z.object({ records: z.array(deviceAuditRecordSchema).min(1).max(100) }).strict();
-export type PosDeviceAuditRecord = z.infer<typeof deviceAuditRecordSchema>;
+type PosDeviceAuditRecord = z.infer<typeof deviceAuditRecordSchema>;
 
-export function parsePosAuditBatch(input: unknown): { records: PosDeviceAuditRecord[] } {
+function parsePosAuditBatch(input: unknown): { records: PosDeviceAuditRecord[] } {
   const result = auditBatchSchema.safeParse(input);
   if (result.success) return result.data;
   throw new PosApiError("AUDIT_BATCH_REQUEST_INVALID", "Invalid device audit batch", 400, false,

@@ -92,14 +92,6 @@ export async function listWarehouses(filter?: { type?: string; includeStats?: bo
   }
 }
 
-export async function listActiveWarehouseLocations() {
-  return db
-    .select()
-    .from(warehouses)
-    .where(and(eq(warehouses.is_active, true), ne(warehouses.type, "supplier")))
-    .orderBy(asc(warehouses.name));
-}
-
 export async function createWarehouse(input: { name: string; location?: string; type?: string }) {
   const name = String(input.name || "").trim();
   if (!name) throw new ValidationError("name is required");

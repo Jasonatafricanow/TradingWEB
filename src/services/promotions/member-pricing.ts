@@ -9,7 +9,7 @@ import { effectiveDiscountBps, percentToBps, resolveMemberTier, type TierRule } 
 
 type Executor = Pick<typeof db, "select" | "execute">;
 
-export function toTierRule(row: typeof membershipTiers.$inferSelect): TierRule {
+function toTierRule(row: typeof membershipTiers.$inferSelect): TierRule {
   return {
     id: row.id,
     level: row.level,
@@ -86,7 +86,7 @@ export async function memberSpentCents(
   return Math.max(0, Math.round(usdTotal * 100));
 }
 
-export interface MemberPricing {
+interface MemberPricing {
   tier: TierRule | null;
   tierName: string | null;
   discountBps: number;

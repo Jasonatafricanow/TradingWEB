@@ -4,10 +4,10 @@ import { orderPayments } from "@/storage/database/shared/schema";
 import type { DbTx } from "./order-pricing-service";
 import { formatCents, parseMoneyToCents } from "./order-money";
 
-export type OrderPaymentChannel = "storefront" | "pos" | "import";
-export type OrderPaymentStatus = "pending" | "recorded" | "failed" | "refunded";
+type OrderPaymentChannel = "storefront" | "pos" | "import";
+type OrderPaymentStatus = "pending" | "recorded" | "failed" | "refunded";
 
-export interface RecordOrderPaymentInput {
+interface RecordOrderPaymentInput {
   orderId: string;
   channel: OrderPaymentChannel;
   method: string;

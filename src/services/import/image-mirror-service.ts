@@ -11,7 +11,7 @@ const FETCH_TIMEOUT_MS = 10_000;
 const MAX_REDIRECTS = 3;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-export type DnsLookupFn = (hostname: string, options: { all: true }) => Promise<Array<{ address: string; family?: number }>>;
+type DnsLookupFn = (hostname: string, options: { all: true }) => Promise<Array<{ address: string; family?: number }>>;
 
 export function isSafeExternalImageUrl(rawUrl: string): boolean {
   if (!isAllowedImageUrl(rawUrl, false)) return false;
@@ -178,7 +178,7 @@ function detectMimeType(contentTypeHeader: string | null, buffer: Buffer): strin
   return null;
 }
 
-export interface MirrorSessionResult {
+interface MirrorSessionResult {
   processed: number;
   mirrored: number;
   failed: number;

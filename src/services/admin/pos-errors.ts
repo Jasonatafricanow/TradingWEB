@@ -1,4 +1,4 @@
-export interface PosApiErrorBody {
+interface PosApiErrorBody {
   error: {
     code: string;
     message: string;

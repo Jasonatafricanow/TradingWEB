@@ -6,7 +6,7 @@ import { IS_DEMO_MODE } from '@/config/constants';
 import { hashPosPin } from './pos-operator-crypto';
 import { planStaffPosUpdate, type StaffPosSnapshot } from './staff-pos-policy';
 
-export interface PublicStaffRecord extends Record<string, unknown> {
+interface PublicStaffRecord extends Record<string, unknown> {
   id: string;
   email: string | null;
   pos_pin_configured: boolean;
@@ -45,7 +45,7 @@ const MOCK_STAFF: StaffRecord[] = [
   { id: 'staff-4', name: '前员工小赵', email: 'zhao@globaltrade.com', role: 'operator', is_active: false, created_at: new Date(Date.now() - 86400000 * 60).toISOString() },
 ];
 
-export interface StaffInput {
+interface StaffInput {
   name: string
   email: string
   role: string

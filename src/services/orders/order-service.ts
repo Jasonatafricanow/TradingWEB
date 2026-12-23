@@ -400,14 +400,6 @@ export async function getOrder(orderId: string) {
   return { ...order, items, order_items: items };
 }
 
-export async function getOrderByNo(orderNo: string) {
-  if (IS_DEMO_MODE) return demoShape(demoCommerce.demoGetOrder(orderNo)) as never;
-  const [order] = await db.select().from(orders).where(eq(orders.order_no, orderNo)).limit(1);
-  if (!order) return null;
-  const items = await db.select().from(orderItems).where(eq(orderItems.order_id, order.id));
-  return { ...order, items, order_items: items };
-}
-
 export async function listUserOrders(userId: string, status?: string) {
   if (IS_DEMO_MODE) {
     const rows = demoCommerce.demoListOrders(userId, status).map((o) => demoShape(o));
@@ -470,25 +462,7 @@ export async function updateOrderStatus(orderId: string, status?: string, financ
   return order;
 }
 
-export async function listAllOrders() {
-  try {
-    const data = await db.select().from(orders).orderBy(desc(orders.created_at));
-    return { data: data || [], error: null };
-  } catch (error) {
-    return { data: [], error };
-  }
-}
-
-export async function updateOrder(orderId: string, updates: Record<string, string>) {
-  const status = updates?.status;
-  const financial_status = updates?.financial_status;
-  const fulfillment_status = updates?.fulfillment_status;
-  const payment_status = updates?.payment_status;
-  const payment_id = updates?.payment_id;
-  return updateOrderStatus(orderId, status, financial_status, fulfillment_status, payment_status, payment_id);
-}
-
-export interface MarkOrderPaidResult {
+interface MarkOrderPaidResult {
   transitioned: boolean;
   conflict: boolean;
   order: typeof orders.$inferSelect | null;

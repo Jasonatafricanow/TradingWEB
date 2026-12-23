@@ -30,7 +30,7 @@ import { PosApiError } from "./pos-errors";
 import { runIdempotent, type IdempotencyCompletion, type IdempotencyInput } from "./pos-idempotency-service";
 import type { PosOperatorContext } from "./pos-operator-session-service";
 
-export interface PosPurchaseOrderRecord {
+interface PosPurchaseOrderRecord {
   id: string;
   number: string;
   supplier: string;
@@ -46,7 +46,7 @@ export interface PosPurchaseOrderRecord {
   receivedAt: Date | null;
 }
 
-export interface PosPurchaseOrderItemRecord {
+interface PosPurchaseOrderItemRecord {
   id: string;
   purchaseOrderId: string;
   productId: string;
@@ -67,7 +67,7 @@ interface PosPurchaseInventoryRecord {
   stock: number;
 }
 
-export interface PosPurchaseDependencies {
+interface PosPurchaseDependencies {
   transaction<T>(work: (tx: DbTx) => Promise<T>): Promise<T>;
   runIdempotent<T>(input: IdempotencyInput, work: () => Promise<T>, completion?: IdempotencyCompletion<T>): Promise<T>;
   getStoreLocation(storeId: string, tx?: DbTx): Promise<{ storeId: string; warehouseId: string | null; active: boolean; currency?: string } | null>;

@@ -5,7 +5,7 @@
  * product_types 表做可视化管理。
  */
 
-export interface ProductTypeDef {
+interface ProductTypeDef {
   code: string;
   label: string;
   label_en: string;
@@ -47,11 +47,3 @@ export const PRODUCT_TYPE_DEFS: ProductTypeDef[] = [
     is_active: true,
   },
 ];
-
-export const PRODUCT_TYPES = PRODUCT_TYPE_DEFS.map((type) => type.code);
-
-export function getProductTypeLabel(code: string, types?: ApiProductType[]): string {
-  const fromApi = types?.find((type) => type.code === code);
-  if (fromApi) return fromApi.label;
-  return PRODUCT_TYPE_DEFS.find((type) => type.code === code)?.label ?? code;
-}

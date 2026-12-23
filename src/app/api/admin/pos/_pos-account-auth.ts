@@ -1,7 +1,7 @@
 import { requireUser, type AuthenticatedUser } from "@/services/auth/auth-middleware";
 import { PosApiError } from "@/services/admin/pos-errors";
 
-export const POS_ACCOUNT_ROLES: ReadonlySet<string> = new Set(["admin", "manager", "operator"]);
+const POS_ACCOUNT_ROLES: ReadonlySet<string> = new Set(["admin", "manager", "operator"]);
 
 /**
  * Authenticates the outer staff account for POS API routes.

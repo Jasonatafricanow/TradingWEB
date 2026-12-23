@@ -52,7 +52,7 @@ export async function fetchLatestExchangeRates(
   return parseExchangeRateApiResponse(await response.json())
 }
 
-export async function getCachedExchangeRates(): Promise<ExchangeRatesSnapshot | null> {
+async function getCachedExchangeRates(): Promise<ExchangeRatesSnapshot | null> {
   try {
     const { db } = await import("@/lib/db")
     const [rows] = await db.$client.execute(

@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { orderTimeline } from "@/storage/database/shared/schema";
 import type { DbTx } from "./order-pricing-service";
 
-export interface OrderTimelineEntry {
+interface OrderTimelineEntry {
   order_id: string;
   action: string;
   description?: string | null;

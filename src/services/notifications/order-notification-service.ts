@@ -25,7 +25,7 @@ import { markRecovered } from './abandoned-cart-service';
 type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Executor = typeof db | DbTx;
 
-export interface OrderEventOrder {
+interface OrderEventOrder {
   id: string;
   order_no: string;
   total_amount: string | number;
@@ -36,7 +36,7 @@ export interface OrderEventOrder {
   source?: string | null;
 }
 
-export type CustomerOrderEmail = 'shipped' | 'delivered' | 'cancelled';
+type CustomerOrderEmail = 'shipped' | 'delivered' | 'cancelled';
 
 async function sideEffect<T>(executor: Executor, label: string, work: (ex: Executor) => Promise<T>): Promise<T | null> {
   try {

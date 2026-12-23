@@ -11,10 +11,6 @@ import dynamic from "next/dynamic"
 // next/dynamic + recharts 的类型推断有限，需要 @ts-ignore
 /* eslint-disable @typescript-eslint/ban-ts-comment */
 // @ts-ignore
-export const BarChart = dynamic(() => import("recharts").then((m) => m.BarChart), { ssr: false })
-// @ts-ignore
-export const Bar = dynamic(() => import("recharts").then((m) => m.Bar), { ssr: false })
-// @ts-ignore
 export const XAxis = dynamic(() => import("recharts").then((m) => m.XAxis), { ssr: false })
 // @ts-ignore
 export const YAxis = dynamic(() => import("recharts").then((m) => m.YAxis), { ssr: false })

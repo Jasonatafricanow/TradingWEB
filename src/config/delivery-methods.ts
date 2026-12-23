@@ -8,7 +8,7 @@
  * @see Claude 架构方案 §C — 阶段 2 字典化
  */
 
-export interface DeliveryMethodDef {
+interface DeliveryMethodDef {
   code: string;
   /** 中文标签 */
   label: string;
@@ -121,13 +121,6 @@ export const DELIVERY_METHODS: DeliveryMethodDef[] = [
 ];
 
 /**
- * 根据商品类型获取可用的交付方式列表
- */
-export function getDeliveryMethodsForType(productType: string): DeliveryMethodDef[] {
-  return DELIVERY_METHODS.filter((m) => m.applicableTypes.includes(productType));
-}
-
-/**
  * 根据 code 查找交付方式定义。
  *
  * 如果内置字典找不到，返回一个 fallback 定义（label 使用 code 本身），
@@ -145,35 +138,6 @@ export function getDeliveryMethodByCode(code: string): DeliveryMethodDef {
     applicableTypes: [],
     sort: 999,
   };
-}
-
-/**
- * 通用的交付方式展示标签获取函数。
- * 优先使用 API 返回的自定义 label，fallback 到内置字典。
- */
-export function getDeliveryLabel(code: string, apiMethods?: ApiDeliveryMethod[]): string {
-  if (apiMethods) {
-    const apiDef = apiMethods.find((m) => m.code === code);
-    if (apiDef) return apiDef.label;
-  }
-  return getDeliveryMethodByCode(code).label;
-}
-
-/**
- * 将 API 返回的交付方式列表转换为内置 DeliveryMethodDef 数组（用于兼容旧组件）
- */
-export function apiMethodsToDefs(apiMethods: ApiDeliveryMethod[]): DeliveryMethodDef[] {
-  return apiMethods.map((m) => {
-    const builtin = DELIVERY_METHODS.find((b) => b.code === m.code);
-    return {
-      code: m.code,
-      label: m.label,
-      i18nKey: builtin?.i18nKey ?? `delivery.${m.code}`,
-      icon: builtin?.icon ?? "Cube",
-      applicableTypes: m.applicable_types,
-      sort: m.sort_order,
-    };
-  });
 }
 
 /**

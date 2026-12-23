@@ -16,7 +16,7 @@ import { computeCustomerTier } from '@/services/admin/customer-service';
 
 export const MAX_BATCH_COUPON_COUNT = 500;
 
-export interface Coupon {
+interface Coupon {
   id: string
   code: string
   type: "percentage" | "fixed"
@@ -35,7 +35,7 @@ export interface Coupon {
   created_at: string
 }
 
-export interface CouponInput {
+interface CouponInput {
   code: string
   type: "percentage" | "fixed"
   value: string | number
@@ -51,7 +51,7 @@ export interface CouponInput {
   is_active?: boolean
 }
 
-export interface BatchCouponInput {
+interface BatchCouponInput {
   prefix: string
   count: number
   type: "percentage" | "fixed"
@@ -67,14 +67,14 @@ export interface BatchCouponInput {
   description?: string | null
 }
 
-export interface CouponValidation {
+interface CouponValidation {
   valid: boolean
   coupon?: Coupon
   discount?: number
   message?: string
 }
 
-export interface CouponValidationOptions {
+interface CouponValidationOptions {
   userId?: string
   customerSegment?: string
   now?: Date
@@ -484,11 +484,7 @@ export async function consumeCouponInTransaction(
     .where(eq(coupons.id, id));
 }
 
-export async function consumeCoupon(id: string, options?: CouponValidationOptions) {
-  return db.transaction((tx) => consumeCouponInTransaction(id, tx, options));
-}
-
-export interface CouponCampaignStats {
+interface CouponCampaignStats {
   couponId: string
   code: string
   campaignSource: string | null

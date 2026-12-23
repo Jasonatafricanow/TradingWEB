@@ -133,8 +133,6 @@ export function signSessionToken(user: { id: string; email: string }, passwordHa
   return signToken({ sub: user.id, email: user.email, jti: randomUUID(), pwdv: passwordResetVersion(passwordHash) })
 }
 
-export { signToken, verifyToken } from "@/lib/auth-local"
-
 /** Revoke exactly this session; password changes separately revoke all credential versions. */
 export async function revokeSession(token: string): Promise<void> {
   const payload = verifyToken(token);

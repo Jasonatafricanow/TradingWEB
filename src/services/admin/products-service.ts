@@ -1,5 +1,5 @@
 import { db } from '@/lib/db';
-import { eq, and, isNull, inArray, sql } from 'drizzle-orm';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import {
   externalSourceMappings,
   inventory,
@@ -11,7 +11,6 @@ import {
   productVariants,
   transferItems,
 } from '@/storage/database/shared/schema';
-import { randomUUID } from 'node:crypto';
 import { IS_DEMO_MODE } from '@/config/constants';
 import { DEMO_PRODUCTS as CATALOG_PRODUCTS } from '@/lib/demo/catalog';
 import { AppError, ConflictError } from '@/lib/errors';
@@ -44,7 +43,7 @@ export interface AdminProductFilters {
   pageSize?: number;
 }
 
-export interface AdminCatalogListResult {
+interface AdminCatalogListResult {
   data: Array<Record<string, unknown>>;
   total?: number;
   page?: number;
@@ -655,51 +654,6 @@ export async function listAdminProducts(options: AdminProductFilters = {}): Prom
     if (IS_DEMO_MODE) return { data: MOCK_PRODUCTS, viewCounts: calculateMockViewCounts(MOCK_PRODUCTS), error: null };
     return { data: [], error };
   }
-}
-
-export async function createProduct(input: Record<string, unknown>) {
-  if (IS_DEMO_MODE) {
-    const newProduct = { id: `prod-${Date.now()}`, ...input, created_at: new Date().toISOString(), category_name: '' };
-    MOCK_PRODUCTS.unshift(newProduct as MockProduct);
-    return newProduct;
-  }
-  const id = randomUUID();
-  await db.insert(products).values({ id, ...input } as typeof products.$inferInsert);
-  const [data] = await db.select().from(products).where(eq(products.id, id)).limit(1);
-
-  // 自动初始化 inventory 行（幂等：先查重，避免重复插入）
-  try {
-    const existing = await db.select().from(inventory)
-      .where(and(eq(inventory.product_id, id), isNull(inventory.warehouse_id), isNull(inventory.variant_id)))
-      .limit(1);
-    if (existing.length === 0) {
-      await db.insert(inventory).values({
-        id: randomUUID(),
-        product_id: id,
-        stock: 0,
-        low_stock_threshold: 10,
-      } as typeof inventory.$inferInsert);
-    }
-  } catch (err) {
-    console.warn('[products] default inventory init failed:', err);
-  }
-
-  return data;
-}
-
-export async function updateProduct(id: string, input: Record<string, unknown>) {
-  if (IS_DEMO_MODE) {
-    const idx = MOCK_PRODUCTS.findIndex((p) => p.id === id);
-    if (idx !== -1) Object.assign(MOCK_PRODUCTS[idx], input);
-    return MOCK_PRODUCTS[idx] || null;
-  }
-  const updateData: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(input)) {
-    if (value !== undefined) updateData[key] = value;
-  }
-  await db.update(products).set(updateData as Partial<typeof products.$inferInsert>).where(eq(products.id, id));
-  const [data] = await db.select().from(products).where(eq(products.id, id)).limit(1);
-  return data;
 }
 
 function chunkIds(ids: string[], size = 500): string[][] {

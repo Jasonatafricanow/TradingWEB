@@ -40,7 +40,7 @@ export class PosCheckoutError extends Error {
 
 // ── P3-02 商品搜索 ──────────────────────────────────────────────
 
-export interface PosCatalogItem {
+interface PosCatalogItem {
   product_id: string;
   variant_id: string | null;
   title: string;
@@ -114,7 +114,7 @@ export async function searchPosCatalog(query: string, storeId?: string, limit = 
 
 // ── P3-04 门店日结 ──────────────────────────────────────────────
 
-export interface PosDailyReport {
+interface PosDailyReport {
   store: { id: string; name: string; timezone_offset?: string } | null;
   date: string;
   order_count: number;
@@ -289,7 +289,7 @@ export async function getPosDailyReport(storeId: string, date: string): Promise<
   };
 }
 
-export interface PosCheckoutInputV1 extends PosCheckoutRequestV1 {
+interface PosCheckoutInputV1 extends PosCheckoutRequestV1 {
   account_user_id: string;
   operator: PosOperatorContext;
 }
@@ -318,7 +318,7 @@ interface PosOrderItemInsert extends Record<string, unknown> {
   order_id: string;
 }
 
-export interface PosInventoryShortfall {
+interface PosInventoryShortfall {
   orderId: string;
   orderNo: string;
   storeId: string;
@@ -336,7 +336,7 @@ export interface PosInventoryShortfall {
   clockSkew: boolean;
 }
 
-export interface PosCheckoutDependencies {
+interface PosCheckoutDependencies {
   consumeApprovalToken: typeof consumeApprovalToken;
   getStore(storeId: string): Promise<PosCheckoutStore | null>;
   validateFulfillment: typeof validateFulfillment;
