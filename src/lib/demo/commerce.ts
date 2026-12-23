@@ -495,17 +495,57 @@ export function demoDashboardStats() {
   const paid = orders.filter((o) => o.payment_status === "paid");
   const revenue = paid.reduce((s, o) => s + Number(o.total_amount), 0);
   const refunded = orders.filter((o) => o.has_refund).reduce((s, o) => s + Number(o.total_amount), 0);
+  const series30 = demoRevenueSeries(30);
+  const todayBar = series30[series30.length - 1] ?? { revenue: 6420, orders: 38 };
+  const prevBar = series30[series30.length - 2] ?? { revenue: 5980, orders: 35 };
+  const monthOrders = series30.reduce((s, d) => s + d.orders, 0);
+  const monthRevenue = series30.reduce((s, d) => s + d.revenue, 0);
+  const lowStockCount = DEMO_PRODUCTS.filter((p) => p.type === "physical" && p.stock < 15).length;
+  const pendingCount = orders.filter((o) => o.status === "pending").length;
+  const processingCount = orders.filter((o) => o.status === "processing").length;
+  const todayPosRevenue = Math.round(todayBar.revenue * 0.34);
+  const pctChange = (cur: number, prev: number) =>
+    prev > 0 ? Math.round(((cur - prev) / prev) * 100) : 0;
+
   return {
+    baseCurrency: "USD" as const,
+    todayOrders: todayBar.orders,
+    todayRevenue: todayBar.revenue,
+    todayRevenueByCurrency: { USD: todayBar.revenue },
+    monthOrders,
+    monthRevenue,
+    monthRevenueByCurrency: { USD: monthRevenue },
+    monthPending: pendingCount + 4,
+    yearRevenue: Math.round(monthRevenue * 9.6),
+    yearRevenueByCurrency: { USD: Math.round(monthRevenue * 9.6) },
+    todayPosRevenue,
+    todayPosRevenueByCurrency: { USD: todayPosRevenue },
+    pendingFulfillment: processingCount + 9,
+    pendingRefunds: orders.filter((o) => o.has_refund).length + 2,
+    lowStockItems: lowStockCount > 0 ? lowStockCount : 4,
+    failedImportJobs: 1,
+    historicalFailedImportJobs: 2,
+    runningImportSessions: 1,
+    offlinePendingOrders: orders.filter((o) => o.payment_method === "bank_transfer" && o.payment_status !== "paid").length + 2,
+    todayDelivery: 7,
+    deliveryFailed: 1,
+    needsPtProducts: 3,
+    openTasks: 5,
+    overduePos: 2,
+    todayOrdersGrowth: pctChange(todayBar.orders, prevBar.orders),
+    todayRevenueGrowth: pctChange(todayBar.revenue, prevBar.revenue),
+    monthOrdersGrowth: 12,
+    totalCustomersGrowth: 8,
     totalProducts: DEMO_PRODUCTS.length,
     totalOrders: orders.length + 1284,
     totalRevenue: (revenue + 184_620).toFixed(2),
     totalCustomers: 3268,
     activeServices: DEMO_PRODUCTS.filter((p) => p.type === "service").length,
-    pendingOrders: orders.filter((o) => o.status === "pending").length + 17,
-    processingOrders: orders.filter((o) => o.status === "processing").length + 42,
+    pendingOrders: pendingCount + 17,
+    processingOrders: processingCount + 42,
     refundRate: ((refunded / Math.max(1, revenue)) * 100 + 1.2).toFixed(2),
     avgOrderValue: ((revenue + 184_620) / (orders.length + 1284)).toFixed(2),
-    lowStock: DEMO_PRODUCTS.filter((p) => p.type === "physical" && p.stock < 15).length,
+    lowStock: lowStockCount,
     conversionRate: "3.84",
     repeatPurchaseRate: "27.6",
   };
