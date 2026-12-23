@@ -13,6 +13,23 @@ import {
   type ProductImageItem,
   type ProductVariant,
 } from "@/app/admin/products/product-editor-state";
+import {
+  KEEP_CATEGORY_VALUE,
+  buildBulkCatalogPayload,
+  buildBulkSkuRulesPayload,
+  buildSelectionScopePayload,
+  collectCreateStockAdjustments,
+  collectEditStockAdjustments,
+  computeSyncedCostsFromQuotes,
+  formReadinessIssueKeys,
+  formatRangeValue,
+  normalizeProductImagesForSave,
+  productReadinessIssueKeys,
+  type LocationInventoryRow,
+  type LocationTarget,
+  type Product,
+  type SupplierQuoteRow,
+} from "@/app/admin/products/product-catalog-helpers";
 
 function sampleVariant(overrides: Partial<ProductVariant> = {}): ProductVariant {
   return {
@@ -695,5 +712,317 @@ describe("Admin Products HTTP API boundary contracts", () => {
     expect(delOk.status).toBe(200);
     const delMissing = await DELETE(new Request("http://localhost/api/admin/products/views?id=missing&scope=products", { method: "DELETE" }) as never);
     expect(delMissing.status).toBe(404);
+  });
+});
+
+describe("admin products catalog pure helper contracts", () => {
+  it("computes product and form readiness issue keys, range formatting, and image normalization", () => {
+    const incompleteProduct = {
+      id: "p-1",
+      title: "Cable",
+      title_en: "Cable",
+      title_pt: "",
+      description: "",
+      description_en: "",
+      description_pt: "",
+      price: "10.00",
+      cost_price: "",
+      category_id: "c-1",
+      type: "physical",
+      status: "active",
+      duration: null,
+      delivery_method: null,
+      categories: null,
+    } satisfies Product;
+
+    expect(productReadinessIssueKeys(incompleteProduct)).toEqual([
+      "products.readiness_issue_media",
+      "products.readiness_issue_seo",
+      "products.readiness_issue_pt",
+      "products.readiness_issue_cost",
+    ]);
+
+    const completeViaVariantCost: Product = {
+      ...incompleteProduct,
+      image_key: "/uploads/cable.png",
+      meta_title: "Cable SEO",
+      meta_description: "Cable meta",
+      title_pt: "Cabo",
+      description_pt: "Cabo solar",
+      effective_cost_min: 5.5,
+      missing_cost_variant_count: 0,
+    };
+    expect(productReadinessIssueKeys(completeViaVariantCost)).toEqual([]);
+
+    expect(
+      formReadinessIssueKeys(
+        {
+          ...DEFAULT_FORM,
+          title_pt: "Cabo",
+          description_pt: "Desc PT",
+          meta_title: "SEO",
+          meta_description: "Meta",
+          cost_price: "",
+          image_key: "",
+        },
+        true,
+        [sampleVariant({ cost: "4.00" })],
+        [sampleImage()],
+      ),
+    ).toEqual([]);
+
+    expect(formatRangeValue(null, 10, (v) => `${v}%`)).toBe("—");
+    expect(formatRangeValue(12.001, 12.004, (v) => `${v.toFixed(0)}%`)).toBe("12%");
+    expect(formatRangeValue(10, 25, (v) => `${v.toFixed(0)}%`)).toBe("10%–25%");
+
+    expect(
+      normalizeProductImagesForSave([
+        sampleImage({ src: "   ", position: 1 }),
+        sampleImage({ src: "/uploads/a.png", original_url: "", position: 9 }),
+        sampleImage({ src: "/uploads/b.png", original_url: "https://cdn.example/b.png", position: 99 }),
+      ]),
+    ).toEqual([
+      sampleImage({ src: "/uploads/a.png", original_url: "/uploads/a.png", position: 1 }),
+      sampleImage({ src: "/uploads/b.png", original_url: "https://cdn.example/b.png", position: 2 }),
+    ]);
+  });
+
+  it("builds selection scopes, bulk SKU rules, and bulk catalog payloads cleanly", () => {
+    const skuToProductScope = buildSelectionScopePayload({
+      forSkuAction: false,
+      selectAllMatching: false,
+      granularity: "sku",
+      excludedMatchingIds: new Set(),
+      selectedIds: new Set(["p1:v1", "p1:v2", "p2:v3"]),
+      selectedProductByRow: new Map([
+        ["p1:v1", "p1"],
+        ["p1:v2", "p1"],
+        ["p2:v3", "p2"],
+      ]),
+      search: "",
+      typeFilter: "all",
+      statusFilter: "all",
+      productView: "all",
+      categoryFilter: "all",
+      supplierFilter: "all",
+    });
+    expect(skuToProductScope).toEqual({
+      selection_mode: "explicit",
+      granularity: "product",
+      ids: ["p1", "p2"],
+    });
+
+    const matchingScope = buildSelectionScopePayload({
+      forSkuAction: true,
+      selectAllMatching: true,
+      granularity: "sku",
+      excludedMatchingIds: new Set(["p9:v1"]),
+      selectedIds: new Set(),
+      selectedProductByRow: new Map(),
+      search: " inverter ",
+      typeFilter: "physical",
+      statusFilter: "active",
+      productView: "out_of_stock",
+      categoryFilter: "cat-solar",
+      supplierFilter: "sup-1",
+    });
+    expect(matchingScope).toEqual({
+      selection_mode: "matching",
+      granularity: "sku",
+      excluded_ids: ["p9:v1"],
+      filters: {
+        search: "inverter",
+        type: "physical",
+        status: "active",
+        view: "variant_out_of_stock",
+        category_id: "cat-solar",
+        supplier_id: "sup-1",
+        granularity: "sku",
+      },
+    });
+
+    expect(
+      buildBulkSkuRulesPayload({
+        priceMode: "increase_percent",
+        priceValue: "10",
+        costMode: "none",
+        costValue: "",
+        categoryId: KEEP_CATEGORY_VALUE,
+        tagMode: "add",
+        tagsText: "featured, b2b，promo\n",
+      }),
+    ).toEqual({
+      price_rule: { mode: "increase_percent", value: 10 },
+      tags: { mode: "add", values: ["featured", "b2b", "promo"] },
+    });
+
+    expect(
+      buildBulkCatalogPayload({
+        categoryId: "cat-2",
+        vendorEnabled: true,
+        vendor: "SunCo",
+        collectionEnabled: false,
+        collection: "Ignored",
+        tagMode: "replace",
+        tagsText: "q1, q2",
+      }),
+    ).toEqual({
+      fields: { category_id: "cat-2", vendor: "SunCo" },
+      tags: { mode: "replace", values: ["q1", "q2"] },
+    });
+  });
+
+  it("validates and collects edit/create stock adjustments and preferred supplier quote cost sync", () => {
+    const locations: LocationTarget[] = [
+      { key: "wh:wh-1", label: "Main WH", warehouse_id: "wh-1", store_id: null },
+      { key: "store:st-1", label: "Maputo Store", warehouse_id: null, store_id: "st-1" },
+    ];
+    const rows: LocationInventoryRow[] = [
+      { id: "inv-1", product_id: "p-1", variant_id: "var-1", warehouse_id: "wh-1", store_id: null, stock: 5 },
+      { id: "inv-unattr", product_id: "p-1", variant_id: null, warehouse_id: null, store_id: null, stock: 2 },
+    ];
+
+    const editOk = collectEditStockAdjustments({
+      locationInventoryRows: rows,
+      inventoryDrafts: {
+        "inv-1": { targetStock: "12", note: "recount", idemKey: "idem-1" },
+        "inv-unattr": { targetStock: "9", note: "ignored", idemKey: "idem-x" },
+      },
+      locationTargets: locations,
+      newAdjustLocationKey: "store:st-1",
+      newAdjustVariantId: "var-1",
+      newAdjustTargetStock: "4",
+      newAdjustNote: "opening stock",
+      newAdjustIdemKey: "idem-2",
+      hasVariants: true,
+      variantsCount: 1,
+    });
+    expect(editOk.errorKey).toBeUndefined();
+    expect(editOk.adjustments).toEqual([
+      {
+        variant_id: "var-1",
+        warehouse_id: "wh-1",
+        store_id: null,
+        target_stock: 12,
+        expected_stock: 5,
+        note: "recount",
+        idempotency_key: "idem-1",
+      },
+      {
+        variant_id: "var-1",
+        warehouse_id: null,
+        store_id: "st-1",
+        target_stock: 4,
+        expected_stock: 0,
+        note: "opening stock",
+        idempotency_key: "idem-2",
+      },
+    ]);
+
+    const editMissingVariant = collectEditStockAdjustments({
+      locationInventoryRows: [],
+      inventoryDrafts: {},
+      locationTargets: locations,
+      newAdjustLocationKey: "wh:wh-1",
+      newAdjustVariantId: "__default__",
+      newAdjustTargetStock: "3",
+      newAdjustNote: "",
+      newAdjustIdemKey: "idem-3",
+      hasVariants: true,
+      variantsCount: 1,
+    });
+    expect(editMissingVariant.errorKey).toBe("inventory.variant_required_hint");
+
+    const createMissingLoc = collectCreateStockAdjustments({
+      productType: "physical",
+      hasVariants: false,
+      variants: [],
+      locationTargets: [],
+      createLocationKey: "",
+      createSingleStock: "7",
+    });
+    expect(createMissingLoc.errorKey).toBe("inventory.location_required_hint");
+
+    const createVariantOk = collectCreateStockAdjustments({
+      productType: "physical",
+      hasVariants: true,
+      variants: [sampleVariant({ stock: "0" }), sampleVariant({ id: "var-2", stock: "6" })],
+      locationTargets: locations,
+      createLocationKey: "wh:wh-1",
+      createSingleStock: "",
+    });
+    expect(createVariantOk.errorKey).toBeUndefined();
+    expect(createVariantOk.adjustments).toHaveLength(1);
+    expect(createVariantOk.adjustments[0].variant_index).toBe(1);
+    expect(createVariantOk.adjustments[0].warehouse_id).toBe("wh-1");
+    expect(createVariantOk.adjustments[0].target_stock).toBe(6);
+
+    const quotes: SupplierQuoteRow[] = [
+      {
+        id: "q-1",
+        supplier_id: "s-1",
+        supplier_name: "Alpha",
+        supplier_code: "ALP",
+        variant_id: "var-1",
+        variant_title: "Black / M",
+        variant_sku: "BLK-M",
+        supplier_sku: null,
+        purchase_unit: "box",
+        pack_size: 10,
+        moq: 1,
+        unit_price: "100.00",
+        base_unit_price: 10.5,
+        currency: "USD",
+        is_preferred: false,
+        is_lowest_price: true,
+        is_effective: true,
+      },
+      {
+        id: "q-2",
+        supplier_id: "s-2",
+        supplier_name: "Beta",
+        supplier_code: "BET",
+        variant_id: "var-1",
+        variant_title: "Black / M",
+        variant_sku: "BLK-M",
+        supplier_sku: null,
+        purchase_unit: "box",
+        pack_size: 10,
+        moq: 1,
+        unit_price: "110.00",
+        base_unit_price: 11.25,
+        currency: "USD",
+        is_preferred: true,
+        is_lowest_price: false,
+        is_effective: true,
+      },
+      {
+        id: "q-future",
+        supplier_id: "s-3",
+        supplier_name: "Future",
+        supplier_code: "FUT",
+        variant_id: null,
+        variant_title: null,
+        variant_sku: null,
+        supplier_sku: null,
+        purchase_unit: "unit",
+        pack_size: 1,
+        moq: 1,
+        unit_price: "5.00",
+        base_unit_price: 5,
+        currency: "USD",
+        is_preferred: true,
+        is_lowest_price: true,
+        is_effective: false,
+      },
+    ];
+    const synced = computeSyncedCostsFromQuotes({
+      supplierQuotes: quotes,
+      hasVariants: true,
+      variants: [sampleVariant({ id: "var-1", cost: "0" })],
+    });
+    expect(synced.syncedCount).toBe(2);
+    expect(synced.nextProductCost).toBe("11.25");
+    expect(synced.nextVariants[0].cost).toBe("11.25");
   });
 });
