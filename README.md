@@ -6,7 +6,7 @@
 ![MySQL](https://img.shields.io/badge/MySQL-8-4479A1?logo=mysql&logoColor=white)
 ![i18n](https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E4%B8%AD%E6%96%87%20%C2%B7%20PT-555)
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [llms.txt](llms.txt)
 
 **A unified storefront, back-office ERP, and transactional commerce authority where web checkout, offline POS sales, and Shopify CSV imports all obey one set of order and inventory rules.**
 

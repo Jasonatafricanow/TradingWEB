@@ -1,0 +1,59 @@
+# TradingWEB
+
+> Unified Next.js 16 storefront, back-office ERP, and transactional MySQL 8 commerce authority where web checkout, offline POS sales, and Shopify CSV imports obey one order and inventory model.
+
+Part of the `Jasonatafricanow` **Track 2: Operational Commerce** trio alongside [TradingWEB-POS](https://github.com/Jasonatafricanow/TradingWEB-POS) (offline-first in-store register) and [ShopifyDataBridge](https://github.com/Jasonatafricanow/ShopifyDataBridge) (authenticated CSV migration sender). TradingWEB is the single server-side source of truth; neither client writes to MySQL directly.
+**Explicit Non-Goals:** Not a hosted multi-tenant SaaS, not a general-purpose headless CMS, and its built-in no-DB demo mode is strictly non-production (not a substitute for live MySQL, Stripe, or PayPal integration testing).
+
+## Core Invariants & Surfaces
+
+- **Four-client single authority**: Storefront (`EN` / `ZH` / `PT`), back-office admin, POS (`/api/admin/pos/*`), and Shopify imports (`/api/admin/import/*`) all route through thin `src/app/api/**/route.ts` handlers into `src/services/`.
+- **Integer minor-unit money**: Currency arithmetic uses exact integer cents via [`order-money.ts`](https://github.com/Jasonatafricanow/TradingWEB/blob/main/src/services/orders/order-money.ts) (`parseMoneyToCents` / `formatCents`), never floating-point math.
+- **Single-transaction order finalization**: Payment completion, row-locked inventory allocation, coupon redemption, payment ledger, and order timeline commit atomically in one MySQL 8 / Drizzle transaction; an externally confirmed payment that cannot finalize locally is recorded as `payment_conflict`.
+- **RBAC, auth & audit log**: Staff permissions bind strictly to `user_id` + credential version (`pwdv`) in [`auth-middleware.ts`](https://github.com/Jasonatafricanow/TradingWEB/blob/main/src/services/auth/auth-middleware.ts), never by email match; password changes revoke prior sessions; Google login requires `email_verified`.
+- **Offline POS fact replay ([ADR-0001](https://github.com/Jasonatafricanow/TradingWEB/blob/main/docs/adr/ADR-0001-offline-sale-is-a-fact.md))**: Counter and web orders fail closed on stock, whereas queued POS sales carrying `origin: "offline_replay"` + `occurred_at` book onto the store's own inventory row (allowing negative stock) and atomically open an `inventory_shortfall` manager task. Always deploy TradingWEB before upgrading POS tills.
+- **Receiver-owned migration & demo isolation**: TradingWEB owns import validation, sessions, and `external_source_mappings` reconciliation; `IS_DEMO_MODE` (`src/config/constants.ts`) is forced `false` in `production`, while both DB and no-DB demo paths must stay working for CI E2E.
+
+## Reading Guide (Start Here by Question)
+
+- Want the layer map, interface contracts, and past production/review pitfalls? → Read [ARCHITECTURE.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/ARCHITECTURE.md) (or [docs/ARCHITECTURE.zh-CN.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/docs/ARCHITECTURE.zh-CN.md)).
+- Want the exact offline POS oversell semantics and rollout ordering? → Read [docs/adr/ADR-0001-offline-sale-is-a-fact.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/docs/adr/ADR-0001-offline-sale-is-a-fact.md).
+- Want to touch POS checkout, idempotency, or Zod wire schemas? → Inspect [src/app/api/admin/pos/checkout/route.ts](https://github.com/Jasonatafricanow/TradingWEB/blob/main/src/app/api/admin/pos/checkout/route.ts), [src/services/admin/pos-contracts.ts](https://github.com/Jasonatafricanow/TradingWEB/blob/main/src/services/admin/pos-contracts.ts), and [src/services/admin/pos-idempotency-service.ts](https://github.com/Jasonatafricanow/TradingWEB/blob/main/src/services/admin/pos-idempotency-service.ts).
+- Want payment finalization or row-locked stock allocation rules? → Inspect [src/services/orders/order-payment-service.ts](https://github.com/Jasonatafricanow/TradingWEB/blob/main/src/services/orders/order-payment-service.ts) and [src/services/inventory/inventory-allocation-service.ts](https://github.com/Jasonatafricanow/TradingWEB/blob/main/src/services/inventory/inventory-allocation-service.ts).
+- Want Shopify import receiver sessions, mapping, or Drizzle journal reconciliation? → Inspect [src/services/import/session-service.ts](https://github.com/Jasonatafricanow/TradingWEB/blob/main/src/services/import/session-service.ts), [src/services/import/source-mapping.ts](https://github.com/Jasonatafricanow/TradingWEB/blob/main/src/services/import/source-mapping.ts), and [docs/runbooks/MIGRATION_JOURNAL_RECONCILIATION.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/docs/runbooks/MIGRATION_JOURNAL_RECONCILIATION.md).
+- **Authority Order**: Source (`src/services/`, `src/storage/database/shared/schema.ts`, `drizzle/*.sql`) & CI tests > `AGENTS.md` & `ADR-0001` > `ARCHITECTURE.md` > `README.md` / historical docs.
+- **Do-Not-Confuse**: `supabase/` is historical only (never written—MySQL 8 + Drizzle is the live DB); there is no Redis dependency despite old design notes; the POS wire field is `idempotency_key` (older docs refer to `client_ref`); never run `next build` on small production hosts (build locally/CI and deploy artifacts).
+
+## Quickstart & Verification
+
+```bash
+pnpm install --frozen-lockfile
+pnpm dev                                              # Built-in no-DB demo mode (leave DB_HOST empty)
+pnpm test && pnpm test:node && pnpm ts-check          # Vitest + Node security/payment tests + TypeScript
+pnpm lint:baseline && pnpm knip:check && pnpm i18n:check
+pnpm test:e2e                                         # Playwright E2E against no-DB demo path
+# With MySQL 8 configured (.env.local):
+pnpm exec drizzle-kit migrate && pnpm exec tsx scripts/schema-integrity-check.ts && pnpm exec tsx scripts/pos-integration-test.ts
+```
+
+## Documentation
+
+- [README (English)](https://github.com/Jasonatafricanow/TradingWEB/blob/main/README.md): Project overview, demo quickstart, and architecture summary.
+- [README (简体中文)](https://github.com/Jasonatafricanow/TradingWEB/blob/main/README.zh-CN.md): Chinese project overview and quickstart.
+- [AGENTS.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/AGENTS.md): Untrusted boundaries, SSOT rules, and testing/density law.
+- [ARCHITECTURE.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/ARCHITECTURE.md): One-page module map, POS/payment/import contracts, and pitfalls.
+- [docs/ARCHITECTURE.zh-CN.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/docs/ARCHITECTURE.zh-CN.md): Full Chinese architecture reference.
+- [docs/adr/ADR-0001-offline-sale-is-a-fact.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/docs/adr/ADR-0001-offline-sale-is-a-fact.md): Offline POS replay decision record and server-first rollout rule.
+- [docs/IMPLEMENTATION.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/docs/IMPLEMENTATION.md): Implementation boundaries and verification scope.
+- [docs/runbooks/MIGRATION_JOURNAL_RECONCILIATION.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/docs/runbooks/MIGRATION_JOURNAL_RECONCILIATION.md): Read-only Drizzle migration journal audit runbook.
+- [DEPLOYMENT.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/DEPLOYMENT.md): Self-hosted PM2 + nginx zero-downtime `releases/<buildId>` deployment guide.
+
+## Optional
+
+- [DEVELOPMENT.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/DEVELOPMENT.md): Audit-fix history and architecture corrections.
+- [CHANGELOG.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/CHANGELOG.md): Auth/payment hardening and release changelog.
+- [PROJECT-HISTORY.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/PROJECT-HISTORY.md): Project lineage and evolution notes.
+- [ROADMAP.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/ROADMAP.md): Planned features and open testing items.
+- [DESIGN.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/DESIGN.md): Visual and UI design notes.
+- [docs/STOREFRONT_THEME_STANDARD.md](https://github.com/Jasonatafricanow/TradingWEB/blob/main/docs/STOREFRONT_THEME_STANDARD.md): Storefront theming conventions.
+- [Portfolio Master Guide (Jasonatafricanow)](https://github.com/Jasonatafricanow/Jasonatafricanow/blob/main/llms.txt): Cross-repo map of the full `Jasonatafricanow` engineering portfolio.

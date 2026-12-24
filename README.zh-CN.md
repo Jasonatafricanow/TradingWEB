@@ -6,7 +6,7 @@
 ![MySQL](https://img.shields.io/badge/MySQL-8-4479A1?logo=mysql&logoColor=white)
 ![i18n](https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E4%B8%AD%E6%96%87%20%C2%B7%20PT-555)
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [llms.txt](llms.txt)
 
 **统一的线上商城、运营后台与事务级电商权威核心：网页下单、门店断网 POS 收银和 Shopify 导入，全部走同一套订单与库存规则。**
 
