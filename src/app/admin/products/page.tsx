@@ -421,7 +421,7 @@ export default function AdminProductsPage() {
 
       <PageHeader
         title={t("admin.products")}
-        description={t("admin.manage_products") || t("products.manage_catalog_desc")}
+        description={t("products.manage_catalog_desc")}
         actions={
           <div className="flex items-center gap-2">
             {categories.length === 0 && <span className="text-xs text-red-500">{t("products.create_category_first")}</span>}

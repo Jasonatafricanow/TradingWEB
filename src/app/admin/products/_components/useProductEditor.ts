@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { translate, type Locale } from "@/i18n";
 import { apiFetch } from "@/lib/client-api";
@@ -20,17 +20,21 @@ import {
   type SectionLoadState,
 } from "../product-editor-state";
 import {
+  DEFAULT_NEW_ADJUST,
   DEFAULT_QUOTE_DRAFT,
+  buildSupplierQuoteCreatePayload,
   collectCreateStockAdjustments,
   collectEditStockAdjustments,
   computeSyncedCostsFromQuotes,
   createClientIdempotencyKey,
+  createProductEditorResetState,
   normalizeProductImagesForSave,
   requestProductJson,
   type ActiveSupplierOption,
   type InventoryDraft,
   type LocationInventoryRow,
   type LocationTarget,
+  type NewStockAdjustDraft,
   type Product,
   type SupplierQuoteDraft,
   type SupplierQuoteRow,
@@ -41,10 +45,6 @@ type SectionStatus = { state: SectionLoadState; error: string | null };
 
 const DEFAULT_VARIANT_BULK = {
   price: "", compareAt: "", cost: "", stock: "", weight: "", weightUnit: "kg", skuPrefix: "",
-};
-
-const DEFAULT_NEW_ADJUST = {
-  locationKey: "", variantId: "__default__", targetStock: "", note: "", idemKey: "",
 };
 
 const LOADED_SECTIONS: Record<SectionKey, SectionStatus> = {
@@ -89,12 +89,22 @@ export function useProductEditor(options: UseProductEditorOptions) {
   const [locationInventoryRows, setLocationInventoryRows] = useState<LocationInventoryRow[]>([]);
   const [locationTargets, setLocationTargets] = useState<LocationTarget[]>([]);
   const [inventoryDrafts, setInventoryDrafts] = useState<Record<string, InventoryDraft>>({});
-  const [newAdjust, setNewAdjust] = useState(DEFAULT_NEW_ADJUST);
+  const [newAdjust, setNewAdjust] = useState<NewStockAdjustDraft>({ ...DEFAULT_NEW_ADJUST });
   const [createLocationKey, setCreateLocationKey] = useState("");
   const [createSingleStock, setCreateSingleStock] = useState("");
   const [supplierQuotes, setSupplierQuotes] = useState<SupplierQuoteRow[]>([]);
-  const [quoteDraft, setQuoteDraft] = useState<SupplierQuoteDraft>(DEFAULT_QUOTE_DRAFT);
+  const [quoteDraft, setQuoteDraft] = useState<SupplierQuoteDraft>({ ...DEFAULT_QUOTE_DRAFT });
   const [quoteAdding, setQuoteAdding] = useState(false);
+  const loadSeqRef = useRef(0);
+
+  const resetTransientProductState = () => {
+    const clean = createProductEditorResetState();
+    setLocationInventoryRows(clean.locationInventoryRows);
+    setInventoryDrafts(clean.inventoryDrafts);
+    setNewAdjust(clean.newAdjust);
+    setSupplierQuotes(clean.supplierQuotes);
+    setQuoteDraft(clean.quoteDraft);
+  };
 
   const setSection = (key: SectionKey, next: SectionStatus) =>
     setSections((prev) => ({ ...prev, [key]: next }));
@@ -166,7 +176,7 @@ export function useProductEditor(options: UseProductEditorOptions) {
     return targets;
   };
 
-  const loadProductLocationInventory = async (productId: string) => {
+  const loadProductLocationInventory = async (productId: string, expectedSeq = loadSeqRef.current) => {
     try {
       const [invRes, targets, quoteRes, supRes] = await Promise.all([
         apiFetch(`/api/admin/inventory?product_id=${encodeURIComponent(productId)}`),
@@ -174,6 +184,7 @@ export function useProductEditor(options: UseProductEditorOptions) {
         apiFetch(`/api/admin/products/${encodeURIComponent(productId)}/suppliers`),
         apiFetch("/api/admin/suppliers?active=true"),
       ]);
+      if (loadSeqRef.current !== expectedSeq) return;
       const invJson = await invRes.json().catch(() => ({ data: [] }));
       const quoteJson = await quoteRes.json().catch(() => ({ data: { quotes: [] } }));
       const supJson = await supRes.json().catch(() => ({ data: [] }));
@@ -189,6 +200,12 @@ export function useProductEditor(options: UseProductEditorOptions) {
       setInventoryDrafts(drafts);
       setNewAdjust({ ...DEFAULT_NEW_ADJUST, locationKey: targets[0]?.key || "", idemKey: createClientIdempotencyKey() });
     } catch (err) {
+      if (loadSeqRef.current === expectedSeq) {
+        setSupplierQuotes([]);
+        setLocationInventoryRows([]);
+        setInventoryDrafts({});
+        setNewAdjust({ ...DEFAULT_NEW_ADJUST });
+      }
       console.warn("[admin/products] failed to load location inventory metadata:", err);
     }
   };
@@ -229,17 +246,7 @@ export function useProductEditor(options: UseProductEditorOptions) {
         `/api/admin/products/${encodeURIComponent(editTarget.id)}/suppliers`,
         {
           method: "POST",
-          body: JSON.stringify({
-            supplier_id: quoteDraft.supplier_id,
-            variant_id: quoteDraft.variant_id === "__default__" ? null : quoteDraft.variant_id,
-            supplier_sku: quoteDraft.supplier_sku || null,
-            purchase_unit: quoteDraft.purchase_unit || "unit",
-            pack_size: Number(quoteDraft.pack_size || 1),
-            moq: Number(quoteDraft.moq || 1),
-            unit_price: Number(quoteDraft.unit_price),
-            currency: quoteDraft.currency || "MZN",
-            is_preferred: quoteDraft.is_preferred,
-          }),
+          body: JSON.stringify(buildSupplierQuoteCreatePayload({ quoteDraft, hasVariants, variants })),
         },
         t("products.quote_save_failed"),
       );
@@ -279,10 +286,11 @@ export function useProductEditor(options: UseProductEditorOptions) {
   };
 
   const openEdit = async (p?: Product) => {
+    const seq = ++loadSeqRef.current;
     setVariantBulk(DEFAULT_VARIANT_BULK);
     setConflictState(null);
-    setLocationInventoryRows([]);
-    setInventoryDrafts({});
+    setArchiveRedirectTo("");
+    resetTransientProductState();
     setCreateSingleStock("");
     setVariants([]);
     setInitialVariants([]);
@@ -301,7 +309,7 @@ export function useProductEditor(options: UseProductEditorOptions) {
         loadBasicProduct(p.id),
         loadProductVariants(p.id),
         loadProductImages(p.id),
-        loadProductLocationInventory(p.id),
+        loadProductLocationInventory(p.id, seq),
       ]);
       return;
     }
@@ -312,15 +320,21 @@ export function useProductEditor(options: UseProductEditorOptions) {
     setSections(LOADED_SECTIONS);
     setOpen(true);
     fetchActiveLocationTargets()
-      .then((targets) => setCreateLocationKey((prev) => prev || targets[0]?.key || ""))
+      .then((targets) => {
+        if (loadSeqRef.current === seq) {
+          setCreateLocationKey((prev) => prev || targets[0]?.key || "");
+        }
+      })
       .catch((err) => console.warn("[admin/products] failed to load location targets:", err));
   };
 
   const closeEditDialog = () => {
+    loadSeqRef.current += 1;
     setOpen(false);
     setSaving(false);
     setConflictState(null);
     setArchiveRedirectTo("");
+    resetTransientProductState();
     onClearPendingEdit();
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);

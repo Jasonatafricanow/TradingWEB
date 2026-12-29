@@ -220,6 +220,56 @@ export const DEFAULT_QUOTE_DRAFT: SupplierQuoteDraft = {
   pack_size: "12", moq: "1", unit_price: "", currency: "MZN", is_preferred: false,
 };
 
+export interface NewStockAdjustDraft {
+  locationKey: string;
+  variantId: string;
+  targetStock: string;
+  note: string;
+  idemKey: string;
+}
+
+export const DEFAULT_NEW_ADJUST: NewStockAdjustDraft = {
+  locationKey: "", variantId: "__default__", targetStock: "", note: "", idemKey: "",
+};
+
+export function createProductEditorResetState() {
+  return {
+    locationInventoryRows: [] as LocationInventoryRow[],
+    inventoryDrafts: {} as Record<string, InventoryDraft>,
+    newAdjust: { ...DEFAULT_NEW_ADJUST },
+    supplierQuotes: [] as SupplierQuoteRow[],
+    quoteDraft: { ...DEFAULT_QUOTE_DRAFT },
+  };
+}
+
+export function buildSupplierQuoteCreatePayload(params: {
+  quoteDraft: SupplierQuoteDraft;
+  hasVariants: boolean;
+  variants: ProductVariant[];
+}) {
+  const allowedVariantIds = new Set(
+    params.hasVariants
+      ? params.variants.map((v) => v.id).filter((id): id is string => Boolean(id))
+      : [],
+  );
+  const rawVariantId = params.quoteDraft.variant_id;
+  const variant_id =
+    rawVariantId && rawVariantId !== "__default__" && allowedVariantIds.has(rawVariantId)
+      ? rawVariantId
+      : null;
+  return {
+    supplier_id: params.quoteDraft.supplier_id,
+    variant_id,
+    supplier_sku: params.quoteDraft.supplier_sku || null,
+    purchase_unit: params.quoteDraft.purchase_unit || "unit",
+    pack_size: Number(params.quoteDraft.pack_size || 1),
+    moq: Number(params.quoteDraft.moq || 1),
+    unit_price: Number(params.quoteDraft.unit_price),
+    currency: params.quoteDraft.currency || "MZN",
+    is_preferred: params.quoteDraft.is_preferred,
+  };
+}
+
 export const PUBLISH_STATUS_LABEL_KEYS: Record<string, string> = {
   draft: "products.lifecycle_draft",
   in_review: "products.lifecycle_in_review",
@@ -457,7 +507,10 @@ export function collectEditStockAdjustments(params: {
     if (params.hasVariants && params.variantsCount > 0 && params.newAdjustVariantId === "__default__") {
       return { adjustments: [], errorKey: "inventory.variant_required_hint" };
     }
-    const newAdjustVariant = params.newAdjustVariantId === "__default__" ? null : params.newAdjustVariantId;
+    const newAdjustVariant =
+      !params.hasVariants || params.variantsCount === 0 || params.newAdjustVariantId === "__default__"
+        ? null
+        : params.newAdjustVariantId;
     const existingLocRow = params.locationInventoryRows.find(
       (row) =>
         (row.variant_id || null) === newAdjustVariant &&

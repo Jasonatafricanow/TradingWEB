@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { translate } from "@/i18n";
 import {
   DEFAULT_FORM,
   buildProductSaveRequest,
@@ -14,13 +15,17 @@ import {
   type ProductVariant,
 } from "@/app/admin/products/product-editor-state";
 import {
+  DEFAULT_NEW_ADJUST,
+  DEFAULT_QUOTE_DRAFT,
   KEEP_CATEGORY_VALUE,
   buildBulkCatalogPayload,
   buildBulkSkuRulesPayload,
   buildSelectionScopePayload,
+  buildSupplierQuoteCreatePayload,
   collectCreateStockAdjustments,
   collectEditStockAdjustments,
   computeSyncedCostsFromQuotes,
+  createProductEditorResetState,
   formReadinessIssueKeys,
   formatRangeValue,
   normalizeProductImagesForSave,
@@ -1024,5 +1029,64 @@ describe("admin products catalog pure helper contracts", () => {
     expect(synced.syncedCount).toBe(2);
     expect(synced.nextProductCost).toBe("11.25");
     expect(synced.nextVariants[0].cost).toBe("11.25");
+  });
+
+  it("resets transient quote/inventory state across product switches and blocks foreign variant_id leakage", () => {
+    const resetA = createProductEditorResetState();
+    resetA.quoteDraft.variant_id = "var-product-a";
+    resetA.quoteDraft.supplier_id = "sup-a";
+    resetA.newAdjust.variantId = "var-product-a";
+    resetA.newAdjust.targetStock = "99";
+
+    const resetB = createProductEditorResetState();
+    expect(resetB.quoteDraft).toEqual(DEFAULT_QUOTE_DRAFT);
+    expect(resetB.newAdjust).toEqual(DEFAULT_NEW_ADJUST);
+    expect(resetB.supplierQuotes).toEqual([]);
+    expect(resetB.locationInventoryRows).toEqual([]);
+    expect(resetB.inventoryDrafts).toEqual({});
+
+    // Single-SKU product B must never inherit Product A's variant_id even if draft state were stale
+    const singleSkuPayload = buildSupplierQuoteCreatePayload({
+      quoteDraft: {
+        ...DEFAULT_QUOTE_DRAFT,
+        supplier_id: "sup-1",
+        variant_id: "var-product-a",
+        unit_price: "48.50",
+      },
+      hasVariants: false,
+      variants: [],
+    });
+    expect(singleSkuPayload.variant_id).toBeNull();
+    expect(singleSkuPayload.unit_price).toBe(48.5);
+
+    // Multi-variant product C rejects foreign variant_id not present in Product C's saved variants
+    const foreignVariantPayload = buildSupplierQuoteCreatePayload({
+      quoteDraft: {
+        ...DEFAULT_QUOTE_DRAFT,
+        supplier_id: "sup-1",
+        variant_id: "var-product-a",
+        unit_price: "48.50",
+      },
+      hasVariants: true,
+      variants: [sampleVariant({ id: "var-product-c" })],
+    });
+    expect(foreignVariantPayload.variant_id).toBeNull();
+
+    const validVariantPayload = buildSupplierQuoteCreatePayload({
+      quoteDraft: {
+        ...DEFAULT_QUOTE_DRAFT,
+        supplier_id: "sup-1",
+        variant_id: "var-product-c",
+        unit_price: "48.50",
+      },
+      hasVariants: true,
+      variants: [sampleVariant({ id: "var-product-c" })],
+    });
+    expect(validVariantPayload.variant_id).toBe("var-product-c");
+
+    // Localized catalog subtitle key used directly by /admin/products PageHeader
+    expect(translate("en", "products.manage_catalog_desc")).toBe("Manage your product catalog");
+    expect(translate("pt", "products.manage_catalog_desc")).toBe("Gerencie seu catálogo de produtos");
+    expect(translate("zh", "products.manage_catalog_desc")).toBe("管理商品目录与价格");
   });
 });
