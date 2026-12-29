@@ -6,6 +6,8 @@
  * 契约见 standardized import contract §3.4
  */
 import { NextResponse } from "next/server";
+import { IS_DEMO_MODE } from "@/config/constants";
+import { demoGetImportSessionDetail } from "@/lib/demo/admin-runtime";
 import {
   requireStaffRole,
   errorResponse,
@@ -19,7 +21,9 @@ export async function GET(
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const { id } = await params;
-    const detail = await getImportSessionDetail(id);
+    const detail = IS_DEMO_MODE
+      ? demoGetImportSessionDetail(id)
+      : await getImportSessionDetail(id);
     return NextResponse.json(detail);
   } catch (err) {
     return errorResponse(err);

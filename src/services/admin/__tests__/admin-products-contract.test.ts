@@ -1089,4 +1089,144 @@ describe("admin products catalog pure helper contracts", () => {
     expect(translate("pt", "products.manage_catalog_desc")).toBe("Gerencie seu catálogo de produtos");
     expect(translate("zh", "products.manage_catalog_desc")).toBe("管理商品目录与价格");
   });
+
+  it("supports stateful Demo Mode admin product editing, supplier quotes, and Shopify import reconciliation", async () => {
+    const demoAdmin = await import("@/lib/demo/admin-runtime");
+
+    const detail = demoAdmin.demoGetAdminProductDetail("prod-1");
+    expect(detail?.id).toBe("prod-1");
+    expect(detail?.categories).toBeTruthy();
+
+    const updated = demoAdmin.demoUpdateAdminProduct("prod-1", { title: "Demo Strategy Pro" });
+    expect(updated.data?.title).toBe("Demo Strategy Pro");
+
+    const savedImgs = demoAdmin.demoSaveProductImages("prod-1", [
+      { src: "/images/catalog/business-meeting-2.jpg", alt: "Cover", position: 1 },
+    ]);
+    expect(savedImgs).toHaveLength(1);
+    expect(demoAdmin.demoListProductImages("prod-1")[0]?.alt).toBe("Cover");
+
+    const q1 = demoAdmin.demoUpsertProductSupplierQuote("prod-1", {
+      supplier_id: "11111111-1111-4111-8111-111111111111",
+      purchase_unit: "box",
+      pack_size: 10,
+      moq: 2,
+      unit_price: 150,
+      currency: "MZN",
+      is_preferred: true,
+    });
+    expect(q1.base_unit_cost).toBe("15.00");
+    expect(demoAdmin.demoListProductSupplierQuotes("prod-1").quotes).toHaveLength(1);
+
+    const toggled = demoAdmin.demoSetPreferredSupplierQuote("prod-1", q1.id, { is_preferred: true, is_active: false });
+    expect(toggled.is_active).toBe(false);
+
+    const sess = demoAdmin.demoCreateImportSession({
+      source: "shopify",
+      source_store: "unit-demo.myshopify.com",
+      expected_jobs: ["products", "customers", "orders"],
+      customer_link_strategy: "auto_create_user",
+    });
+    expect(sess.session_id).toBeTruthy();
+
+    const pRes = demoAdmin.demoReceiveImportProducts(sess.session_id, {
+      source: "shopify",
+      source_store: "unit-demo.myshopify.com",
+      schema_version: "1.0",
+      records: [
+        {
+          source_id: "sp-1",
+          title: "Solar Kit",
+          description: null,
+          vendor: null,
+          type: "physical",
+          tags: [],
+          status: "active",
+          images: [],
+          variants: [
+            {
+              source_id: "sv-1",
+              title: "Default",
+              sku: "SK-01",
+              barcode: null,
+              price: "99.00",
+              compare_at_price: null,
+              cost: null,
+              inventory_quantity: 5,
+              weight: null,
+              weight_unit: null,
+              options: {},
+            },
+          ],
+        },
+      ],
+    });
+    expect(pRes.ok).toBe(true);
+    expect(pRes.success).toBe(1);
+
+    const cRes = demoAdmin.demoReceiveImportCustomers(sess.session_id, {
+      source: "shopify",
+      source_store: "unit-demo.myshopify.com",
+      schema_version: "1.0",
+      records: [
+        {
+          source_id: "sc-1",
+          email: "ana@solar.co.mz",
+          first_name: "Ana",
+          last_name: "Silva",
+          phone: null,
+          accepts_marketing: false,
+          tags: [],
+          note: null,
+          addresses: [],
+        },
+      ],
+    });
+    expect(cRes.ok).toBe(true);
+
+    const oRes = demoAdmin.demoReceiveImportOrders(sess.session_id, {
+      source: "shopify",
+      source_store: "unit-demo.myshopify.com",
+      schema_version: "1.0",
+      records: [
+        {
+          source_id: "so-1",
+          order_number: "#1001",
+          customer_source_id: "sc-1",
+          email: "ana@solar.co.mz",
+          financial_status: "paid",
+          fulfillment_status: "fulfilled",
+          currency: "USD",
+          total_price: "99.00",
+          subtotal_price: "99.00",
+          tax_price: "0.00",
+          discount_amount: "0.00",
+          shipping_price: "0.00",
+          discount_codes: [],
+          note: null,
+          created_at: "2026-12-29T00:00:00Z",
+          shipping_address: null,
+          billing_address: null,
+          line_items: [
+            {
+              product_source_id: "sp-1",
+              variant_source_id: "sv-1",
+              title: "Solar Kit",
+              sku: "SK-01",
+              quantity: 1,
+              price: "99.00",
+            },
+          ],
+        },
+      ],
+    });
+    expect(oRes.ok).toBe(true);
+
+    const reconciled = demoAdmin.demoGetImportSessionDetail(sess.session_id);
+    expect(reconciled.status).toBe("completed");
+    expect(reconciled.reconciliation?.completed).toBe(true);
+    expect(reconciled.reconciliation?.order_totals.count).toBe(1);
+    expect(reconciled.reconciliation?.order_totals.paid_amount).toBe(99);
+    expect(demoAdmin.demoListImportSessions({ source: "shopify" }).total).toBeGreaterThanOrEqual(1);
+  });
 });

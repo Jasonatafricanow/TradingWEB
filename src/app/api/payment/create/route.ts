@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireUser, errorResponse } from "@/services/auth/auth-middleware";
 import { getPaymentProvider, type PaymentProviderType } from "@/services/payment/payment-service";
-import { getOrderForPayment, markOrderPaidIfNotAlready, updateOrderStatus } from "@/services/orders/order-service";
+import { getOrderForPayment, updateOrderStatus } from "@/services/orders/order-service";
 import { isValidProviderPaymentId } from "@/services/payment/payment-validation";
 import { IS_DEMO_MODE } from "@/config/constants";
 
@@ -94,10 +94,7 @@ export async function POST(request: NextRequest) {
     }
 
     const mockPaymentId = `mock_${provider}_${Date.now()}`;
-    await markOrderPaidIfNotAlready(orderId, {
-      payment_id: mockPaymentId,
-      financial_status: "paid",
-    });
+    await updateOrderStatus(orderId, "paid", "paid", undefined, "paid", mockPaymentId);
 
     return NextResponse.json({
       data: {

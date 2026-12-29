@@ -5,6 +5,8 @@
  * 守门：requireStaffRole(['admin','operator'])
  */
 import { NextResponse } from "next/server";
+import { IS_DEMO_MODE } from "@/config/constants";
+import { demoReceiveImportCustomers } from "@/lib/demo/admin-runtime";
 import {
   requireStaffRole,
   requireUser,
@@ -31,6 +33,11 @@ export async function POST(request: Request) {
       throw new ValidationError("缺少 session_id query 参数");
     }
 
+    const body = (await request.json()) as ImportCustomersEnvelope;
+    if (IS_DEMO_MODE) {
+      return NextResponse.json(demoReceiveImportCustomers(sessionId, body));
+    }
+
     const sessions = await db
       .select()
       .from(importSessions)
@@ -40,7 +47,6 @@ export async function POST(request: Request) {
     if (!session) {
       throw new ValidationError(`import session not found: ${sessionId}`);
     }
-    const body = (await request.json()) as ImportCustomersEnvelope;
     const result = await receiveCustomers(
       {
         session_id: session.id,

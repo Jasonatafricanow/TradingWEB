@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { IS_DEMO_MODE } from "@/config/constants";
 import { API_MESSAGES } from "@/lib/api-messages";
+import { demoGetAdminProductDetail, demoUpdateAdminProduct } from "@/lib/demo/admin-runtime";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
 import { deleteProduct } from "@/services/admin/products-service";
 import { getAdminProductDetail, updateAdminProduct } from "@/services/admin/product-edit-service";
@@ -12,7 +14,7 @@ export async function GET(
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const { id } = await params;
-    const data = await getAdminProductDetail(id);
+    const data = IS_DEMO_MODE ? demoGetAdminProductDetail(id) : await getAdminProductDetail(id);
     if (!data) {
       return NextResponse.json({ error: API_MESSAGES.productNotFound }, { status: 404 });
     }
@@ -31,6 +33,10 @@ export async function PUT(
     const actor = await requireUser(request).catch(() => null);
     const { id } = await params;
     const body = (await request.json()) as Record<string, unknown>;
+
+    if (IS_DEMO_MODE) {
+      return NextResponse.json(demoUpdateAdminProduct(id, body));
+    }
 
     const result = await updateAdminProduct(id, body, {
       id: actor?.id ?? null,

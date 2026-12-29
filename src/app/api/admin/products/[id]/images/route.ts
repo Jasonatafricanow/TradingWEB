@@ -2,7 +2,9 @@ import { isAllowedImageUrl } from "@/lib/image-url";
 import { NextResponse } from "next/server";
 import { asc, and, eq, notInArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
+import { IS_DEMO_MODE } from "@/config/constants";
 import { db } from "@/lib/db";
+import { demoListProductImages, demoSaveProductImages } from "@/lib/demo/admin-runtime";
 import { productImages, products } from "@/storage/database/shared/schema";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
 import { logActionSafely } from "@/services/admin/audit-service";
@@ -37,6 +39,9 @@ export async function GET(
   try {
     await requireStaffRole(request, ["admin", "operator"]);
     const { id } = await params;
+    if (IS_DEMO_MODE) {
+      return NextResponse.json({ data: demoListProductImages(id) });
+    }
     const rows = await db
       .select()
       .from(productImages)
@@ -62,6 +67,13 @@ export async function PUT(
 
     if (images.some(image => !isAllowedImageUrl(image.src, true) || (image.original_url && !isAllowedImageUrl(image.original_url, true)))) {
       return NextResponse.json({ error: API_MESSAGES.invalidImageUrl }, { status: 400 });
+    }
+    if (IS_DEMO_MODE) {
+      const saved = demoSaveProductImages(id, images);
+      if (!saved) {
+        return NextResponse.json({ error: API_MESSAGES.productNotFound }, { status: 404 });
+      }
+      return NextResponse.json({ data: saved });
     }
     const data = await db.transaction(async (tx) => {
       const [product] = await tx.select({ id: products.id }).from(products).where(eq(products.id, id)).limit(1);

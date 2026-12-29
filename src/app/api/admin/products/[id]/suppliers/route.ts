@@ -1,4 +1,10 @@
 import { NextResponse } from "next/server";
+import { IS_DEMO_MODE } from "@/config/constants";
+import {
+  demoListProductSupplierQuotes,
+  demoSetPreferredSupplierQuote,
+  demoUpsertProductSupplierQuote,
+} from "@/lib/demo/admin-runtime";
 import { errorResponse, requireStaffRole, requireUser } from "@/services/auth/auth-middleware";
 import {
   listProductSupplierQuotes,
@@ -18,7 +24,9 @@ export async function GET(
     const variantId = searchParams.has("variant_id")
       ? (searchParams.get("variant_id") || null)
       : undefined;
-    const data = await listProductSupplierQuotes(id, variantId);
+    const data = IS_DEMO_MODE
+      ? demoListProductSupplierQuotes(id, variantId)
+      : await listProductSupplierQuotes(id, variantId);
     return NextResponse.json({ data });
   } catch (err) {
     return errorResponse(err);
@@ -37,6 +45,10 @@ export async function POST(
     if (!body.supplier_id) throw new ValidationError("supplier_id is required");
     if (body.unit_price === undefined || body.unit_price === null || body.unit_price === "") {
       throw new ValidationError("unit_price is required");
+    }
+
+    if (IS_DEMO_MODE) {
+      return NextResponse.json({ data: demoUpsertProductSupplierQuote(id, body) }, { status: 201 });
     }
 
     const data = await upsertSupplierSkuQuote(
@@ -76,6 +88,10 @@ export async function PATCH(
     const body = (await request.json()) as Record<string, unknown>;
     const quoteId = String(body.quote_id || body.id || "").trim();
     if (!quoteId) throw new ValidationError("quote_id is required");
+
+    if (IS_DEMO_MODE) {
+      return NextResponse.json({ data: demoSetPreferredSupplierQuote(id, quoteId, body) });
+    }
 
     const data = await updateSupplierSkuStatusOrPreferred(
       quoteId,
