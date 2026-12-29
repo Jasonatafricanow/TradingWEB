@@ -3,7 +3,14 @@
  * 进程内内存存储：下单 / 取消 / 退款 / 地址增删改都会真实生效并在刷新后保持，
  * 服务重启则回到初始种子，便于反复演示。
  */
-import { DEMO_PRODUCTS, demoProduct, demoVariants } from "./catalog";
+import {
+  DEMO_PRODUCTS,
+  DEMO_VARIANTS,
+  demoProduct,
+  demoVariants,
+  type DemoProduct,
+  type DemoVariant,
+} from "./catalog";
 
 const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
 const hoursAgo = (n: number) => new Date(Date.now() - n * 3_600_000).toISOString();
@@ -220,18 +227,49 @@ const INITIAL_ORDERS: DemoOrder[] = [
 
 // ─── 进程内存储 ──────────────────────────────────────────────────────────────
 
+interface DemoChatMessage {
+  id: string;
+  conversation_id: string;
+  user_id: string;
+  sender_type: "user" | "agent";
+  content: string;
+  created_at: string;
+}
+
+interface DemoChatConversation {
+  id: string;
+  user_id: string;
+  title: string;
+  status: string;
+  updated_at: string;
+  created_at: string;
+}
+
 interface DemoStore {
+  products: DemoProduct[];
+  variants: DemoVariant[];
   orders: DemoOrder[];
   addresses: DemoAddress[];
   coupons: DemoCoupon[];
   wallet: { balance: number; currency: string; updated_at: string };
   affiliate: {
-    code: string; nickname: string; status: string; total_earned: string; balance: string;
+    id: string;
+    code: string;
+    nickname: string;
+    status: string;
+    commission_rate: string;
+    min_payout: string;
+    total_earned: string;
+    total_paid: string;
+    balance: string;
     joined_at: string;
   };
   referrals: { order_id: string; order_no: string; commission: string; rate: string; status: string; created_at: string }[];
   notifications: { id: string; title: string; body: string; type: string; is_read: boolean; created_at: string }[];
   wishlist: string[];
+  chatConversations: DemoChatConversation[];
+  chatMessages: DemoChatMessage[];
+  adminRuntime: Record<string, unknown>;
   seq: number;
 }
 
@@ -240,13 +278,23 @@ type GlobalWithStore = typeof globalThis & { [globalKey]?: DemoStore };
 
 function seedStore(): DemoStore {
   return {
+    products: DEMO_PRODUCTS.map((p) => ({ ...p, gallery: [...p.gallery], categories: { ...p.categories } })),
+    variants: DEMO_VARIANTS.map((v) => ({ ...v })),
     orders: INITIAL_ORDERS.map((o) => ({ ...o, order_items: [...o.order_items], timeline: [...o.timeline] })),
     addresses: INITIAL_ADDRESSES.map((a) => ({ ...a })),
     coupons: DEMO_COUPONS.map((c) => ({ ...c })),
     wallet: { balance: 250, currency: "USD", updated_at: daysAgo(2) },
     affiliate: {
-      code: "ALEXTRADE", nickname: "Alex Chen", status: "active",
-      total_earned: "1284.60", balance: "420.30", joined_at: daysAgo(150),
+      id: "aff-demo-001",
+      code: "ALEXTRADE",
+      nickname: "Alex Chen",
+      status: "active",
+      commission_rate: "10.00",
+      min_payout: "50.00",
+      total_earned: "1284.60",
+      total_paid: "864.30",
+      balance: "420.30",
+      joined_at: daysAgo(150),
     },
     referrals: [
       { order_id: "ord-1002", order_no: "ORD20261002B3M9", commission: "149.90", rate: "10", status: "settled", created_at: daysAgo(41) },
@@ -261,6 +309,27 @@ function seedStore(): DemoStore {
       { id: "nt-4", title: "会员等级已升级", body: "累计消费达标，您已升级为黄金会员，享 5% 折扣。", type: "membership", is_read: true, created_at: daysAgo(12) },
     ],
     wishlist: ["prod-23", "prod-31"],
+    chatConversations: [
+      {
+        id: "conv-demo-1",
+        user_id: DEMO_USER_ID,
+        title: "跨境咨询与订单支持",
+        status: "open",
+        created_at: daysAgo(2),
+        updated_at: hoursAgo(4),
+      },
+    ],
+    chatMessages: [
+      {
+        id: "msg-demo-1",
+        conversation_id: "conv-demo-1",
+        user_id: DEMO_USER_ID,
+        sender_type: "agent",
+        content: "您好！这里是 GlobalTrade 专属顾问，请问有什么可以帮您？",
+        created_at: daysAgo(2),
+      },
+    ],
+    adminRuntime: {},
     seq: 1009,
   };
 }
@@ -491,7 +560,7 @@ export function demoDeleteAddress(userId: string, id: string) {
 // ─── 后台统计 ────────────────────────────────────────────────────────────────
 
 export function demoDashboardStats() {
-  const { orders } = demoStore();
+  const { orders, products } = demoStore();
   const paid = orders.filter((o) => o.payment_status === "paid");
   const revenue = paid.reduce((s, o) => s + Number(o.total_amount), 0);
   const refunded = orders.filter((o) => o.has_refund).reduce((s, o) => s + Number(o.total_amount), 0);
@@ -500,7 +569,7 @@ export function demoDashboardStats() {
   const prevBar = series30[series30.length - 2] ?? { revenue: 5980, orders: 35 };
   const monthOrders = series30.reduce((s, d) => s + d.orders, 0);
   const monthRevenue = series30.reduce((s, d) => s + d.revenue, 0);
-  const lowStockCount = DEMO_PRODUCTS.filter((p) => p.type === "physical" && p.stock < 15).length;
+  const lowStockCount = products.filter((p) => p.type === "physical" && p.stock < 15).length;
   const pendingCount = orders.filter((o) => o.status === "pending").length;
   const processingCount = orders.filter((o) => o.status === "processing").length;
   const todayPosRevenue = Math.round(todayBar.revenue * 0.34);
@@ -536,11 +605,11 @@ export function demoDashboardStats() {
     todayRevenueGrowth: pctChange(todayBar.revenue, prevBar.revenue),
     monthOrdersGrowth: 12,
     totalCustomersGrowth: 8,
-    totalProducts: DEMO_PRODUCTS.length,
+    totalProducts: products.length,
     totalOrders: orders.length + 1284,
     totalRevenue: (revenue + 184_620).toFixed(2),
     totalCustomers: 3268,
-    activeServices: DEMO_PRODUCTS.filter((p) => p.type === "service").length,
+    activeServices: products.filter((p) => p.type === "service").length,
     pendingOrders: pendingCount + 17,
     processingOrders: processingCount + 42,
     refundRate: ((refunded / Math.max(1, revenue)) * 100 + 1.2).toFixed(2),
@@ -578,7 +647,7 @@ export function demoTrafficSeries(days = 30) {
 }
 
 export function demoTopProducts(limit = 8) {
-  return [...DEMO_PRODUCTS]
+  return [...demoStore().products]
     .sort((a, b) => b.sold_count * Number(b.price) - a.sold_count * Number(a.price))
     .slice(0, limit)
     .map((p) => ({
@@ -591,7 +660,7 @@ export function demoTopProducts(limit = 8) {
 
 export function demoCategoryDistribution() {
   const map = new Map<string, number>();
-  DEMO_PRODUCTS.forEach((p) => map.set(p.category_name, (map.get(p.category_name) ?? 0) + 1));
+  demoStore().products.forEach((p) => map.set(p.category_name, (map.get(p.category_name) ?? 0) + 1));
   return [...map.entries()].map(([name, value]) => ({ name, value }));
 }
 

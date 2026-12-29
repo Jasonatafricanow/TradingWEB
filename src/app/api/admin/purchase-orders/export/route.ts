@@ -9,7 +9,7 @@ export async function GET(request: Request) {
     const allowedStoreId = await resolveStaffStoreScope(user);
     const { searchParams } = new URL(request.url);
     const poId = searchParams.get("id") || undefined;
-    const csv = await exportPurchaseOrdersCsv({
+    return await exportPurchaseOrdersCsv({
       poId,
       allowedStoreId,
       search: searchParams.get("search") || undefined,
@@ -19,13 +19,6 @@ export async function GET(request: Request) {
       etaFrom: searchParams.get("eta_from") || undefined,
       etaTo: searchParams.get("eta_to") || undefined,
       overdueOnly: searchParams.get("view") === "overdue" || searchParams.get("overdue") === "1",
-    });
-    return new Response(csv, {
-      status: 200,
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="${poId ? `po-${poId}` : "purchase-orders"}.csv"`,
-      },
     });
   } catch (err) {
     return errorResponse(err);

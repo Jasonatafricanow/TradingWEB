@@ -41,6 +41,27 @@ export async function GET(request: Request) {
           throw new AuthError("Insufficient permissions", 403);
         }
       }
+      const { IS_DEMO_MODE } = await import("@/config/constants");
+      if (IS_DEMO_MODE) {
+        const { demoListOrders } = await import("@/lib/demo/commerce");
+        let list = demoListOrders(undefined, status);
+        if (source && source !== "all") {
+          list = list.filter((o) => o.source === source);
+        }
+        if (search) {
+          const q = search.trim().toLowerCase();
+          list = list.filter(
+            (o) =>
+              o.order_no.toLowerCase().includes(q)
+              || (o.buyer_phone || "").toLowerCase().includes(q)
+              || o.buyer_name.toLowerCase().includes(q)
+              || o.buyer_email.toLowerCase().includes(q),
+          );
+        }
+        return NextResponse.json(
+          list.slice(0, limit).map((o) => ({ ...o, items: o.order_items, order_items: o.order_items })),
+        );
+      }
       const allowedStoreId = await resolveStaffStoreScope(user);
       const conditions: string[] = [];
       const bindings: Array<string | number> = [];

@@ -14,7 +14,12 @@ export async function POST(request: NextRequest) {
   }
   try {
     return NextResponse.json({ data: await matureDueCommissions() });
-  } catch {
+  } catch (err) {
+    const { isDemoModeReadOnlyError } = await import("@/lib/errors");
+    if (isDemoModeReadOnlyError(err)) {
+      const { errorResponse } = await import("@/services/auth/auth-middleware");
+      return errorResponse(err);
+    }
     return NextResponse.json({ error: API_MESSAGES.commissionMaturityFailed }, { status: 503 });
   }
 }

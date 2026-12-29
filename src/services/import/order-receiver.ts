@@ -24,8 +24,6 @@ import {
   orderItems,
   users,
   coupons,
-  importSessions,
-  importJobs,
 } from "@/storage/database/shared/schema";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -41,11 +39,12 @@ import {
   findMapping,
   upsertMapping,
   loadOrderCatalog,
+  resolveImportedOrderLineItem,
   type DbLike,
 } from "./source-mapping";
 import { validateOrders } from "./validator";
 import type { ReceiverContext } from "./product-receiver";
-import { refreshImportSessionStatus } from "./session-service";
+import { beginOrAppendImportJob, finalizeImportJobBatch } from "./job-batch";
 
 const SOURCE_TYPE_ORDER = "order";
 const SOURCE_TYPE_ORDER_ITEM = "order_item";
@@ -57,6 +56,8 @@ interface OrderReceiverContext extends ReceiverContext {
 
 interface ReceiveOrdersOptions {
   dryRun?: boolean;
+  append?: boolean;
+  offset?: number;
 }
 
 function buildBuyerName(record: ImportOrderRecord): string | null {
@@ -231,8 +232,16 @@ async function upsertOrderRow(
   const couponId = await resolveOrderCouponId(record, dbLike);
   const discountCodes = normalizeDiscountCodes(record);
 
+  const shippingCost =
+    record.shipping_price !== undefined
+    && record.shipping_price !== null
+    && String(record.shipping_price).trim() !== ""
+      ? Number(record.shipping_price).toFixed(2)
+      : null;
+
   const orderData = {
     user_id: userId,
+    source: ctx.source,
     order_no: record.order_number,
     status: deriveOrderStatus(financialStatus),
     financial_status: financialStatus,
@@ -244,6 +253,7 @@ async function upsertOrderRow(
     buyer_name: buildBuyerName(record),
     buyer_phone:
       record.billing_address?.phone ?? record.shipping_address?.phone ?? null,
+    shipping_cost: shippingCost,
     shipping_address: (record.shipping_address ?? null) as never,
     billing_address: (record.billing_address ?? null) as never,
     notes: record.note ?? null,
@@ -286,26 +296,9 @@ async function insertOrderItems(
 ): Promise<void> {
   for (let j = 0; j < record.line_items.length; j++) {
     const item = record.line_items[j];
-    if (!item.product_source_id) {
-      throw new ValidationError(
-        `line_items[${j}] 缺 product_source_id，无法关联本地商品`,
-      );
-    }
-    const product = catalog.products.get(item.product_source_id);
-    if (!product) {
-      throw new ValidationError(
-        `line_items[${j}] 关联的商品 ${item.product_source_id} 还没导入；请先跑 products import 再跑 orders`,
-      );
-    }
-    const productId = product.id;
-
-    let variantId: string | null = null;
-    if (item.variant_source_id) {
-      const variantMapping = catalog.variants.get(item.variant_source_id);
-      if (!variantMapping || variantMapping.productId !== productId) {
-        throw new ValidationError(`line_items[${j}] 商品缺少匹配的变体：${item.variant_source_id}`);
-      }
-      variantId = variantMapping.id;
+    const resolved = resolveImportedOrderLineItem(item, catalog);
+    if (!resolved.ok) {
+      throw new ValidationError(`line_items[${j}] ${resolved.message}`);
     }
 
     const itemId = randomUUID();
@@ -313,10 +306,10 @@ async function insertOrderItems(
     await dbLike.insert(orderItems).values({
       id: itemId,
       order_id: orderId,
-      product_id: productId,
-      variant_id: variantId,
+      product_id: resolved.productId,
+      variant_id: resolved.variantId,
       product_title: item.title,
-      product_type: product.type,
+      product_type: resolved.productType,
       sku: item.sku ?? null,
       quantity: item.quantity,
       unit_price: item.price,
@@ -371,31 +364,32 @@ export async function receiveOrders(
     };
   }
 
-  // 批量预查 product/variant mapping
+  // 批量预查 product/variant/sku mapping
   const productSourceIds = new Set<string>();
   const variantSourceIds = new Set<string>();
+  const skus = new Set<string>();
   for (const r of envelope.records) {
     for (const li of (Array.isArray(r.line_items) ? r.line_items : [])) {
-      if (li.product_source_id) productSourceIds.add(li.product_source_id);
-      if (li.variant_source_id) variantSourceIds.add(li.variant_source_id);
+      if (li.product_source_id && li.product_source_id.trim()) productSourceIds.add(li.product_source_id.trim());
+      if (li.variant_source_id && li.variant_source_id.trim()) variantSourceIds.add(li.variant_source_id.trim());
+      if (li.sku && li.sku.trim()) skus.add(li.sku.trim());
     }
   }
   const catalog = await loadOrderCatalog(
-    ctx.source, ctx.source_store, [...productSourceIds], [...variantSourceIds],
+    ctx.source,
+    ctx.source_store,
+    [...productSourceIds],
+    [...variantSourceIds],
+    [...skus],
   );
 
-  const jobId = randomUUID();
-  await db.insert(importJobs).values({
-    id: jobId,
-    session_id: ctx.session_id,
-    job_type: "orders",
-    status: "running",
-    total_rows: envelope.records.length,
+  const jobState = await beginOrAppendImportJob({
+    sessionId: ctx.session_id,
+    jobType: "orders",
+    batchRows: envelope.records.length,
+    append: opts.append,
+    offset: opts.offset,
   });
-  await db
-    .update(importSessions)
-    .set({ status: "running", finished_at: null })
-    .where(eq(importSessions.id, ctx.session_id));
 
   let success = 0;
   let failed = invalidIndices.size;
@@ -453,27 +447,21 @@ export async function receiveOrders(
     }
   }
 
-  const allOk = failed === 0;
-  await db
-    .update(importJobs)
-    .set({
-      status: allOk ? "completed" : "failed",
-      success_rows: success,
-      failed_rows: failed,
-      errors: errors.length > 0 ? (errors as never) : null,
-      finished_at: new Date(),
-    })
-    .where(eq(importJobs.id, jobId));
-
-  await refreshImportSessionStatus(ctx.session_id);
+  const shiftedErrors = await finalizeImportJobBatch({
+    sessionId: ctx.session_id,
+    state: jobState,
+    batchSuccess: success,
+    batchFailed: failed,
+    batchErrors: errors,
+  });
 
   return {
-    ok: allOk,
+    ok: failed === 0,
     session_id: ctx.session_id,
     job_type: "orders",
     total: envelope.records.length,
     success,
     failed,
-    errors,
+    errors: shiftedErrors,
   };
 }

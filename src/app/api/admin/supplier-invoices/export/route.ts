@@ -1,7 +1,7 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { requireStaffRole, requireUser, errorResponse } from "@/services/auth/auth-middleware";
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
-import { csvStream } from "@/lib/csv";
+import { createCsvResponse } from "@/lib/csv";
 import {
   RECONCILIATION_CSV_HEADERS,
   getSupplierReconciliationCsvRows,
@@ -17,33 +17,28 @@ export async function GET(request: NextRequest) {
         ? request.nextUrl.searchParams
         : new URL(request.url).searchParams;
 
-    const rows = await getSupplierReconciliationCsvRows({
-      supplierId: sp.get("supplier_id") || undefined,
-      purchaseOrderId: sp.get("purchase_order_id") || undefined,
-      status: sp.get("status") || undefined,
-      dateFrom: sp.get("from") || undefined,
-      dateTo: sp.get("to") || undefined,
-      allowedStoreId,
-    });
+    const supplierId = sp.get("supplier_id") || undefined;
+    const purchaseOrderId = sp.get("purchase_order_id") || undefined;
+    const status = sp.get("status") || undefined;
+    const dateFrom = sp.get("from") || undefined;
+    const dateTo = sp.get("to") || undefined;
 
-    let emitted = false;
-    return new NextResponse(
-      csvStream(
-        RECONCILIATION_CSV_HEADERS,
-        async () => {
-          if (emitted) return [];
-          emitted = true;
-          return rows;
-        },
-        { bom: true },
-      ),
-      {
-        headers: {
-          "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": 'attachment; filename="supplier-reconciliation.csv"',
-        },
-      },
-    );
+    const fetchPage = (offset: number, limit: number) =>
+      getSupplierReconciliationCsvRows({
+        supplierId,
+        purchaseOrderId,
+        status,
+        dateFrom,
+        dateTo,
+        allowedStoreId,
+        offset,
+        limit,
+      });
+
+    return await createCsvResponse(RECONCILIATION_CSV_HEADERS, fetchPage, {
+      filename: "supplier-reconciliation.csv",
+      bom: true,
+    });
   } catch (error) {
     return errorResponse(error);
   }

@@ -46,6 +46,13 @@ export async function DELETE(request: NextRequest) {
     const user = await requireUser(request)
     const { product_id } = await request.json()
     if (!product_id) return NextResponse.json({ error: "product_id is required" }, { status: 400 })
+    const { IS_DEMO_MODE } = await import("@/config/constants")
+    if (IS_DEMO_MODE) {
+      const { demoStore } = await import("@/lib/demo/commerce")
+      const s = demoStore()
+      s.wishlist = s.wishlist.filter((id) => id !== product_id)
+      return NextResponse.json({ success: true })
+    }
     await removeFromWishlist(user.id, product_id)
     return NextResponse.json({ success: true })
   } catch (err) {

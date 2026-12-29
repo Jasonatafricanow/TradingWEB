@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { csvStream } from "@/lib/csv";
+import { createCsvResponse } from "@/lib/csv";
 import { db } from "@/lib/db";
 import { IS_DEMO_MODE } from "@/config/constants";
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
@@ -101,11 +101,9 @@ export async function GET(request: NextRequest) {
       }
       const fetchDemoPage = async (offset: number, limit: number) =>
         demoRows.slice(offset, offset + limit).map(mapOrderRow);
-      return new NextResponse(csvStream(ORDER_EXPORT_HEADERS, fetchDemoPage, { bom: true }), {
-        headers: {
-          "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": `attachment; filename="orders-export.csv"`,
-        },
+      return await createCsvResponse(ORDER_EXPORT_HEADERS, fetchDemoPage, {
+        filename: "orders-export.csv",
+        bom: true,
       });
     }
 
@@ -153,11 +151,9 @@ export async function GET(request: NextRequest) {
     };
 
     const suffix = dateFrom || dateTo ? `${dateFrom || "start"}-${dateTo || "end"}` : "all";
-    return new NextResponse(csvStream(ORDER_EXPORT_HEADERS, fetchPage, { bom: true }), {
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="orders-${suffix}.csv"`,
-      },
+    return await createCsvResponse(ORDER_EXPORT_HEADERS, fetchPage, {
+      filename: `orders-${suffix}.csv`,
+      bom: true,
     });
   } catch (err) {
     return errorResponse(err);

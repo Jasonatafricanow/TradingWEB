@@ -212,7 +212,11 @@ export function evaluateSupplierQuotesComparison<T extends SupplierQuoteComparab
   };
 }
 
-export async function listSupplierSkus(supplierId: string, search?: string) {
+export async function listSupplierSkus(
+  supplierId: string,
+  search?: string,
+  pagination?: { offset?: number; limit?: number },
+) {
   const [supplier] = await db
     .select({ id: suppliers.id, name: suppliers.name, code: suppliers.code, is_active: suppliers.is_active })
     .from(suppliers)
@@ -238,7 +242,7 @@ export async function listSupplierSkus(supplierId: string, search?: string) {
     );
   }
 
-  const rows = await db
+  const baseQuery = db
     .select({
       quote: supplierProducts,
       product_title: products.title,
@@ -253,7 +257,20 @@ export async function listSupplierSkus(supplierId: string, search?: string) {
     .innerJoin(products, eq(supplierProducts.product_id, products.id))
     .leftJoin(productVariants, eq(supplierProducts.variant_id, productVariants.id))
     .where(and(...conditions))
-    .orderBy(desc(supplierProducts.is_active), desc(supplierProducts.is_preferred), desc(supplierProducts.effective_from));
+    .orderBy(
+      desc(supplierProducts.is_active),
+      desc(supplierProducts.is_preferred),
+      desc(supplierProducts.effective_from),
+      supplierProducts.id,
+    );
+
+  const hasLimit =
+    typeof pagination?.limit === "number" && Number.isFinite(pagination.limit) && pagination.limit > 0;
+  const rows = hasLimit
+    ? await baseQuery
+        .limit(Math.trunc(pagination!.limit!))
+        .offset(Math.max(0, Math.trunc(pagination?.offset ?? 0)))
+    : await baseQuery;
 
   return {
     supplier,

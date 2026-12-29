@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { isDemoModeReadOnlyError } from "@/lib/errors";
 import { PosApiError } from "./pos-errors";
 
 export async function parsePosJson(request: Request): Promise<Record<string, unknown>> {
@@ -18,6 +19,16 @@ export async function parsePosJson(request: Request): Promise<Record<string, unk
 export function posApiErrorResponse(error: unknown): NextResponse {
   if (error instanceof PosApiError) {
     return NextResponse.json(error.toJSON(), { status: error.status });
+  }
+  if (isDemoModeReadOnlyError(error)) {
+    return NextResponse.json({
+      error: {
+        code: "DEMO_MODE_READ_ONLY",
+        message: error.message,
+        retryable: false,
+        details: error.details ?? null,
+      },
+    }, { status: 501 });
   }
   const candidate = error as { code?: unknown; status?: unknown; message?: unknown };
   const status = typeof candidate.status === "number" ? candidate.status : 500;

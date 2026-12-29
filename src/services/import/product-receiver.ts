@@ -25,7 +25,6 @@ import {
   inventory,
   inventoryTransactions,
   importJobs,
-  importSessions,
 } from "@/storage/database/shared/schema";
 import { and, asc, eq, ne } from "drizzle-orm";
 import { randomUUID, createHash } from "node:crypto";
@@ -40,6 +39,7 @@ import type {
 } from "@/types/import-contract";
 import { findMapping, upsertMapping, type DbLike } from "./source-mapping";
 import { validateProducts } from "./validator";
+import { beginOrAppendImportJob, finalizeImportJobBatch } from "./job-batch";
 import { refreshImportSessionStatus } from "./session-service";
 
 export interface ReceiverContext {
@@ -51,6 +51,8 @@ export interface ReceiverContext {
 
 interface ReceiveProductsOptions {
   dryRun?: boolean;
+  append?: boolean;
+  offset?: number;
 }
 
 const SOURCE_TYPE_PRODUCT = "product";
@@ -520,20 +522,14 @@ export async function receiveProducts(
     };
   }
 
-  // 真导入：建 import_jobs row（status=running）
-  const jobId = randomUUID();
-  await db.insert(importJobs).values({
-    id: jobId,
-    session_id: ctx.session_id,
-    job_type: "products",
-    status: "running",
-    total_rows: envelope.records.length,
+  // 真导入：建或追加 import_jobs row（status=running）
+  const jobState = await beginOrAppendImportJob({
+    sessionId: ctx.session_id,
+    jobType: "products",
+    batchRows: envelope.records.length,
+    append: opts.append,
+    offset: opts.offset,
   });
-  // 同步 session 状态
-  await db
-    .update(importSessions)
-    .set({ status: "running", finished_at: null })
-    .where(eq(importSessions.id, ctx.session_id));
 
   let warehouseId: string;
   try {
@@ -544,9 +540,10 @@ export async function receiveProducts(
       .update(importJobs)
       .set({
         status: "failed",
-        success_rows: 0,
-        failed_rows: envelope.records.length,
+        success_rows: jobState.priorSuccess,
+        failed_rows: jobState.priorFailed + envelope.records.length,
         errors: [
+          ...jobState.priorErrors,
           {
             record_index: -1,
             code: "VALIDATION_FAILED",
@@ -555,7 +552,7 @@ export async function receiveProducts(
         ] as never,
         finished_at: new Date(),
       })
-      .where(eq(importJobs.id, jobId));
+      .where(eq(importJobs.id, jobState.jobId));
     await refreshImportSessionStatus(ctx.session_id);
     throw err;
   }
@@ -594,27 +591,21 @@ export async function receiveProducts(
     }
   }
 
-  const allOk = failed === 0;
-  await db
-    .update(importJobs)
-    .set({
-      status: allOk ? "completed" : "failed",
-      success_rows: success,
-      failed_rows: failed,
-      errors: errors.length > 0 ? (errors as never) : null,
-      finished_at: new Date(),
-    })
-    .where(eq(importJobs.id, jobId));
-
-  await refreshImportSessionStatus(ctx.session_id);
+  const shiftedErrors = await finalizeImportJobBatch({
+    sessionId: ctx.session_id,
+    state: jobState,
+    batchSuccess: success,
+    batchFailed: failed,
+    batchErrors: errors,
+  });
 
   return {
-    ok: allOk,
+    ok: failed === 0,
     session_id: ctx.session_id,
     job_type: "products",
     total: envelope.records.length,
     success,
     failed,
-    errors,
+    errors: shiftedErrors,
   };
 }

@@ -17,15 +17,19 @@ export async function GET(request: NextRequest) {
 
     try {
       const [rows] = await db.$client.execute(
-        "SELECT status, COUNT(*) AS cnt FROM email_outbox GROUP BY status",
+        "SELECT status, COUNT(*) AS cnt FROM email_logs GROUP BY status",
       );
       for (const r of (rows as Array<{ status: string; cnt: number }>) || []) {
-        if (r.status === "pending" || r.status === "retry") emailOutbox.pending += Number(r.cnt || 0);
-        else if (r.status === "sent") emailOutbox.sent += Number(r.cnt || 0);
-        else if (r.status === "failed") emailOutbox.failed += Number(r.cnt || 0);
+        if (r.status === "queued" || r.status === "sending" || r.status === "pending" || r.status === "retry") {
+          emailOutbox.pending += Number(r.cnt || 0);
+        } else if (r.status === "sent") {
+          emailOutbox.sent += Number(r.cnt || 0);
+        } else if (r.status === "failed") {
+          emailOutbox.failed += Number(r.cnt || 0);
+        }
       }
     } catch (err) {
-      console.warn("[ops-health] email_outbox probe failed:", err);
+      console.warn("[ops-health] email_logs probe failed:", err);
     }
 
     try {

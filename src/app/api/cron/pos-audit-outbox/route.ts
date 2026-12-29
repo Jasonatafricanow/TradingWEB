@@ -28,7 +28,12 @@ export async function POST(request: NextRequest) {
   try {
     const data = await dispatchAuditOutbox();
     return NextResponse.json({ data });
-  } catch {
+  } catch (err) {
+    const { isDemoModeReadOnlyError } = await import("@/lib/errors");
+    if (isDemoModeReadOnlyError(err)) {
+      const { errorResponse } = await import("@/services/auth/auth-middleware");
+      return errorResponse(err);
+    }
     return NextResponse.json({ error: "Audit dispatch failed" }, { status: 503 });
   }
 }

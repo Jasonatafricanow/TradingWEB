@@ -51,25 +51,37 @@ function effectiveShipmentStoreId(row: { shipments: { store_id: string | null };
   return row.shipments.store_id ?? row.orders?.store_id ?? null;
 }
 
-export async function listShipments(allowedStoreId?: string | null) {
+export async function listShipments(
+  allowedStoreId?: string | null,
+  options: { status?: string; offset?: number; limit?: number } = {},
+) {
   const { IS_DEMO_MODE } = await import('@/config/constants');
   if (IS_DEMO_MODE) return { data: [], error: null };
   try {
+    const conditions = [];
+    if (allowedStoreId) {
+      conditions.push(
+        or(
+          eq(shipments.store_id, allowedStoreId),
+          and(isNull(shipments.store_id), eq(orders.store_id, allowedStoreId)),
+        ),
+      );
+    }
+    if (options.status && options.status !== 'all') {
+      conditions.push(eq(shipments.status, options.status));
+    }
+
     const baseQuery = db
       .select()
       .from(shipments)
       .leftJoin(orders, eq(shipments.order_id, orders.id))
       .leftJoin(stores, eq(shipments.store_id, stores.id));
-    const rows = allowedStoreId
-      ? await baseQuery
-          .where(
-            or(
-              eq(shipments.store_id, allowedStoreId),
-              and(isNull(shipments.store_id), eq(orders.store_id, allowedStoreId)),
-            ),
-          )
-          .orderBy(desc(shipments.created_at))
-      : await baseQuery.orderBy(desc(shipments.created_at));
+    const filteredQuery = conditions.length > 0 ? baseQuery.where(and(...conditions)) : baseQuery;
+    const orderedQuery = filteredQuery.orderBy(desc(shipments.created_at), shipments.id);
+    const hasLimit = typeof options.limit === 'number' && Number.isFinite(options.limit) && options.limit > 0;
+    const rows = hasLimit
+      ? await orderedQuery.limit(Math.trunc(options.limit!)).offset(Math.max(0, Math.trunc(options.offset ?? 0)))
+      : await orderedQuery;
     return { data: (rows || []).map(flattenShipmentRow), error: null };
   } catch (error) {
     return { data: [], error };

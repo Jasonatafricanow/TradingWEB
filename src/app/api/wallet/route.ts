@@ -7,6 +7,20 @@ import { getProgramSettings } from "@/services/promotions/program-settings"
 export async function GET(request: Request) {
   try {
     const user = await requireUser(request)
+    const { IS_DEMO_MODE } = await import("@/config/constants")
+    if (IS_DEMO_MODE) {
+      const { demoStore } = await import("@/lib/demo/commerce")
+      const wallet = demoStore().wallet
+      return NextResponse.json({
+        data: {
+          balance: Number(wallet.balance),
+          currency: wallet.currency || "USD",
+          enabled: true,
+          credits: [],
+          transactions: [],
+        },
+      })
+    }
     const [summary, programs] = await Promise.all([getWalletSummary(user.id), getProgramSettings()])
     return NextResponse.json({ data: {
       balance: Number(summary.balance),

@@ -1,5 +1,5 @@
-import { NextRequest, NextResponse } from "next/server";
-import { csvStream } from "@/lib/csv";
+import { NextRequest } from "next/server";
+import { createCsvResponse } from "@/lib/csv";
 import { errorResponse, requireStaffRole, requireUser } from "@/services/auth/auth-middleware";
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import { listSuppliers } from "@/services/admin/supplier-service";
@@ -29,17 +29,9 @@ export async function GET(request: NextRequest) {
     const activeParam = params.get("active");
     const active = activeParam === "true" ? true : activeParam === "false" ? false : undefined;
 
-    const rows = await listSuppliers({ search, active, allowedStoreId });
-
-    await logActionSafely({
-      userId: user.id,
-      action: "supplier.export",
-      entityType: "supplier",
-      details: { count: rows.length, active: active ?? "all" },
-    });
-
-    const fetchPage = async (offset: number, limit: number) =>
-      rows.slice(offset, offset + limit).map((s) => [
+    const fetchPage = async (offset: number, limit: number) => {
+      const rows = await listSuppliers({ search, active, allowedStoreId, offset, limit });
+      return rows.map((s) => [
         s.code,
         s.name,
         s.is_active ? "active" : "inactive",
@@ -52,13 +44,18 @@ export async function GET(request: NextRequest) {
         s.pending_variance_count ?? 0,
         s.notes || "",
       ]);
+    };
 
-    return new NextResponse(csvStream(HEADERS, fetchPage, { bom: true }), {
-      status: 200,
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="suppliers-directory.csv"',
-      },
+    return await createCsvResponse(HEADERS, fetchPage, {
+      filename: "suppliers-directory.csv",
+      bom: true,
+      onFirstPageReady: (firstPageCount) =>
+        logActionSafely({
+          userId: user.id,
+          action: "supplier.export",
+          entityType: "supplier",
+          details: { first_page_count: firstPageCount, active: active ?? "all" },
+        }),
     });
   } catch (err) {
     return errorResponse(err);

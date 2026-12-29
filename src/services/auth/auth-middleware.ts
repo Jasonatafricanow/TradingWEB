@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { IS_DEMO_MODE } from "@/config/constants"
-import { AppError } from "@/lib/errors"
+import { AppError, isDemoModeReadOnlyError } from "@/lib/errors"
 import { extractSessionToken, isSafeCookieOrigin } from "@/lib/session-cookie"
 import { getUserFromToken } from "./auth-service"
 
@@ -45,7 +45,10 @@ export async function requireUser(request: Request): Promise<AuthenticatedUser> 
 export async function requireStaffRole(request: Request, allowedRoles: string[]): Promise<void> {
   try {
     const user = await requireUser(request)
-    const hasStaffIdentity = Boolean(user.staffId) || (IS_DEMO_MODE && process.env.NODE_ENV !== "production")
+    const explicitProdDemo =
+      process.env.TRADINGWEB_DEMO_MODE === "true" || process.env.TRADINGWEB_DEMO_MODE === "1"
+    const demoStaffAllowed = IS_DEMO_MODE && (process.env.NODE_ENV !== "production" || explicitProdDemo)
+    const hasStaffIdentity = Boolean(user.staffId) || demoStaffAllowed
     if (user.role === "manager") {
       // For section-governed admin API routes, manager access is strictly controlled
       // by role-permissions grants, never bypassed by hardcoded "manager" in allowedRoles.
@@ -63,7 +66,7 @@ export async function requireStaffRole(request: Request, allowedRoles: string[])
       }
       throw new AuthError("Insufficient permissions", 403)
     }
-    if (IS_DEMO_MODE && process.env.NODE_ENV !== "production" && user.role && allowedRoles.includes(user.role)) {
+    if (demoStaffAllowed && user.role && allowedRoles.includes(user.role)) {
       return
     }
     if (user.staffId && user.role && allowedRoles.includes(user.role)) {
@@ -105,6 +108,19 @@ export function errorResponse(err: unknown): NextResponse {
       retryable: err.retryable,
       details: err.details,
     };
+  }
+  if (isDemoModeReadOnlyError(err)) {
+    return NextResponse.json(
+      {
+        error: {
+          code: "DEMO_MODE_READ_ONLY",
+          message: err.message,
+          retryable: false,
+          details: err.details ?? null,
+        },
+      },
+      { status: 501 },
+    );
   }
   // 错误日志：5xx 写到 stderr，4xx 仅在开发环境输出。
   if (status >= 500) {

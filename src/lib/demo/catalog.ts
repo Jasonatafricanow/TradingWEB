@@ -39,6 +39,7 @@ export interface DemoReview {
 
 export interface DemoProduct {
   id: string;
+  slug?: string | null;
   title: string;
   title_en: string;
   title_pt: string;
@@ -56,6 +57,7 @@ export interface DemoProduct {
   category_name: string;
   type: "service" | "virtual" | "physical";
   status: string;
+  publish_status?: string;
   duration: string | null;
   delivery_method: string;
   image_key: string;
@@ -64,6 +66,8 @@ export interface DemoProduct {
   collection: string;
   tags: string;
   barcode: string;
+  meta_title?: string | null;
+  meta_description?: string | null;
   stock: number;
   rating: number;
   review_count: number;
@@ -468,16 +472,33 @@ export const DEMO_REVIEWS: DemoReview[] = DEMO_PRODUCTS.flatMap((p, pi) => {
   });
 });
 
+interface GlobalCatalogSlice {
+  products?: DemoProduct[];
+  variants?: DemoVariant[];
+}
+
+function liveCatalogProducts(): DemoProduct[] {
+  const store = (globalThis as { __globaltradeDemoStore?: GlobalCatalogSlice }).__globaltradeDemoStore;
+  return Array.isArray(store?.products) ? store.products : DEMO_PRODUCTS;
+}
+
+function liveCatalogVariants(): DemoVariant[] {
+  const store = (globalThis as { __globaltradeDemoStore?: GlobalCatalogSlice }).__globaltradeDemoStore;
+  return Array.isArray(store?.variants) ? store.variants : DEMO_VARIANTS;
+}
+
 export function demoProductsByType(type?: string) {
-  return type ? DEMO_PRODUCTS.filter((p) => p.type === type) : DEMO_PRODUCTS;
+  const all = liveCatalogProducts();
+  return type ? all.filter((p) => p.type === type) : all;
 }
 
 export function demoProduct(id: string) {
-  return DEMO_PRODUCTS.find((p) => p.id === id) ?? null;
+  const all = liveCatalogProducts();
+  return all.find((p) => p.id === id || (p.slug && p.slug === id)) ?? null;
 }
 
 export function demoVariants(productId: string) {
-  return DEMO_VARIANTS.filter((v) => v.product_id === productId);
+  return liveCatalogVariants().filter((v) => v.product_id === productId);
 }
 
 export function demoReviews(productId: string) {
@@ -488,11 +509,12 @@ export function demoReviews(productId: string) {
 export function demoRecommendations(productId: string, limit = 4) {
   const source = demoProduct(productId);
   if (!source) return [];
-  const sameCat = DEMO_PRODUCTS.filter((p) => p.id !== productId && p.category_id === source.category_id);
-  const sameType = DEMO_PRODUCTS.filter(
-    (p) => p.id !== productId && p.type === source.type && p.category_id !== source.category_id
+  const all = liveCatalogProducts().filter((p) => p.status === "active");
+  const sameCat = all.filter((p) => p.id !== source.id && p.category_id === source.category_id);
+  const sameType = all.filter(
+    (p) => p.id !== source.id && p.type === source.type && p.category_id !== source.category_id
   );
-  const rest = DEMO_PRODUCTS.filter((p) => p.id !== productId && p.type !== source.type);
+  const rest = all.filter((p) => p.id !== source.id && p.type !== source.type);
   return [...sameCat, ...sameType, ...rest]
     .sort((a, b) => b.sold_count - a.sold_count)
     .slice(0, limit);

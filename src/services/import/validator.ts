@@ -23,7 +23,11 @@ import type {
   ImportRecordError,
   CustomerLinkStrategy,
 } from "@/types/import-contract";
-import { bulkFindMappings, loadOrderCatalog } from "./source-mapping";
+import {
+  bulkFindMappings,
+  loadOrderCatalog,
+  resolveImportedOrderLineItem,
+} from "./source-mapping";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DECIMAL_REGEX = /^-?\d+(\.\d+)?$/;
@@ -31,11 +35,6 @@ const DECIMAL_REGEX = /^-?\d+(\.\d+)?$/;
 function isPositiveDecimal(value: string | null | undefined): boolean {
   if (!value || !DECIMAL_REGEX.test(value)) return false;
   return Number(value) >= 0;
-}
-
-function isStrictPositiveDecimal(value: string | null | undefined): boolean {
-  if (!value || !DECIMAL_REGEX.test(value)) return false;
-  return Number(value) > 0;
 }
 
 function isValidDateString(value: string | null | undefined): boolean {
@@ -317,7 +316,7 @@ export function validateProducts(
       }
       if (v.source_id) variantSourceIds.add(v.source_id);
 
-      if (!isStrictPositiveDecimal(v.price)) {
+      if (!isPositiveDecimal(v.price)) {
         errors.push({
           record_index: i,
           source_id: r.source_id,
@@ -522,6 +521,20 @@ export function validateOrders(
         message: `total_price 无效："${r.total_price}"`,
       });
     }
+    if (
+      r.shipping_price !== undefined
+      && r.shipping_price !== null
+      && String(r.shipping_price).trim() !== ""
+      && !isPositiveDecimal(r.shipping_price)
+    ) {
+      errors.push({
+        record_index: i,
+        source_id: r.source_id,
+        code: "VALIDATION_FAILED",
+        field: "shipping_price",
+        message: `shipping_price 无效："${r.shipping_price}"`,
+      });
+    }
     if (!isValidDateString(r.created_at)) {
       errors.push({
         record_index: i,
@@ -542,13 +555,16 @@ export function validateOrders(
     } else {
       for (let j = 0; j < r.line_items.length; j++) {
         const li = r.line_items[j];
-        if (!li.product_source_id) {
+        const hasProductRef = typeof li.product_source_id === "string" && li.product_source_id.trim() !== "";
+        const hasVariantRef = typeof li.variant_source_id === "string" && li.variant_source_id.trim() !== "";
+        const hasSkuRef = typeof li.sku === "string" && li.sku.trim() !== "";
+        if (!hasProductRef && !hasVariantRef && !hasSkuRef) {
           errors.push({
             record_index: i,
             source_id: r.source_id,
             code: "MISSING_REFERENCE",
-            field: `line_items[${j}].product_source_id`,
-            message: `line item #${j} 缺 product_source_id`,
+            field: `line_items[${j}].sku`,
+            message: `line item #${j} 必须提供 product_source_id 或 sku`,
           });
         }
         if (!li.quantity || li.quantity <= 0) {
@@ -599,19 +615,27 @@ export async function validateOrdersWithReferences(
 
   const productSourceIds = new Set<string>();
   const variantSourceIds = new Set<string>();
+  const skus = new Set<string>();
   const customerSourceIds = new Set<string>();
   for (let i = 0; i < envelope.records.length; i++) {
     if (invalidIndices.has(i)) continue;
     const record = envelope.records[i];
     if (record.customer_source_id) customerSourceIds.add(record.customer_source_id);
     for (const item of record.line_items) {
-      if (item.product_source_id) productSourceIds.add(item.product_source_id);
-      if (item.variant_source_id) variantSourceIds.add(item.variant_source_id);
+      if (item.product_source_id) productSourceIds.add(item.product_source_id.trim());
+      if (item.variant_source_id) variantSourceIds.add(item.variant_source_id.trim());
+      if (item.sku && item.sku.trim()) skus.add(item.sku.trim());
     }
   }
 
   const [catalog, customerMappings] = await Promise.all([
-    loadOrderCatalog(envelope.source, envelope.source_store, [...productSourceIds], [...variantSourceIds]),
+    loadOrderCatalog(
+      envelope.source,
+      envelope.source_store,
+      [...productSourceIds],
+      [...variantSourceIds],
+      [...skus],
+    ),
     bulkFindMappings(envelope.source, envelope.source_store, "customer", [...customerSourceIds]),
   ]);
 
@@ -644,23 +668,14 @@ export async function validateOrdersWithReferences(
 
     for (let j = 0; j < record.line_items.length; j++) {
       const item = record.line_items[j];
-      if (item.product_source_id && !catalog.products.has(item.product_source_id)) {
+      const resolved = resolveImportedOrderLineItem(item, catalog);
+      if (!resolved.ok) {
         errors.push({
           record_index: i,
           source_id: record.source_id,
           code: "MISSING_REFERENCE",
-          field: `line_items[${j}].product_source_id`,
-          message: `商品 ${item.product_source_id} 尚未导入`,
-        });
-      }
-      const variant = item.variant_source_id ? catalog.variants.get(item.variant_source_id) : undefined;
-      if (item.variant_source_id && (!variant || variant.productId !== catalog.products.get(item.product_source_id ?? "")?.id)) {
-        errors.push({
-          record_index: i,
-          source_id: record.source_id,
-          code: "MISSING_REFERENCE",
-          field: `line_items[${j}].variant_source_id`,
-          message: `商品缺少匹配的变体 ${item.variant_source_id}`,
+          field: `line_items[${j}].${resolved.field}`,
+          message: resolved.message,
         });
       }
     }

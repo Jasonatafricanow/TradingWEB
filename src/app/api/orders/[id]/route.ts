@@ -47,6 +47,13 @@ export async function PATCH(
       return NextResponse.json({ error: "Only pending orders can be cancelled" }, { status: 409 });
     }
 
+    const { IS_DEMO_MODE } = await import("@/config/constants");
+    if (IS_DEMO_MODE) {
+      const { demoUpdateOrderStatus } = await import("@/lib/demo/commerce");
+      const updated = demoUpdateOrderStatus(id, "cancelled");
+      return NextResponse.json({ data: updated });
+    }
+
     await cancelUnpaidOrder(id, "cancelled by customer");
     const data = await getOrder(id);
     return NextResponse.json({ data });

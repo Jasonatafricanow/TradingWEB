@@ -41,6 +41,11 @@ async function handleBriefing(request: NextRequest) {
       emailDuplicate: !result.created,
     })
   } catch (err) {
+    const { isDemoModeReadOnlyError } = await import("@/lib/errors")
+    if (isDemoModeReadOnlyError(err)) {
+      const { errorResponse } = await import("@/services/auth/auth-middleware")
+      return errorResponse(err)
+    }
     const message = err instanceof Error ? err.message : "Unknown error"
     return NextResponse.json({ error: message }, { status: 500 })
   }

@@ -34,10 +34,13 @@ export async function POST(request: Request) {
     if (!sessionId) {
       throw new ValidationError("缺少 session_id query 参数");
     }
+    const append = url.searchParams.get("append") === "1" || url.searchParams.get("append") === "true";
+    const rawOffset = Number(url.searchParams.get("offset") || "0");
+    const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0;
 
     const body = (await request.json()) as ImportOrdersEnvelope;
     if (IS_DEMO_MODE) {
-      return NextResponse.json(demoReceiveImportOrders(sessionId, body));
+      return NextResponse.json(demoReceiveImportOrders(sessionId, body, { append, offset }));
     }
 
     const sessions = await db
@@ -59,6 +62,7 @@ export async function POST(request: Request) {
           session.customer_link_strategy as CustomerLinkStrategy,
       },
       body,
+      { append, offset },
     );
     return NextResponse.json(result);
   } catch (err) {

@@ -21,7 +21,7 @@ export async function GET(
     const { id } = await params;
     const result = await getVariants(id);
     if (result.error) {
-      return NextResponse.json({ error: API_MESSAGES.variantsLoadFailed, data: [] }, { status: 500 });
+      throw result.error;
     }
     return NextResponse.json(result);
   } catch (err) {

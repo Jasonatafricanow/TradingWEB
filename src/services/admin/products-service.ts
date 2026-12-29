@@ -12,7 +12,8 @@ import {
   transferItems,
 } from '@/storage/database/shared/schema';
 import { IS_DEMO_MODE } from '@/config/constants';
-import { DEMO_PRODUCTS as CATALOG_PRODUCTS } from '@/lib/demo/catalog';
+import { demoProductsByType } from '@/lib/demo/catalog';
+import { demoStore } from '@/lib/demo/commerce';
 import { AppError, ConflictError } from '@/lib/errors';
 import { API_MESSAGES } from '@/lib/api-messages';
 import {
@@ -63,7 +64,10 @@ interface BulkCatalogUpdate {
   };
 }
 
-const MOCK_PRODUCTS: MockProduct[] = CATALOG_PRODUCTS.map((p) => ({ ...p })) as unknown as MockProduct[];
+function getLiveMockProducts(): MockProduct[] {
+  demoStore();
+  return demoProductsByType().map((p) => ({ ...p })) as unknown as MockProduct[];
+}
 
 function normalizeAdminProductRow(row: Record<string, unknown>) {
   const categoryId = row.category_ref_id ? String(row.category_ref_id) : "";
@@ -458,7 +462,7 @@ function normalizePagination(options: AdminProductFilters) {
 
 function queryMockProducts(options: AdminProductFilters) {
   const { page, pageSize, offset } = normalizePagination(options);
-  let data = [...MOCK_PRODUCTS];
+  let data = getLiveMockProducts();
   const viewCounts = calculateMockViewCounts(data);
   const search = options.search?.trim().toLowerCase();
   if (search) {
@@ -651,7 +655,10 @@ export async function listAdminProducts(options: AdminProductFilters = {}): Prom
       error: null,
     };
   } catch (error) {
-    if (IS_DEMO_MODE) return { data: MOCK_PRODUCTS, viewCounts: calculateMockViewCounts(MOCK_PRODUCTS), error: null };
+    if (IS_DEMO_MODE) {
+      const mockRows = getLiveMockProducts();
+      return { data: mockRows, viewCounts: calculateMockViewCounts(mockRows), error: null };
+    }
     return { data: [], error };
   }
 }
@@ -700,8 +707,9 @@ export async function bulkUpdateProductsStatus(ids: string[], status: string) {
   if (uniqueIds.length === 0) return { updated: 0 };
 
   if (IS_DEMO_MODE) {
+    const liveProducts = demoStore().products;
     for (const id of uniqueIds) {
-      const product = MOCK_PRODUCTS.find((p) => p.id === id);
+      const product = liveProducts.find((p) => p.id === id);
       if (product) product.status = status;
     }
     return { updated: uniqueIds.length };
@@ -814,13 +822,14 @@ export async function bulkUpdateProductsCatalog(ids: string[], input: BulkCatalo
   if (uniqueIds.length === 0) return { updated: 0 };
 
   if (IS_DEMO_MODE) {
+    const liveProducts = demoStore().products;
     for (const id of uniqueIds) {
-      const product = MOCK_PRODUCTS.find((p) => p.id === id);
+      const product = liveProducts.find((p) => p.id === id);
       if (!product) continue;
       if (input.category_id !== undefined) product.category_id = input.category_id;
-      if (input.vendor !== undefined) product.vendor = input.vendor;
-      if (input.collection !== undefined) product.collection = input.collection;
-      if (input.tags) product.tags = mergeTags(product.tags, input.tags);
+      if (input.vendor !== undefined) product.vendor = input.vendor || "";
+      if (input.collection !== undefined) product.collection = input.collection || "";
+      if (input.tags) product.tags = mergeTags(product.tags, input.tags) || "";
     }
     return { updated: uniqueIds.length };
   }
@@ -986,8 +995,9 @@ async function assertProductsDeletableAndCleanupWithTx(tx: DbTransaction, ids: s
 
 export async function deleteProduct(id: string) {
   if (IS_DEMO_MODE) {
-    const idx = MOCK_PRODUCTS.findIndex((p) => p.id === id);
-    if (idx !== -1) MOCK_PRODUCTS.splice(idx, 1);
+    const liveProducts = demoStore().products;
+    const idx = liveProducts.findIndex((p) => p.id === id);
+    if (idx !== -1) liveProducts.splice(idx, 1);
     return;
   }
   await db.transaction(async (tx) => {
@@ -1000,9 +1010,10 @@ export async function bulkDeleteProducts(ids: string[]) {
   if (uniqueIds.length === 0) return { deleted: 0 };
 
   if (IS_DEMO_MODE) {
+    const liveProducts = demoStore().products;
     for (const id of uniqueIds) {
-      const idx = MOCK_PRODUCTS.findIndex((p) => p.id === id);
-      if (idx !== -1) MOCK_PRODUCTS.splice(idx, 1);
+      const idx = liveProducts.findIndex((p) => p.id === id);
+      if (idx !== -1) liveProducts.splice(idx, 1);
     }
     return { deleted: uniqueIds.length };
   }

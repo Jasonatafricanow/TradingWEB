@@ -583,6 +583,8 @@ export async function listSupplierInvoices(filters: {
   dateFrom?: string;
   dateTo?: string;
   allowedStoreId?: string | null;
+  offset?: number;
+  limit?: number;
 } = {}) {
   const { IS_DEMO_MODE } = await import("@/config/constants");
   if (IS_DEMO_MODE) return [];
@@ -597,7 +599,7 @@ export async function listSupplierInvoices(filters: {
   if (toDate) conditions.push(lte(supplierInvoices.invoice_date, toDate));
   if (filters.allowedStoreId) conditions.push(eq(posPurchaseOrders.store_id, filters.allowedStoreId));
 
-  const invoices = await db
+  const baseQuery = db
     .select({
       invoice: supplierInvoices,
       supplier_name: suppliers.name,
@@ -610,7 +612,12 @@ export async function listSupplierInvoices(filters: {
     .leftJoin(suppliers, eq(supplierInvoices.supplier_id, suppliers.id))
     .leftJoin(posPurchaseOrders, eq(supplierInvoices.purchase_order_id, posPurchaseOrders.id))
     .where(conditions.length > 0 ? and(...conditions) : undefined)
-    .orderBy(desc(supplierInvoices.created_at));
+    .orderBy(desc(supplierInvoices.created_at), supplierInvoices.id);
+
+  const hasLimit = typeof filters.limit === "number" && Number.isFinite(filters.limit) && filters.limit > 0;
+  const invoices = hasLimit
+    ? await baseQuery.limit(Math.trunc(filters.limit!)).offset(Math.max(0, Math.trunc(filters.offset ?? 0)))
+    : await baseQuery;
 
   const invoiceIds = invoices.map((r) => r.invoice.id);
   const poIds = Array.from(new Set(invoices.map((r) => r.invoice.purchase_order_id)));
@@ -908,6 +915,8 @@ export async function getSupplierReconciliationCsvRows(filters: {
   dateFrom?: string;
   dateTo?: string;
   allowedStoreId?: string | null;
+  offset?: number;
+  limit?: number;
 }) {
   const rows = await listSupplierInvoices(filters);
   return rows.map((inv) => [

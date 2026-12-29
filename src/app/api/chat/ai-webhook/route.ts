@@ -42,6 +42,11 @@ export async function POST(request: NextRequest) {
     })
     return NextResponse.json({ data: result })
   } catch (err) {
+    const { isDemoModeReadOnlyError } = await import("@/lib/errors")
+    if (isDemoModeReadOnlyError(err)) {
+      const { errorResponse } = await import("@/services/auth/auth-middleware")
+      return errorResponse(err)
+    }
     console.error("[chat/ai-webhook] unhandled error:", err)
     return NextResponse.json({ error: API_MESSAGES.internalServerError }, { status: 500 })
   }

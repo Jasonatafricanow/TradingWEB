@@ -1,5 +1,5 @@
-import { csvStream } from "@/lib/csv";
-import { NextRequest, NextResponse } from "next/server";
+import { createCsvResponse } from "@/lib/csv";
+import { NextRequest } from "next/server";
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import { logActionSafely } from "@/services/admin/audit-service";
@@ -69,18 +69,15 @@ export async function GET(request: NextRequest) {
     const headers = ["Email", "Name", "Phone", "WhatsApp", "Total Orders", "Total Spent (USD)", "Last Order At", "Tags", "Tier"];
     const filename = tierWhere[tier] ? `customers-${tier}.csv` : "customers-all.csv";
 
-    await logActionSafely({
-      userId: user.id,
-      action: "customer.export",
-      entityType: "customer",
-      details: { tier: tier || "all", store_id: storeId },
-    });
-
-    return new NextResponse(csvStream(headers, fetchPage), {
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="${filename}"`,
-      },
+    return await createCsvResponse(headers, fetchPage, {
+      filename,
+      onFirstPageReady: () =>
+        logActionSafely({
+          userId: user.id,
+          action: "customer.export",
+          entityType: "customer",
+          details: { tier: tier || "all", store_id: storeId },
+        }),
     });
   } catch (err) {
     return errorResponse(err);

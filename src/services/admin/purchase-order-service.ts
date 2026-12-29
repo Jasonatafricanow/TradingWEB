@@ -1018,13 +1018,10 @@ export async function getSkuInTransitSummary(filters: {
   };
 }
 
-function csvCell(value: unknown): string {
-  const str = String(value ?? "");
-  const sanitized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
-  return `"${sanitized.replace(/"/g, '""')}"`;
-}
-
-export async function exportPurchaseOrdersCsv(options: { poId?: string } & Parameters<typeof listAdminPurchaseOrders>[0] = {}) {
+export async function exportPurchaseOrdersCsv(
+  options: { poId?: string } & Parameters<typeof listAdminPurchaseOrders>[0] = {},
+) {
+  const { createCsvResponse } = await import("@/lib/csv");
   const headers = [
     "PO Number",
     "Status",
@@ -1047,7 +1044,7 @@ export async function exportPurchaseOrdersCsv(options: { poId?: string } & Param
     "Line Total",
   ];
 
-  const appendOrderRows = (
+  const mapOrderRows = (
     po: {
       number: string;
       status: string;
@@ -1076,7 +1073,8 @@ export async function exportPurchaseOrdersCsv(options: { poId?: string } & Param
       line_total?: string | null;
       computed_line_total?: string;
     }>,
-  ) => {
+  ): string[][] => {
+    const out: string[][] = [];
     const activeTransit = ACTIVE_IN_TRANSIT_STATUSES.has(po.status);
     for (const item of items) {
       const remainingQty = item.remaining_qty ?? (
@@ -1089,7 +1087,7 @@ export async function exportPurchaseOrdersCsv(options: { poId?: string } & Param
           ? String(item.line_total)
           : (Number(item.ordered_qty || 0) * Number(item.unit_cost || 0)).toFixed(2)
       );
-      rows.push([
+      out.push([
         po.number,
         po.status,
         po.supplier_name || po.supplier,
@@ -1111,56 +1109,65 @@ export async function exportPurchaseOrdersCsv(options: { poId?: string } & Param
         lineTotal,
       ]);
     }
+    return out;
   };
 
-  const rows: string[][] = [];
-  if (options.poId) {
-    const detail = await getAdminPurchaseOrderDetail(options.poId, options.allowedStoreId ?? null);
-    appendOrderRows(detail.order, detail.items);
-  } else {
-    let page = 1;
-    const pageSize = 100;
-    let total = 0;
-    do {
-      const list = await listAdminPurchaseOrders({ ...options, page, pageSize });
-      total = list.total;
-      if (list.data.length === 0) break;
+  const poPageSize = 100;
+  const fetchPage = async (poOffset: number) => {
+    if (options.poId) {
+      if (poOffset > 0) return { rows: [], nextOffset: null };
+      const detail = await getAdminPurchaseOrderDetail(options.poId, options.allowedStoreId ?? null);
+      return { rows: mapOrderRows(detail.order, detail.items), nextOffset: null };
+    }
+    const page = Math.floor(poOffset / poPageSize) + 1;
+    const list = await listAdminPurchaseOrders({ ...options, page, pageSize: poPageSize });
+    if (list.data.length === 0) {
+      return { rows: [], nextOffset: null };
+    }
 
-      const poIds = list.data.map((po) => po.id);
-      const itemRows = await db
-        .select({
-          item: posPurchaseOrderItems,
-          product_title: products.title,
-          variant_title: productVariants.title,
-          variant_sku: productVariants.sku,
-        })
-        .from(posPurchaseOrderItems)
-        .innerJoin(products, eq(posPurchaseOrderItems.product_id, products.id))
-        .leftJoin(productVariants, eq(posPurchaseOrderItems.variant_id, productVariants.id))
-        .where(inArray(posPurchaseOrderItems.purchase_order_id, poIds));
+    const poIds = list.data.map((po) => po.id);
+    const itemRows = await db
+      .select({
+        item: posPurchaseOrderItems,
+        product_title: products.title,
+        variant_title: productVariants.title,
+        variant_sku: productVariants.sku,
+      })
+      .from(posPurchaseOrderItems)
+      .innerJoin(products, eq(posPurchaseOrderItems.product_id, products.id))
+      .leftJoin(productVariants, eq(posPurchaseOrderItems.variant_id, productVariants.id))
+      .where(inArray(posPurchaseOrderItems.purchase_order_id, poIds));
 
-      const itemsByPo = new Map<string, Array<typeof itemRows[number]["item"] & {
-        product_title: string;
-        variant_title: string | null;
-        variant_sku: string | null;
-      }>>();
-      for (const r of itemRows) {
-        const bucket = itemsByPo.get(r.item.purchase_order_id) ?? [];
-        bucket.push({
-          ...r.item,
-          product_title: r.product_title,
-          variant_title: r.variant_title,
-          variant_sku: r.variant_sku,
-        });
-        itemsByPo.set(r.item.purchase_order_id, bucket);
-      }
+    const itemsByPo = new Map<string, Array<typeof itemRows[number]["item"] & {
+      product_title: string;
+      variant_title: string | null;
+      variant_sku: string | null;
+    }>>();
+    for (const r of itemRows) {
+      const bucket = itemsByPo.get(r.item.purchase_order_id) ?? [];
+      bucket.push({
+        ...r.item,
+        product_title: r.product_title,
+        variant_title: r.variant_title,
+        variant_sku: r.variant_sku,
+      });
+      itemsByPo.set(r.item.purchase_order_id, bucket);
+    }
 
-      for (const po of list.data) {
-        appendOrderRows(po, itemsByPo.get(po.id) ?? []);
-      }
-      page += 1;
-    } while ((page - 1) * pageSize < total);
-  }
+    const pageRows: string[][] = [];
+    for (const po of list.data) {
+      pageRows.push(...mapOrderRows(po, itemsByPo.get(po.id) ?? []));
+    }
+    const consumed = poOffset + list.data.length;
+    return {
+      rows: pageRows,
+      nextOffset: consumed < list.total ? consumed : null,
+    };
+  };
 
-  return "\uFEFF" + [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
+  return createCsvResponse(headers, fetchPage, {
+    filename: `${options.poId ? `po-${options.poId}` : "purchase-orders"}.csv`,
+    bom: true,
+    pageSize: poPageSize,
+  });
 }

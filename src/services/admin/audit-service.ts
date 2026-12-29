@@ -68,6 +68,7 @@ export async function logAction(params: AuditEntry, executor: typeof db | DbTx =
 
 /** For actions already committed elsewhere: never turns a done change into an error. */
 export async function logActionSafely(params: AuditEntry) {
+  if (IS_DEMO_MODE) return;
   try {
     await logAction(params);
   } catch (error) {

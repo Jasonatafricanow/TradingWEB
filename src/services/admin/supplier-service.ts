@@ -63,6 +63,8 @@ export async function listSuppliers(filters: {
   search?: string;
   active?: boolean;
   allowedStoreId?: string | null;
+  offset?: number;
+  limit?: number;
 } = {}) {
   const conditions = [];
   const search = filters.search?.trim();
@@ -82,11 +84,15 @@ export async function listSuppliers(filters: {
     conditions.push(eq(suppliers.is_active, filters.active));
   }
 
-  const rows = await db
+  const baseQuery = db
     .select()
     .from(suppliers)
     .where(conditions.length > 0 ? and(...conditions) : undefined)
-    .orderBy(desc(suppliers.is_active), suppliers.name);
+    .orderBy(desc(suppliers.is_active), suppliers.name, suppliers.id);
+  const hasLimit = typeof filters.limit === "number" && Number.isFinite(filters.limit) && filters.limit > 0;
+  const rows = hasLimit
+    ? await baseQuery.limit(Math.trunc(filters.limit!)).offset(Math.max(0, Math.trunc(filters.offset ?? 0)))
+    : await baseQuery;
 
   if (rows.length === 0) return [];
 

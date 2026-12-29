@@ -11,6 +11,11 @@ export async function POST(request: NextRequest) {
     const result = await runDueScheduledProductPublishes();
     return NextResponse.json({ success: true, ...result });
   } catch (error) {
+    const { isDemoModeReadOnlyError } = await import("@/lib/errors");
+    if (isDemoModeReadOnlyError(error)) {
+      const { errorResponse } = await import("@/services/auth/auth-middleware");
+      return errorResponse(error);
+    }
     return NextResponse.json(
       { error: error instanceof Error ? error.message : API_MESSAGES.productSchedulePublishFailed },
       { status: 500 },

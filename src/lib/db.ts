@@ -1,5 +1,7 @@
 import { drizzle } from 'drizzle-orm/mysql2';
 import mysql from 'mysql2/promise';
+import { resolveIsDemoMode } from '@/config/constants';
+import { DemoModeReadOnlyError } from '@/lib/errors';
 import * as schema from '@/storage/database/shared/schema';
 import type { MySql2Database } from 'drizzle-orm/mysql2';
 
@@ -15,6 +17,9 @@ function getPool(): mysql.Pool {
   if (!poolInstance) {
     const host = process.env.DB_HOST?.trim();
     if (!host) {
+      if (resolveIsDemoMode()) {
+        throw new DemoModeReadOnlyError();
+      }
       throw new Error(
         'Database not configured — set DB_HOST, DB_USER, DB_PASSWORD, DB_NAME in .env.local'
       );

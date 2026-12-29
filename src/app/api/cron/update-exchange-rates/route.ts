@@ -13,6 +13,11 @@ async function handleUpdate(request: NextRequest) {
     const snapshot = await refreshExchangeRates()
     return NextResponse.json({ success: true, data: snapshot })
   } catch (err) {
+    const { isDemoModeReadOnlyError } = await import("@/lib/errors")
+    if (isDemoModeReadOnlyError(err)) {
+      const { errorResponse } = await import("@/services/auth/auth-middleware")
+      return errorResponse(err)
+    }
     const message = err instanceof Error ? err.message : "Exchange rate update failed"
     return NextResponse.json({ success: false, error: message }, { status: 502 })
   }

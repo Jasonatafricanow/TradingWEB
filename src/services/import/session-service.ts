@@ -424,10 +424,19 @@ export async function refreshImportSessionStatus(sessionId: string): Promise<voi
     return;
   }
 
+  const trackedTypes = Array.from(
+    new Set<ImportJobType>([
+      ...expectedJobs,
+      ...jobs
+        .map((j) => j.job_type as ImportJobType)
+        .filter((j) => j !== "validate"),
+    ]),
+  );
+
   const latestByType = new Map<ImportJobType, typeof jobs[number]>();
   for (const job of jobs) {
     const jobType = job.job_type as ImportJobType;
-    if (!expectedJobs.includes(jobType)) continue;
+    if (!trackedTypes.includes(jobType)) continue;
     const current = latestByType.get(jobType);
     if (!current || job.started_at.getTime() > current.started_at.getTime()) {
       latestByType.set(jobType, job);
@@ -435,7 +444,7 @@ export async function refreshImportSessionStatus(sessionId: string): Promise<voi
   }
 
   const hasRunningJob = jobs.some((j) => j.status === "running" || j.status === "pending");
-  const hasAllExpectedJobs = expectedJobs.every((j) => latestByType.has(j));
+  const hasAllExpectedJobs = trackedTypes.every((j) => latestByType.has(j));
   const latestStartedJobs = [...latestByType.values()];
 
   if (hasRunningJob) {
@@ -462,7 +471,7 @@ export async function refreshImportSessionStatus(sessionId: string): Promise<voi
     return;
   }
 
-  const latestExpectedJobs = expectedJobs.map((j) => latestByType.get(j)!);
+  const latestExpectedJobs = trackedTypes.map((j) => latestByType.get(j)!);
   const allCompleted = latestExpectedJobs.every((j) => j.status === "completed");
   await db
     .update(importSessions)

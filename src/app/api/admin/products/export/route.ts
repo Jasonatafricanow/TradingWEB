@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
+import { IS_DEMO_MODE } from "@/config/constants";
 import { db } from "@/lib/db";
 import { productVariants, categories, inventory } from "@/storage/database/shared/schema";
 import { asc, inArray, sql } from "drizzle-orm";
-import { csvStream } from "@/lib/csv";
+import { createCsvResponse } from "@/lib/csv";
 import { buildAdminCatalogWhere, PRODUCT_VIEW_CONDITIONS } from "@/services/admin/products-service";
 
 export async function GET(request: NextRequest) {
@@ -47,9 +48,6 @@ export async function GET(request: NextRequest) {
     }
     const finalWhereSql = extraClauses.length ? ` WHERE ${extraClauses.join(" AND ")}` : "";
 
-    const allCategories = await db.select().from(categories);
-    const catMap = new Map(allCategories.map((c) => [c.id, c.name || ""]));
-
     const headers = [
       "Product_ID",
       "Title",
@@ -76,6 +74,90 @@ export async function GET(request: NextRequest) {
       "Meta_Description_PT",
       "Variants",
     ];
+
+    if (IS_DEMO_MODE) {
+      const { demoStore } = await import("@/lib/demo/commerce");
+      const store = demoStore();
+      let demoProducts = [...store.products];
+      if (categoryFilter && categoryFilter !== "all") {
+        demoProducts = demoProducts.filter((p) => p.category_id === categoryFilter);
+      }
+      if (statusFilter && statusFilter !== "all") {
+        demoProducts = demoProducts.filter((p) => p.status === statusFilter);
+      }
+      if (typeFilter && typeFilter !== "all") {
+        demoProducts = demoProducts.filter((p) => p.type === typeFilter);
+      }
+      if (searchFilter) {
+        const q = searchFilter.trim().toLowerCase();
+        demoProducts = demoProducts.filter((p) =>
+          [p.title, p.title_en, p.title_pt, p.barcode, p.vendor].some((f) => String(f || "").toLowerCase().includes(q)),
+        );
+      }
+      if (explicitIds.length > 0) {
+        const idSet = new Set(explicitIds);
+        demoProducts = demoProducts.filter((p) => idSet.has(p.id));
+      }
+      const fetchDemoPage = async (offset: number, limit: number) =>
+        demoProducts.slice(offset, offset + limit).map((product) => {
+          const vRecords = store.variants.filter((v) => v.product_id === product.id);
+          const variantsStr =
+            vRecords.length === 0
+              ? ""
+              : JSON.stringify(
+                  vRecords.map((v) => ({
+                    id: v.id,
+                    title: v.title || "",
+                    sku: v.sku || "",
+                    barcode: "",
+                    price: v.price,
+                    compare_at_price: "",
+                    cost: "",
+                    stock: Number(v.stock ?? 0),
+                    weight: "",
+                    weight_unit: "kg",
+                    option1: "",
+                    option2: "",
+                    option3: "",
+                    image: "",
+                    is_default: false,
+                  })),
+                );
+          return [
+            product.id,
+            product.title || "",
+            product.title_en || "",
+            product.title_pt || "",
+            product.description || "",
+            product.description_en || "",
+            product.description_pt || "",
+            product.price ?? "",
+            product.compare_at_price || "",
+            product.cost_price || "",
+            product.category_name || "",
+            product.status || "",
+            product.type || "",
+            product.delivery_method || "",
+            product.duration || "",
+            product.barcode || "",
+            product.vendor || "",
+            product.collection || "",
+            product.tags || "",
+            product.meta_title || "",
+            "",
+            product.meta_description || "",
+            "",
+            variantsStr,
+          ];
+        });
+      return await createCsvResponse(headers, fetchDemoPage, {
+        filename: "products-export.csv",
+        bom: true,
+      });
+    }
+
+    const allCategories = await db.select().from(categories);
+    const catMap = new Map(allCategories.map((c) => [c.id, c.name || ""]));
 
     // Filters run in SQL and variants/stock load once per page, not per product.
     const fetchPage = async (offset: number, limit: number) => {
@@ -150,11 +232,9 @@ export async function GET(request: NextRequest) {
       });
     };
 
-    return new NextResponse(csvStream(headers, fetchPage, { bom: true }), {
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="products-export.csv"',
-      },
+    return await createCsvResponse(headers, fetchPage, {
+      filename: "products-export.csv",
+      bom: true,
     });
   } catch (err) {
     return errorResponse(err);

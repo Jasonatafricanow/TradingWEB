@@ -16,6 +16,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "path is required" }, { status: 400 })
     }
 
+    const { IS_DEMO_MODE } = await import("@/config/constants")
+    if (IS_DEMO_MODE) {
+      return NextResponse.json({ success: true })
+    }
+
     // Fire-and-forget: 不阻塞用户体验
     await recordWhatsAppClick({
       path,

@@ -1,5 +1,5 @@
-import { NextRequest, NextResponse } from "next/server";
-import { csvStream } from "@/lib/csv";
+import { NextRequest } from "next/server";
+import { createCsvResponse } from "@/lib/csv";
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import {
@@ -72,37 +72,7 @@ export async function GET(request: NextRequest) {
     const to = params.get("to") || undefined;
     const search = params.get("search") || undefined;
 
-    const result = await listTransactions(
-      params.get("product_id") || undefined,
-      undefined,
-      {
-        warehouseId: scoped.warehouseId,
-        storeId: scoped.storeId,
-        unattributedOnly: allowedStoreId ? false : unattributedOnly,
-        type,
-        referenceType,
-        from,
-        to,
-        search,
-      },
-      10000,
-    );
-    if (result.error) throw result.error;
-
-    const rows = (result.data || []) as TxExportRow[];
-
-    await logActionSafely({
-      userId: user.id,
-      action: "inventory.transactions_export",
-      entityType: "inventory_transactions",
-      details: {
-        type: type || "all",
-        from: from || null,
-        to: to || null,
-        count: rows.length,
-        store_id: allowedStoreId,
-      },
-    });
+    const productId = params.get("product_id") || undefined;
 
     const mapRow = (row: TxExportRow): unknown[] => {
       const ts = row.created_at instanceof Date
@@ -126,15 +96,44 @@ export async function GET(request: NextRequest) {
       ];
     };
 
-    const fetchPage = async (offset: number, limit: number) =>
-      rows.slice(offset, offset + limit).map(mapRow);
+    const fetchPage = async (offset: number, limit: number) => {
+      const result = await listTransactions(
+        productId,
+        undefined,
+        {
+          warehouseId: scoped.warehouseId,
+          storeId: scoped.storeId,
+          unattributedOnly: allowedStoreId ? false : unattributedOnly,
+          type,
+          referenceType,
+          from,
+          to,
+          search,
+          offset,
+          limit,
+        },
+        limit,
+      );
+      if (result.error) throw result.error;
+      return ((result.data || []) as TxExportRow[]).map(mapRow);
+    };
 
-    return new NextResponse(csvStream(TX_EXPORT_HEADERS, fetchPage, { bom: true }), {
-      status: 200,
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="inventory-movements.csv"',
-      },
+    return await createCsvResponse(TX_EXPORT_HEADERS, fetchPage, {
+      filename: "inventory-movements.csv",
+      bom: true,
+      onFirstPageReady: (firstPageCount) =>
+        logActionSafely({
+          userId: user.id,
+          action: "inventory.transactions_export",
+          entityType: "inventory_transactions",
+          details: {
+            type: type || "all",
+            from: from || null,
+            to: to || null,
+            first_page_count: firstPageCount,
+            store_id: allowedStoreId,
+          },
+        }),
     });
   } catch (err) {
     return errorResponse(err);

@@ -70,3 +70,26 @@ export class ForbiddenError extends AppError {
     this.name = "ForbiddenError";
   }
 }
+
+export class DemoModeReadOnlyError extends AppError {
+  constructor(
+    message = "This operation requires a configured MySQL database and is read-only in Demo Mode.",
+    details: unknown = null,
+  ) {
+    super(message, 501, "DEMO_MODE_READ_ONLY", { retryable: false, details });
+    this.name = "DemoModeReadOnlyError";
+  }
+}
+
+export function isDemoModeReadOnlyError(err: unknown): err is DemoModeReadOnlyError {
+  if (err instanceof DemoModeReadOnlyError) return true;
+  if (err instanceof AppError) {
+    return err.status === 501 && err.code === "DEMO_MODE_READ_ONLY";
+  }
+  return (
+    typeof err === "object"
+    && err !== null
+    && (err as { status?: unknown }).status === 501
+    && (err as { code?: unknown }).code === "DEMO_MODE_READ_ONLY"
+  );
+}

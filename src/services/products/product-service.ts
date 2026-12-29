@@ -3,7 +3,7 @@
  * 演示模式下读取 src/lib/demo/catalog 的统一目录，与后台共用同一数据源。
  */
 import { IS_DEMO_MODE } from '@/config/constants';
-import { DEMO_PRODUCTS as CATALOG_PRODUCTS, demoProduct } from '@/lib/demo/catalog';
+import { demoProduct, demoProductsByType } from '@/lib/demo/catalog';
 import { maybePublishDueProducts } from '@/services/admin/product-lifecycle-service';
 import { resolveUrlRedirect } from '@/services/admin/redirect-service';
 
@@ -61,8 +61,7 @@ export async function listActiveProducts(options?: { type?: string; category?: s
     : undefined;
   // ═══════ DEMO MODE ═══════
   if (IS_DEMO_MODE) {
-    let data: typeof CATALOG_PRODUCTS = [...CATALOG_PRODUCTS];
-    if (options?.type) data = data.filter((p) => p.type === options.type);
+    let data = demoProductsByType(options?.type).filter((p) => p.status === 'active');
     if (options?.category) data = data.filter((p) => p.category_id === options.category);
     const score = (p: (typeof data)[number]) => p.rating * Math.log10(p.sold_count + 10);
     if (options?.sort === 'popular') {
@@ -176,11 +175,11 @@ export async function resolveStorefrontProduct(idOrSlug: string): Promise<Storef
 
   if (IS_DEMO_MODE) {
     const demo = demoProduct(lookup);
-    if (!demo) return { kind: "not_found" };
+    if (!demo || demo.status !== "active") return { kind: "not_found" };
     return {
       kind: "ok",
       product: sanitizePublicProduct(demo as unknown as Record<string, unknown>),
-      canonicalPath: `/products/${lookup}`,
+      canonicalPath: `/products/${demo.slug || demo.id}`,
     };
   }
 

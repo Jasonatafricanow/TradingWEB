@@ -31,8 +31,8 @@ function tooManyAttemptsResponse(resetAt: number) {
 
 export async function POST(request: NextRequest) {
   try {
-    // production 缺 DB_HOST → fail-closed，拒绝签发 demo token（明确配置错误）
-    if (process.env.NODE_ENV === "production" && (!process.env.DB_HOST || process.env.DB_HOST.trim() === "")) {
+    // production 缺 DB_HOST → fail-closed，拒绝签发 demo token（明确配置错误；显式 TRADINGWEB_DEMO_MODE 除外）
+    if (!IS_DEMO_MODE && process.env.NODE_ENV === "production" && (!process.env.DB_HOST || process.env.DB_HOST.trim() === "")) {
       return NextResponse.json(
         { error: "Server is not configured (missing DB_HOST in production)" },
         { status: 503 },

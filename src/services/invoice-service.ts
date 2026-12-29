@@ -1,9 +1,34 @@
 import { db } from '@/lib/db';
 import { eq } from 'drizzle-orm';
 import { orders, orderItems } from '@/storage/database/shared/schema';
+import { IS_DEMO_MODE } from '@/config/constants';
 import { escapeHtml } from '@/lib/html';
 
 export async function generateInvoiceHtml(orderId: string): Promise<string> {
+  if (IS_DEMO_MODE) {
+    const { demoGetOrder } = await import('@/lib/demo/commerce');
+    const demoOrd = demoGetOrder(orderId);
+    if (!demoOrd) throw new Error('Order not found');
+    const demoItemsHtml = (demoOrd.order_items || [])
+      .map(
+        (item) => `
+      <tr>
+        <td style="padding:8px;border-bottom:1px solid #eee">${escapeHtml(item.product_title)}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;text-align:center">${escapeHtml(item.quantity)}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;text-align:right">$${parseFloat(item.unit_price).toFixed(2)}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;text-align:right">$${parseFloat(item.subtotal).toFixed(2)}</td>
+      </tr>`,
+      )
+      .join('');
+    return `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><title>Invoice - ${escapeHtml(demoOrd.order_no)}</title></head><body>
+  <h1>INVOICE</h1><p>${escapeHtml(demoOrd.order_no)}</p>
+  <p><strong>Bill To:</strong> ${escapeHtml(demoOrd.buyer_name || demoOrd.buyer_email || 'N/A')}</p>
+  <p><strong>Status:</strong> ${escapeHtml(demoOrd.status)}</p>
+  <table><thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Subtotal</th></tr></thead><tbody>${demoItemsHtml}</tbody></table>
+  <div><strong>Total: $${parseFloat(demoOrd.total_amount || '0').toFixed(2)}</strong></div>
+</body></html>`;
+  }
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
   if (!order) throw new Error('Order not found');
 

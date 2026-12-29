@@ -1,5 +1,5 @@
-import { NextRequest, NextResponse } from "next/server";
-import { csvStream } from "@/lib/csv";
+import { NextRequest } from "next/server";
+import { createCsvResponse } from "@/lib/csv";
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import { assertInventoryLocationInStoreScope, listInventory } from "@/services/admin/inventory-service";
@@ -57,47 +57,6 @@ export async function GET(request: NextRequest) {
       allowedStoreId,
     );
 
-    const result = await listInventory({
-      storeId: scoped.storeId,
-      warehouseId: scoped.warehouseId,
-    });
-    if (result.error) throw result.error;
-
-    let rows = (result.data || []) as unknown as InventoryExportItem[];
-    if (lowStockOnly) {
-      rows = rows.filter((item) => Number(item.stock) <= Number(item.low_stock_threshold));
-    }
-    if (search) {
-      rows = rows.filter((item) => {
-        const hay = [
-          item.products?.title,
-          item.products?.title_en,
-          item.variants?.title,
-          item.variants?.sku,
-          item.variants?.barcode,
-          item.stores?.name,
-          item.warehouses?.name,
-          item.location_label,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        return hay.includes(search);
-      });
-    }
-
-    await logActionSafely({
-      userId: user.id,
-      action: "inventory.export",
-      entityType: "inventory",
-      details: {
-        location,
-        low_stock_only: lowStockOnly,
-        count: rows.length,
-        store_id: allowedStoreId,
-      },
-    });
-
     const mapRow = (item: InventoryExportItem): unknown[] => {
       const stock = Number(item.stock || 0);
       const threshold = Number(item.low_stock_threshold || 0);
@@ -120,14 +79,35 @@ export async function GET(request: NextRequest) {
       ];
     };
 
-    const fetchPage = async (offset: number, limit: number) =>
-      rows.slice(offset, offset + limit).map(mapRow);
+    const fetchPage = async (offset: number, limit: number) => {
+      const result = await listInventory({
+        storeId: scoped.storeId,
+        warehouseId: scoped.warehouseId,
+        lowStockOnly,
+        search: search || undefined,
+        offset,
+        limit,
+      });
+      if (result.error) throw result.error;
+      const pageItems = (result.data || []) as unknown as InventoryExportItem[];
+      return pageItems.map(mapRow);
+    };
 
-    return new NextResponse(csvStream(INVENTORY_EXPORT_HEADERS, fetchPage, { bom: true }), {
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="inventory-export.csv"`,
-      },
+    return await createCsvResponse(INVENTORY_EXPORT_HEADERS, fetchPage, {
+      filename: "inventory-export.csv",
+      bom: true,
+      onFirstPageReady: (firstPageCount) =>
+        logActionSafely({
+          userId: user.id,
+          action: "inventory.export",
+          entityType: "inventory",
+          details: {
+            location,
+            low_stock_only: lowStockOnly,
+            first_page_count: firstPageCount,
+            store_id: allowedStoreId,
+          },
+        }),
     });
   } catch (err) {
     return errorResponse(err);

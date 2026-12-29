@@ -23,7 +23,12 @@ export async function POST(request: NextRequest) {
       else summary.queued += 1;
     }
     return NextResponse.json({ data: summary });
-  } catch {
+  } catch (err) {
+    const { isDemoModeReadOnlyError } = await import("@/lib/errors");
+    if (isDemoModeReadOnlyError(err)) {
+      const { errorResponse } = await import("@/services/auth/auth-middleware");
+      return errorResponse(err);
+    }
     return NextResponse.json({ error: API_MESSAGES.emailOutboxFailed }, { status: 503 });
   }
 }

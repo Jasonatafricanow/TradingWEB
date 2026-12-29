@@ -1,3 +1,5 @@
+import { IS_DEMO_MODE } from "@/config/constants";
+import { DemoModeReadOnlyError } from "@/lib/errors";
 import { requireUser, type AuthenticatedUser } from "@/services/auth/auth-middleware";
 import { PosApiError } from "@/services/admin/pos-errors";
 
@@ -13,6 +15,11 @@ export async function requirePosAccountUser(
   allowedRoles: ReadonlySet<string> = POS_ACCOUNT_ROLES,
 ): Promise<AuthenticatedUser & { staffId: string; role: string }> {
   const user = await requireUser(request);
+  if (IS_DEMO_MODE && user.id === "demo-admin-001" && user.role && allowedRoles.has(user.role)) {
+    throw new DemoModeReadOnlyError(
+      "POS terminal operations require a live MySQL database and are disabled in Demo Mode.",
+    );
+  }
   if (!user.staffId || !user.role || !allowedRoles.has(user.role)) {
     throw new PosApiError("FORBIDDEN", "Insufficient permissions", 403);
   }

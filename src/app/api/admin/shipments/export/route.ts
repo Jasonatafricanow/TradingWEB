@@ -1,5 +1,5 @@
-import { NextRequest, NextResponse } from "next/server";
-import { csvStream } from "@/lib/csv";
+import { NextRequest } from "next/server";
+import { createCsvResponse } from "@/lib/csv";
 import { requireUser, requireStaffRole, errorResponse } from "@/services/auth/auth-middleware";
 import { resolveStaffStoreScope } from "@/services/admin/staff-store-scope";
 import { listShipments } from "@/services/admin/shipment-service";
@@ -48,23 +48,15 @@ export async function GET(request: NextRequest) {
     const allowedStoreId = await resolveStaffStoreScope(user);
     const statusFilter = request.nextUrl.searchParams.get("status") || "all";
 
-    const result = await listShipments(allowedStoreId);
-    if (result.error) throw result.error;
-
-    let rows = (result.data || []) as unknown as ShipmentRow[];
-    if (statusFilter !== "all") {
-      rows = rows.filter((s) => s.status === statusFilter);
-    }
-
-    await logActionSafely({
-      userId: user.id,
-      action: "shipment.export",
-      entityType: "shipment",
-      details: { status: statusFilter, count: rows.length, store_id: allowedStoreId },
-    });
-
-    const fetchPage = async (offset: number, limit: number) =>
-      rows.slice(offset, offset + limit).map((s) => [
+    const fetchPage = async (offset: number, limit: number) => {
+      const result = await listShipments(allowedStoreId, {
+        status: statusFilter,
+        offset,
+        limit,
+      });
+      if (result.error) throw result.error;
+      const rows = (result.data || []) as unknown as ShipmentRow[];
+      return rows.map((s) => [
         s.id,
         s.order?.order_no || s.orders?.order_no || "",
         s.order_id,
@@ -77,12 +69,18 @@ export async function GET(request: NextRequest) {
         fmtIso(s.delivered_at),
         fmtIso(s.created_at),
       ]);
+    };
 
-    return new NextResponse(csvStream(SHIPMENT_HEADERS, fetchPage, { bom: true }), {
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="shipments-export.csv"`,
-      },
+    return await createCsvResponse(SHIPMENT_HEADERS, fetchPage, {
+      filename: "shipments-export.csv",
+      bom: true,
+      onFirstPageReady: (firstPageCount) =>
+        logActionSafely({
+          userId: user.id,
+          action: "shipment.export",
+          entityType: "shipment",
+          details: { status: statusFilter, first_page_count: firstPageCount, store_id: allowedStoreId },
+        }),
     });
   } catch (err) {
     return errorResponse(err);

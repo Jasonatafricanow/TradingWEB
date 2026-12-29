@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { API_MESSAGES } from "@/lib/api-messages";
-import { DEMO_CATEGORIES, DEMO_PRODUCTS } from "@/lib/demo/catalog";
+import { DEMO_CATEGORIES, type DemoProduct, type DemoVariant } from "@/lib/demo/catalog";
+import { DEMO_USER_ID, demoStore, type DemoOrder, type DemoOrderItem } from "@/lib/demo/commerce";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import {
   validateCustomers,
@@ -63,19 +64,76 @@ interface DemoSupplierQuoteRow {
   notes: string | null;
 }
 
-const demoProductOverrides = new Map<string, Record<string, unknown>>();
-const demoProductImages = new Map<string, DemoImageRow[]>();
-const demoProductQuotes = new Map<string, DemoSupplierQuoteRow[]>();
+interface DemoImportSessionRecord {
+  id: string;
+  source: ImportSource;
+  source_store: string;
+  status: ImportSessionStatus;
+  expected_jobs: ImportJobType[];
+  customer_link_strategy: CustomerLinkStrategy;
+  started_at: string;
+  finished_at: string | null;
+  jobs: ImportJobSummary[];
+}
+
+interface DemoStoredOrder {
+  orderId: string;
+  total: number;
+  paid: boolean;
+  currency: string;
+}
+
+interface DemoMappedProduct {
+  id: string;
+  type: "service" | "virtual" | "physical";
+  title: string;
+}
+
+interface DemoMappedVariant {
+  id: string;
+  productId: string;
+  productType: "service" | "virtual" | "physical";
+  sku: string | null;
+  title: string;
+}
+
+interface DemoStoreMappings {
+  products: Record<string, DemoMappedProduct>;
+  variants: Record<string, DemoMappedVariant>;
+  customers: Record<string, string>;
+  orders: Record<string, DemoStoredOrder>;
+  orderItems: Record<string, string>;
+}
+
+interface DemoAdminRuntimeSlice {
+  productImages: Record<string, DemoImageRow[]>;
+  productQuotes: Record<string, DemoSupplierQuoteRow[]>;
+  importSessions: Record<string, DemoImportSessionRecord>;
+  importMappingsByStore: Record<string, DemoStoreMappings>;
+}
+
+interface DemoImportBatchOptions {
+  append?: boolean;
+  offset?: number;
+}
+
+function getRuntimeState(): DemoAdminRuntimeSlice {
+  const store = demoStore();
+  const raw = store.adminRuntime;
+  if (!raw.productImages) raw.productImages = {};
+  if (!raw.productQuotes) raw.productQuotes = {};
+  if (!raw.importSessions) raw.importSessions = {};
+  if (!raw.importMappingsByStore) raw.importMappingsByStore = {};
+  return raw as unknown as DemoAdminRuntimeSlice;
+}
 
 export function demoGetAdminProductDetail(productId: string): Record<string, unknown> | null {
-  const base = DEMO_PRODUCTS.find((p) => p.id === productId);
-  const override = demoProductOverrides.get(productId);
-  if (!base && !override) return null;
-  const merged: Record<string, unknown> = { ...(base ?? {}), ...(override ?? {}) };
-  const catId = String(merged.category_id ?? "");
-  const cat = DEMO_CATEGORIES.find((c) => c.id === catId) ?? null;
+  const store = demoStore();
+  const found = store.products.find((p) => p.id === productId);
+  if (!found) return null;
+  const cat = DEMO_CATEGORIES.find((c) => c.id === found.category_id) ?? found.categories ?? null;
   return {
-    ...merged,
+    ...found,
     categories: cat
       ? { id: cat.id, name: cat.name, name_en: cat.name_en, type: cat.type }
       : null,
@@ -83,8 +141,11 @@ export function demoGetAdminProductDetail(productId: string): Record<string, unk
 }
 
 export function demoUpdateAdminProduct(productId: string, body: Record<string, unknown>) {
-  const existing = demoGetAdminProductDetail(productId);
-  if (!existing) throw new NotFoundError(API_MESSAGES.productNotFound);
+  const store = demoStore();
+  const idx = store.products.findIndex((p) => p.id === productId);
+  if (idx === -1) throw new NotFoundError(API_MESSAGES.productNotFound);
+
+  const current = store.products[idx];
   const patch: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(body)) {
     if (
@@ -100,20 +161,31 @@ export function demoUpdateAdminProduct(productId: string, body: Record<string, u
     }
     patch[k] = v;
   }
-  const next = { ...existing, ...patch };
-  demoProductOverrides.set(productId, next);
+
+  const nextCategoryId = patch.category_id ? String(patch.category_id) : current.category_id;
+  const matchedCat = DEMO_CATEGORIES.find((c) => c.id === nextCategoryId) ?? current.categories;
+  const updated: DemoProduct = {
+    ...current,
+    ...(patch as Partial<DemoProduct>),
+    category_id: nextCategoryId,
+    category_name: matchedCat.name,
+    categories: matchedCat,
+  };
+  store.products[idx] = updated;
+
   return {
     data: demoGetAdminProductDetail(productId),
-    variants: [],
+    variants: store.variants.filter((v) => v.product_id === productId),
     changes: [],
     inventory_adjustments: [],
   };
 }
 
 export function demoListProductImages(productId: string): DemoImageRow[] {
-  const saved = demoProductImages.get(productId);
+  const runtime = getRuntimeState();
+  const saved = runtime.productImages[productId];
   if (saved) return saved;
-  const base = DEMO_PRODUCTS.find((p) => p.id === productId);
+  const base = demoStore().products.find((p) => p.id === productId);
   if (!base) return [];
   return (base.gallery || []).map((url, idx) => ({
     id: `demo-img-${productId}-${idx + 1}`,
@@ -139,7 +211,9 @@ export function demoSaveProductImages(
     mirror_status?: string | null;
   }>,
 ): DemoImageRow[] | null {
-  if (!demoGetAdminProductDetail(productId)) return null;
+  const store = demoStore();
+  const product = store.products.find((p) => p.id === productId);
+  if (!product) return null;
   const rows: DemoImageRow[] = [];
   for (let i = 0; i < images.length; i++) {
     const src = String(images[i]?.src ?? "").trim();
@@ -155,14 +229,18 @@ export function demoSaveProductImages(
       mirror_status: String(images[i]?.mirror_status || "skipped"),
     });
   }
-  demoProductImages.set(productId, rows);
+  getRuntimeState().productImages[productId] = rows;
+  if (rows.length > 0) {
+    product.image_key = rows[0].src;
+    product.gallery = rows.map((r) => r.src);
+  }
   return rows;
 }
 
 export function demoListProductSupplierQuotes(productId: string, variantId?: string | null) {
   const prod = demoGetAdminProductDetail(productId);
   if (!prod) throw new NotFoundError(API_MESSAGES.productNotFound);
-  const all = demoProductQuotes.get(productId) ?? [];
+  const all = getRuntimeState().productQuotes[productId] ?? [];
   const quotes = variantId === undefined
     ? all
     : all.filter((q) => (variantId === null ? q.variant_id === null : q.variant_id === variantId));
@@ -187,7 +265,8 @@ export function demoUpsertProductSupplierQuote(productId: string, body: Record<s
     throw new ValidationError(API_MESSAGES.supplierSkuInvalidPrice);
   }
   const baseUnit = Number((unitPrice / packSize).toFixed(4));
-  const list = [...(demoProductQuotes.get(productId) ?? [])];
+  const runtime = getRuntimeState();
+  const list = [...(runtime.productQuotes[productId] ?? [])];
   const isPreferred = Boolean(body.is_preferred);
   const variantId = body.variant_id ? String(body.variant_id) : null;
   if (isPreferred) {
@@ -222,7 +301,7 @@ export function demoUpsertProductSupplierQuote(productId: string, body: Record<s
     notes: body.notes ? String(body.notes) : null,
   };
   list.push(row);
-  demoProductQuotes.set(productId, list);
+  runtime.productQuotes[productId] = list;
   return row;
 }
 
@@ -231,7 +310,7 @@ export function demoSetPreferredSupplierQuote(
   quoteId: string,
   body: Record<string, unknown>,
 ) {
-  const list = demoProductQuotes.get(productId) ?? [];
+  const list = getRuntimeState().productQuotes[productId] ?? [];
   const target = list.find((q) => q.id === quoteId);
   if (!target) throw new NotFoundError(API_MESSAGES.supplierSkuNotFound);
   if (body.is_preferred === true) {
@@ -244,7 +323,7 @@ export function demoSetPreferredSupplierQuote(
 }
 
 // ---------------------------------------------------------------------------
-// Demo Mode Stateful Import Session Store (for ShopifyDataBridge <-> TradingWEB E2E)
+// Demo Mode Unified Import Session Store (inside globalThis.__globaltradeDemoStore)
 // ---------------------------------------------------------------------------
 const ALLOWED_STRATEGIES: readonly CustomerLinkStrategy[] = [
   "auto_create_user",
@@ -260,46 +339,19 @@ const ALLOWED_JOB_TYPES = new Set<ImportJobType>([
   "validate",
 ]);
 
-interface DemoImportSessionRecord {
-  id: string;
-  source: ImportSource;
-  source_store: string;
-  status: ImportSessionStatus;
-  expected_jobs: ImportJobType[];
-  customer_link_strategy: CustomerLinkStrategy;
-  started_at: string;
-  finished_at: string | null;
-  jobs: ImportJobSummary[];
-}
-
-interface DemoStoredOrder {
-  total: number;
-  paid: boolean;
-  currency: string;
-}
-
-const demoImportSessions = new Map<string, DemoImportSessionRecord>();
-const demoMappingsByStore = new Map<
-  string,
-  {
-    products: Set<string>;
-    variants: Set<string>;
-    customers: Set<string>;
-    orders: Map<string, DemoStoredOrder>;
-  }
->();
-
-function getStoreMappings(source: string, sourceStore: string) {
+function getStoreMappings(source: string, sourceStore: string): DemoStoreMappings {
+  const runtime = getRuntimeState();
   const key = `${source}::${sourceStore}`;
-  let entry = demoMappingsByStore.get(key);
+  let entry = runtime.importMappingsByStore[key];
   if (!entry) {
     entry = {
-      products: new Set(),
-      variants: new Set(),
-      customers: new Set(),
-      orders: new Map(),
+      products: {},
+      variants: {},
+      customers: {},
+      orders: {},
+      orderItems: {},
     };
-    demoMappingsByStore.set(key, entry);
+    runtime.importMappingsByStore[key] = entry;
   }
   return entry;
 }
@@ -329,10 +381,12 @@ function buildDemoSessionDetail(rec: DemoImportSessionRecord): ImportSessionDeta
   });
   const missingJobs = expected.filter((j) => !latestByType.has(j));
   const storeMap = getStoreMappings(rec.source, rec.source_store);
+
+  const storedOrders = Object.values(storeMap.orders);
   let orderTotalAmount = 0;
   let orderPaidAmount = 0;
   const currencies = new Set<string>();
-  for (const ord of storeMap.orders.values()) {
+  for (const ord of storedOrders) {
     orderTotalAmount += ord.total;
     if (ord.paid) orderPaidAmount += ord.total;
     if (ord.currency) currencies.add(ord.currency);
@@ -349,10 +403,11 @@ function buildDemoSessionDetail(rec: DemoImportSessionRecord): ImportSessionDeta
   }
   const hasIncomplete = jobRecs.some((j) => j.expected && j.status !== "completed");
   const mappings = [
-    { source_type: "customer", local_table: "users", count: storeMap.customers.size },
-    { source_type: "order", local_table: "orders", count: storeMap.orders.size },
-    { source_type: "product", local_table: "products", count: storeMap.products.size },
-    { source_type: "variant", local_table: "product_variants", count: storeMap.variants.size },
+    { source_type: "customer", local_table: "users", count: Object.keys(storeMap.customers).length },
+    { source_type: "order", local_table: "orders", count: storedOrders.length },
+    { source_type: "order_item", local_table: "order_items", count: Object.keys(storeMap.orderItems).length },
+    { source_type: "product", local_table: "products", count: Object.keys(storeMap.products).length },
+    { source_type: "variant", local_table: "product_variants", count: Object.keys(storeMap.variants).length },
   ].filter((m) => m.count > 0);
 
   return {
@@ -370,13 +425,15 @@ function buildDemoSessionDetail(rec: DemoImportSessionRecord): ImportSessionDeta
       jobs: jobRecs,
       mappings,
       order_totals: {
-        count: storeMap.orders.size,
+        count: storedOrders.length,
         total_amount: Number(orderTotalAmount.toFixed(2)),
         paid_amount: Number(orderPaidAmount.toFixed(2)),
         currency: currencies.size > 0 ? [...currencies].sort()[0] : null,
         currency_count: currencies.size,
       },
-      errors_by_code: [...errorCounts.entries()].map(([code, count]) => ({ code, count })),
+      errors_by_code: [...errorCounts.entries()]
+        .map(([code, count]) => ({ code, count }))
+        .sort((a, b) => b.count - a.count),
       total_errors: totalErrors,
       completed: !hasIncomplete && missingJobs.length === 0 && totalErrors === 0,
     },
@@ -404,7 +461,7 @@ export function demoCreateImportSession(
 
   const id = randomUUID();
   const startedAt = new Date().toISOString();
-  demoImportSessions.set(id, {
+  getRuntimeState().importSessions[id] = {
     id,
     source: input.source,
     source_store: input.source_store,
@@ -414,7 +471,7 @@ export function demoCreateImportSession(
     started_at: startedAt,
     finished_at: null,
     jobs: [],
-  });
+  };
   return { session_id: id, created_at: startedAt };
 }
 
@@ -430,7 +487,7 @@ export function demoListImportSessions(filters: {
     Number.isFinite(filters.pageSize) && filters.pageSize && filters.pageSize > 0
       ? Math.min(100, Math.floor(filters.pageSize))
       : 20;
-  let all = [...demoImportSessions.values()].reverse();
+  let all = Object.values(getRuntimeState().importSessions).reverse();
   if (filters.source) all = all.filter((s) => s.source === filters.source);
   if (filters.source_store) all = all.filter((s) => s.source_store === filters.source_store);
   if (filters.status) all = all.filter((s) => s.status === filters.status);
@@ -440,7 +497,7 @@ export function demoListImportSessions(filters: {
 }
 
 export function demoGetImportSessionDetail(id: string): ImportSessionDetail {
-  const rec = demoImportSessions.get(id);
+  const rec = getRuntimeState().importSessions[id];
   if (!rec) throw new NotFoundError(`import session not found: ${id}`);
   return buildDemoSessionDetail(rec);
 }
@@ -448,26 +505,58 @@ export function demoGetImportSessionDetail(id: string): ImportSessionDetail {
 function finalizeDemoJob(
   rec: DemoImportSessionRecord,
   jobType: ImportJobType,
-  total: number,
-  errors: ImportRecordError[],
+  batchTotal: number,
+  rawBatchErrors: ImportRecordError[],
+  batchOptions: DemoImportBatchOptions = {},
 ): ImportBatchResult {
-  const failedIdx = new Set(errors.filter((e) => e.record_index >= 0).map((e) => e.record_index));
-  const invalidPayload = errors.some((e) => e.record_index < 0);
-  const failed = invalidPayload ? total : failedIdx.size;
-  const success = Math.max(0, total - failed);
-  const jobStatus: ImportJobStatus = failed === 0 && !invalidPayload ? "completed" : "failed";
-  rec.jobs.push({
-    id: randomUUID(),
-    job_type: jobType,
-    status: jobStatus,
-    total_rows: total,
-    success_rows: success,
-    failed_rows: failed,
-    errors,
-  });
+  if (!rec.expected_jobs.includes(jobType)) {
+    rec.expected_jobs.push(jobType);
+  }
+  const offset = Math.max(0, Math.trunc(batchOptions.offset ?? 0));
+  const shiftedErrors = rawBatchErrors.map((err) => ({
+    ...err,
+    record_index: err.record_index >= 0 ? err.record_index + offset : err.record_index,
+  }));
+
+  const failedIdx = new Set(shiftedErrors.filter((e) => e.record_index >= 0).map((e) => e.record_index));
+  const invalidPayload = shiftedErrors.some((e) => e.record_index < 0);
+  const batchFailed = invalidPayload ? batchTotal : failedIdx.size;
+  const batchSuccess = Math.max(0, batchTotal - batchFailed);
+
+  let targetJob: ImportJobSummary | undefined;
+  if (batchOptions.append) {
+    for (let i = rec.jobs.length - 1; i >= 0; i--) {
+      if (rec.jobs[i].job_type === jobType) {
+        targetJob = rec.jobs[i];
+        break;
+      }
+    }
+  }
+
+  if (targetJob) {
+    targetJob.total_rows += batchTotal;
+    targetJob.success_rows += batchSuccess;
+    targetJob.failed_rows += batchFailed;
+    targetJob.errors = [...(targetJob.errors ?? []), ...shiftedErrors];
+    targetJob.status = targetJob.failed_rows === 0 && !invalidPayload ? "completed" : "failed";
+  } else {
+    const jobStatus: ImportJobStatus = batchFailed === 0 && !invalidPayload ? "completed" : "failed";
+    rec.jobs.push({
+      id: randomUUID(),
+      job_type: jobType,
+      status: jobStatus,
+      total_rows: batchTotal,
+      success_rows: batchSuccess,
+      failed_rows: batchFailed,
+      errors: shiftedErrors,
+    });
+  }
 
   const expected = rec.expected_jobs.filter((j) => j !== "validate");
-  const doneTypes = new Map(rec.jobs.map((j) => [j.job_type, j.status]));
+  const doneTypes = new Map<ImportJobType, ImportJobStatus>();
+  for (const j of rec.jobs) {
+    doneTypes.set(j.job_type, j.status);
+  }
   if ([...doneTypes.values()].some((st) => st === "failed")) {
     rec.status = "failed";
     rec.finished_at = new Date().toISOString();
@@ -476,22 +565,23 @@ function finalizeDemoJob(
     rec.finished_at = new Date().toISOString();
   } else {
     rec.status = "running";
+    rec.finished_at = null;
   }
 
   return {
-    ok: failed === 0 && !invalidPayload,
+    ok: batchFailed === 0 && !invalidPayload,
     session_id: rec.id,
     job_type: jobType,
-    total,
-    success,
-    failed,
-    errors,
+    total: batchTotal,
+    success: batchSuccess,
+    failed: batchFailed,
+    errors: shiftedErrors,
   };
 }
 
 function requireDemoSession(sessionId: string | null): DemoImportSessionRecord {
   if (!sessionId) throw new ValidationError("session_id query parameter is required");
-  const rec = demoImportSessions.get(sessionId);
+  const rec = getRuntimeState().importSessions[sessionId];
   if (!rec) throw new ValidationError(`import session not found: ${sessionId}`);
   return rec;
 }
@@ -499,25 +589,130 @@ function requireDemoSession(sessionId: string | null): DemoImportSessionRecord {
 export function demoReceiveImportProducts(
   sessionId: string | null,
   envelope: ImportProductsEnvelope,
+  batchOptions: DemoImportBatchOptions = {},
 ): ImportBatchResult {
   const rec = requireDemoSession(sessionId);
   const errors = validateProducts(envelope);
   const failedIdx = new Set(errors.map((e) => e.record_index));
   const storeMap = getStoreMappings(rec.source, rec.source_store);
+  const store = demoStore();
+  const defaultCat = DEMO_CATEGORIES.find((c) => c.type === "physical") ?? DEMO_CATEGORIES[0];
   const records = Array.isArray(envelope?.records) ? envelope.records : [];
+
   records.forEach((item, idx) => {
     if (failedIdx.has(idx)) return;
-    storeMap.products.add(item.source_id);
-    for (const v of item.variants ?? []) {
-      if (v.source_id) storeMap.variants.add(v.source_id);
+    const existingMapped = storeMap.products[item.source_id];
+    const localProductId = existingMapped?.id ?? `imp-prod-${randomUUID().slice(0, 8)}`;
+    const productType =
+      item.type === "service" || item.type === "virtual" || item.type === "physical"
+        ? item.type
+        : "physical";
+
+    const variantPrices = (item.variants ?? [])
+      .map((v) => Number(v.price))
+      .filter((n) => Number.isFinite(n) && n >= 0);
+    const masterPrice = variantPrices.length > 0 ? Math.min(...variantPrices).toFixed(2) : "0.00";
+    const totalStock = (item.variants ?? []).reduce(
+      (sum, v) => sum + Math.max(0, Number(v.inventory_quantity ?? 0) || 0),
+      0,
+    );
+    const gallery = (item.images ?? []).map((img) => img.url).filter(Boolean);
+    const status = item.status === "draft" || item.status === "inactive" ? "inactive" : "active";
+
+    const demoProd: DemoProduct = {
+      id: localProductId,
+      slug: localProductId,
+      title: item.title,
+      title_en: item.title,
+      title_pt: item.title,
+      title_ja: null,
+      title_es: null,
+      description: item.description || "",
+      description_en: item.description || "",
+      description_pt: item.description || "",
+      description_ja: null,
+      description_es: null,
+      price: masterPrice,
+      compare_at_price: item.compare_at_price ?? null,
+      cost_price: "0.00",
+      category_id: defaultCat.id,
+      category_name: item.category || defaultCat.name,
+      type: productType,
+      status,
+      publish_status: status === "active" ? "published" : "draft",
+      duration: null,
+      delivery_method: "shipping",
+      image_key: gallery[0] || "/images/catalog/laptop-product-1.jpg",
+      gallery,
+      vendor: item.vendor || "",
+      collection: item.collection || "",
+      tags: Array.isArray(item.tags) ? item.tags.join(",") : "",
+      barcode: item.barcode || "",
+      meta_title: item.seo?.meta_title ?? null,
+      meta_description: item.seo?.meta_description ?? null,
+      stock: totalStock,
+      rating: 5,
+      review_count: 0,
+      sold_count: 0,
+      highlights: [],
+      highlights_en: [],
+      created_at: new Date().toISOString(),
+      categories: defaultCat,
+    };
+
+    const existingProdIdx = store.products.findIndex((p) => p.id === localProductId);
+    if (existingProdIdx >= 0) {
+      store.products[existingProdIdx] = demoProd;
+    } else {
+      store.products.unshift(demoProd);
+    }
+    storeMap.products[item.source_id] = {
+      id: localProductId,
+      type: productType,
+      title: item.title,
+    };
+
+    for (let vIdx = 0; vIdx < (item.variants ?? []).length; vIdx++) {
+      const v = item.variants![vIdx];
+      if (!v.source_id) continue;
+      const existingVar = storeMap.variants[v.source_id];
+      const localVariantId = existingVar?.id ?? `imp-var-${randomUUID().slice(0, 8)}`;
+      const sku = typeof v.sku === "string" && v.sku.trim() !== "" ? v.sku.trim() : null;
+      const title = v.title || sku || `Variant ${vIdx + 1}`;
+      const priceStr = Number(v.price || 0).toFixed(2);
+      const stockNum = Math.max(0, Number(v.inventory_quantity ?? 0) || 0);
+
+      const demoVar: DemoVariant = {
+        id: localVariantId,
+        product_id: localProductId,
+        title,
+        sku: sku || "",
+        price: priceStr,
+        stock: stockNum,
+      };
+      const existingVarIdx = store.variants.findIndex((sv) => sv.id === localVariantId);
+      if (existingVarIdx >= 0) {
+        store.variants[existingVarIdx] = demoVar;
+      } else {
+        store.variants.push(demoVar);
+      }
+      storeMap.variants[v.source_id] = {
+        id: localVariantId,
+        productId: localProductId,
+        productType,
+        sku,
+        title,
+      };
     }
   });
-  return finalizeDemoJob(rec, "products", records.length, errors);
+
+  return finalizeDemoJob(rec, "products", records.length, errors, batchOptions);
 }
 
 export function demoReceiveImportCustomers(
   sessionId: string | null,
   envelope: ImportCustomersEnvelope,
+  batchOptions: DemoImportBatchOptions = {},
 ): ImportBatchResult {
   const rec = requireDemoSession(sessionId);
   const errors = validateCustomers(envelope);
@@ -526,28 +721,264 @@ export function demoReceiveImportCustomers(
   const records = Array.isArray(envelope?.records) ? envelope.records : [];
   records.forEach((item, idx) => {
     if (failedIdx.has(idx)) return;
-    storeMap.customers.add(item.source_id);
+    if (!storeMap.customers[item.source_id]) {
+      storeMap.customers[item.source_id] = `imp-cust-${randomUUID().slice(0, 8)}`;
+    }
   });
-  return finalizeDemoJob(rec, "customers", records.length, errors);
+  return finalizeDemoJob(rec, "customers", records.length, errors, batchOptions);
+}
+
+function buildDemoVariantsBySku(storeMap: DemoStoreMappings): Map<string, DemoMappedVariant[]> {
+  const bySku = new Map<string, DemoMappedVariant[]>();
+  for (const variant of Object.values(storeMap.variants)) {
+    if (!variant.sku) continue;
+    const list = bySku.get(variant.sku) ?? [];
+    if (!list.some((existing) => existing.id === variant.id)) {
+      list.push(variant);
+    }
+    bySku.set(variant.sku, list);
+  }
+  return bySku;
 }
 
 export function demoReceiveImportOrders(
   sessionId: string | null,
   envelope: ImportOrdersEnvelope,
+  batchOptions: DemoImportBatchOptions = {},
 ): ImportBatchResult {
   const rec = requireDemoSession(sessionId);
-  const errors = validateOrders(envelope);
+  const errors: ImportRecordError[] = [...validateOrders(envelope)];
   const failedIdx = new Set(errors.map((e) => e.record_index));
   const storeMap = getStoreMappings(rec.source, rec.source_store);
+  const variantsBySku = buildDemoVariantsBySku(storeMap);
+  const store = demoStore();
   const records = Array.isArray(envelope?.records) ? envelope.records : [];
+
   records.forEach((item, idx) => {
     if (failedIdx.has(idx)) return;
-    const fin = String(item.financial_status || "pending").toLowerCase();
-    storeMap.orders.set(item.source_id, {
-      total: Number(item.total_price || 0) || 0,
-      paid: fin === "paid" || fin === "partially_refunded",
-      currency: String(item.currency || "USD").toUpperCase(),
+
+    // Customer link check matching OrderReceiverContext strategy
+    let resolvedUserId: string | null = item.customer_source_id
+      ? (storeMap.customers[item.customer_source_id] ?? null)
+      : null;
+    if (!resolvedUserId) {
+      if (rec.customer_link_strategy === "auto_create_user" && item.email) {
+        resolvedUserId = `imp-user-${randomUUID().slice(0, 8)}`;
+        if (item.customer_source_id) {
+          storeMap.customers[item.customer_source_id] = resolvedUserId;
+        }
+      } else if (rec.customer_link_strategy === "guest_placeholder") {
+        resolvedUserId = DEMO_USER_ID;
+      } else {
+        failedIdx.add(idx);
+        errors.push({
+          record_index: idx,
+          source_id: item.source_id,
+          code: "MISSING_REFERENCE",
+          field: "customer_source_id",
+          message: `customer ${item.customer_source_id ?? "<missing>"} 尚未导入`,
+        });
+        return;
+      }
+    }
+
+    const demoOrderItems: DemoOrderItem[] = [];
+    const existingOrder = storeMap.orders[item.source_id];
+    const localOrderId = existingOrder?.orderId ?? `imp-ord-${randomUUID().slice(0, 8)}`;
+
+    for (let j = 0; j < item.line_items.length; j++) {
+      const li = item.line_items[j];
+      const prodSrc = typeof li.product_source_id === "string" ? li.product_source_id.trim() : "";
+      const varSrc = typeof li.variant_source_id === "string" ? li.variant_source_id.trim() : "";
+      const sku = typeof li.sku === "string" ? li.sku.trim() : "";
+
+      let resolvedProductId = "";
+      let resolvedProductType: "service" | "virtual" | "physical" = "physical";
+      let resolvedVariantId: string | null = null;
+
+      if (prodSrc) {
+        const mappedProd = storeMap.products[prodSrc];
+        if (!mappedProd) {
+          failedIdx.add(idx);
+          errors.push({
+            record_index: idx,
+            source_id: item.source_id,
+            code: "MISSING_REFERENCE",
+            field: `line_items[${j}].product_source_id`,
+            message: `商品 ${prodSrc} 尚未导入`,
+          });
+          return;
+        }
+        resolvedProductId = mappedProd.id;
+        resolvedProductType = mappedProd.type;
+        if (varSrc) {
+          const mappedVar = storeMap.variants[varSrc];
+          if (!mappedVar || mappedVar.productId !== resolvedProductId) {
+            failedIdx.add(idx);
+            errors.push({
+              record_index: idx,
+              source_id: item.source_id,
+              code: "MISSING_REFERENCE",
+              field: `line_items[${j}].variant_source_id`,
+              message: `商品缺少匹配的变体 ${varSrc}`,
+            });
+            return;
+          }
+          resolvedVariantId = mappedVar.id;
+        } else if (sku) {
+          const skuMatches = (variantsBySku.get(sku) ?? []).filter((v) => v.productId === resolvedProductId);
+          if (skuMatches.length === 1) resolvedVariantId = skuMatches[0].id;
+        }
+      } else if (varSrc) {
+        const mappedVar = storeMap.variants[varSrc];
+        if (!mappedVar) {
+          failedIdx.add(idx);
+          errors.push({
+            record_index: idx,
+            source_id: item.source_id,
+            code: "MISSING_REFERENCE",
+            field: `line_items[${j}].variant_source_id`,
+            message: `变体 ${varSrc} 尚未导入`,
+          });
+          return;
+        }
+        resolvedProductId = mappedVar.productId;
+        resolvedProductType = mappedVar.productType;
+        resolvedVariantId = mappedVar.id;
+      } else if (sku) {
+        const skuMatches = variantsBySku.get(sku) ?? [];
+        if (skuMatches.length === 0) {
+          failedIdx.add(idx);
+          errors.push({
+            record_index: idx,
+            source_id: item.source_id,
+            code: "MISSING_REFERENCE",
+            field: `line_items[${j}].sku`,
+            message: `未找到已导入的 SKU "${sku}"，请先导入对应商品变体`,
+          });
+          return;
+        }
+        if (skuMatches.length > 1) {
+          failedIdx.add(idx);
+          errors.push({
+            record_index: idx,
+            source_id: item.source_id,
+            code: "MISSING_REFERENCE",
+            field: `line_items[${j}].sku`,
+            message: `SKU "${sku}" 匹配到多个变体（${skuMatches.length} 个），无法唯一定位`,
+          });
+          return;
+        }
+        resolvedProductId = skuMatches[0].productId;
+        resolvedProductType = skuMatches[0].productType;
+        resolvedVariantId = skuMatches[0].id;
+      } else {
+        failedIdx.add(idx);
+        errors.push({
+          record_index: idx,
+          source_id: item.source_id,
+          code: "MISSING_REFERENCE",
+          field: `line_items[${j}].sku`,
+          message: `line_items[${j}] 缺少 product_source_id 与 sku`,
+        });
+        return;
+      }
+
+      const itemLocalId = `${localOrderId}-item-${j + 1}`;
+      demoOrderItems.push({
+        id: itemLocalId,
+        product_id: resolvedProductId,
+        variant_id: resolvedVariantId,
+        product_title: li.title,
+        product_type: resolvedProductType,
+        quantity: li.quantity,
+        unit_price: Number(li.price || 0).toFixed(2),
+        subtotal: (Number(li.price || 0) * li.quantity).toFixed(2),
+        sku: sku || null,
+        delivery_method: "shipping",
+        image_key: null,
+      });
+    }
+
+    // Clear previous item mappings on order re-import before writing current items
+    for (const k of Object.keys(storeMap.orderItems)) {
+      if (k.startsWith(`${item.source_id}:item:`)) {
+        delete storeMap.orderItems[k];
+      }
+    }
+    demoOrderItems.forEach((oi, j) => {
+      storeMap.orderItems[`${item.source_id}:item:${j}`] = oi.id;
     });
+
+    const fin = String(item.financial_status || "pending").toLowerCase();
+    const isPaid = fin === "paid" || fin === "partially_refunded";
+    const orderStatus =
+      fin === "refunded" ? "refunded" : fin === "voided" ? "cancelled" : isPaid ? "paid" : "pending";
+    const paymentStatus = fin === "refunded" ? "refunded" : isPaid ? "paid" : "unpaid";
+    const shippingCost =
+      item.shipping_price !== undefined && item.shipping_price !== null && String(item.shipping_price).trim() !== ""
+        ? Number(item.shipping_price).toFixed(2)
+        : "0.00";
+    const discountAmount =
+      item.discount_amount !== undefined && item.discount_amount !== null && String(item.discount_amount).trim() !== ""
+        ? Number(item.discount_amount).toFixed(2)
+        : "0.00";
+    const subtotalAmount =
+      item.subtotal_price !== undefined && item.subtotal_price !== null && String(item.subtotal_price).trim() !== ""
+        ? Number(item.subtotal_price).toFixed(2)
+        : demoOrderItems.reduce((sum, li) => sum + Number(li.subtotal), 0).toFixed(2);
+    const totalNum = Number(item.total_price || 0) || 0;
+    const createdAt =
+      item.created_at && !Number.isNaN(new Date(item.created_at).getTime())
+        ? new Date(item.created_at).toISOString()
+        : new Date().toISOString();
+    const buyerName = [
+      item.billing_address?.first_name ?? item.shipping_address?.first_name,
+      item.billing_address?.last_name ?? item.shipping_address?.last_name,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+
+    const demoOrder: DemoOrder = {
+      id: localOrderId,
+      order_no: item.order_number,
+      user_id: resolvedUserId,
+      buyer_email: item.email || "",
+      buyer_name: buyerName || item.email || "Shopify Customer",
+      buyer_phone: item.billing_address?.phone ?? item.shipping_address?.phone ?? null,
+      total_amount: totalNum.toFixed(2),
+      subtotal: subtotalAmount,
+      discount_amount: discountAmount,
+      shipping_cost: shippingCost,
+      currency: String(item.currency || "USD").toUpperCase(),
+      status: orderStatus,
+      payment_method: rec.source,
+      payment_status: paymentStatus,
+      financial_status: fin,
+      coupon_code: item.discount_codes?.[0] ?? null,
+      source: rec.source,
+      has_refund: fin === "refunded",
+      created_at: createdAt,
+      paid_at: isPaid ? createdAt : null,
+      order_items: demoOrderItems,
+      timeline: [{ id: `${localOrderId}-t1`, action: "imported", description: `从 ${rec.source} 迁移导入`, created_at: createdAt }],
+    };
+
+    const existingOrdIdx = store.orders.findIndex((o) => o.id === localOrderId);
+    if (existingOrdIdx >= 0) {
+      store.orders[existingOrdIdx] = demoOrder;
+    } else {
+      store.orders.unshift(demoOrder);
+    }
+
+    storeMap.orders[item.source_id] = {
+      orderId: localOrderId,
+      total: totalNum,
+      paid: isPaid,
+      currency: demoOrder.currency,
+    };
   });
-  return finalizeDemoJob(rec, "orders", records.length, errors);
+
+  return finalizeDemoJob(rec, "orders", records.length, errors, batchOptions);
 }

@@ -42,6 +42,10 @@ interface InventoryFilters {
   variantId?: string | null;
   storeId?: string | null;
   warehouseId?: string | null;
+  lowStockOnly?: boolean;
+  search?: string;
+  offset?: number;
+  limit?: number;
 }
 
 const INVENTORY_JOIN_SELECT = `
@@ -101,6 +105,15 @@ function buildInventoryWhere(filters: InventoryFilters) {
   }
   if (filters.warehouseId !== undefined) {
     addNullableColumnMatch(where, params, 'i.warehouse_id', filters.warehouseId);
+  }
+  if (filters.lowStockOnly) {
+    where.push('i.stock <= i.low_stock_threshold');
+  }
+  const search = filters.search?.trim();
+  if (search) {
+    const pattern = `%${search}%`;
+    where.push('(p.title LIKE ? OR p.title_en LIKE ? OR v.title LIKE ? OR v.sku LIKE ? OR v.barcode LIKE ? OR s.name LIKE ? OR w.name LIKE ?)');
+    params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern);
   }
   return {
     sql: where.length ? ` WHERE ${where.join(' AND ')}` : '',
@@ -166,9 +179,14 @@ async function getJoinedInventoryById(id: string) {
 export async function listInventory(filters: InventoryFilters = {}) {
   try {
     const where = buildInventoryWhere(filters);
+    const hasPagination = typeof filters.limit === 'number' && Number.isFinite(filters.limit) && filters.limit > 0;
+    const paginationSql = hasPagination ? ' LIMIT ? OFFSET ?' : '';
+    const queryParams = hasPagination
+      ? [...where.params, String(Math.trunc(filters.limit!)), String(Math.max(0, Math.trunc(filters.offset ?? 0)))]
+      : where.params;
     const [rows] = await db.$client.execute(
-      `${INVENTORY_JOIN_SELECT}${where.sql} ORDER BY COALESCE(p.title, p.title_en, i.product_id) ASC, COALESCE(v.position, 0) ASC, COALESCE(s.name, w.name, '') ASC`,
-      where.params
+      `${INVENTORY_JOIN_SELECT}${where.sql} ORDER BY COALESCE(p.title, p.title_en, i.product_id) ASC, COALESCE(v.position, 0) ASC, COALESCE(s.name, w.name, '') ASC, i.id ASC${paginationSql}`,
+      queryParams
     );
     return { data: (rows as InventoryRow[]).map(toInventoryDto), error: null };
   } catch (error) {
@@ -237,6 +255,7 @@ interface TransactionLocationFilters {
   search?: string;
   page?: number;
   pageSize?: number;
+  offset?: number;
   limit?: number;
 }
 
@@ -299,11 +318,17 @@ export async function listTransactions(
       LEFT JOIN users u ON tx.operator_id = u.id
     `;
     const isPaginated = typeof locationFilters.page === 'number' && locationFilters.page > 0;
+    const hasExplicitOffset = !isPaginated && typeof locationFilters.offset === 'number' && locationFilters.offset >= 0;
     const requestedLimit = typeof locationFilters.limit === 'number' ? locationFilters.limit : limit;
     const effectiveLimit = isPaginated
       ? Math.min(Math.max(1, locationFilters.pageSize || 30), 200)
       : Math.min(Math.max(1, requestedLimit), 10000);
-    const offset = isPaginated ? (locationFilters.page! - 1) * effectiveLimit : 0;
+    const offset = isPaginated
+      ? (locationFilters.page! - 1) * effectiveLimit
+      : hasExplicitOffset
+        ? Math.max(0, Math.trunc(locationFilters.offset!))
+        : 0;
+    const useOffset = isPaginated || hasExplicitOffset;
 
     let total: number | undefined;
     if (isPaginated) {
@@ -327,8 +352,8 @@ export async function listTransactions(
         CASE WHEN tx.warehouse_id IS NULL AND tx.store_id IS NULL THEN 0 ELSE 1 END AS location_attributed
       ${baseJoins}
       ${whereSql}
-      ORDER BY tx.created_at DESC LIMIT ?${isPaginated ? ' OFFSET ?' : ''}`,
-      isPaginated
+      ORDER BY tx.created_at DESC, tx.id DESC LIMIT ?${useOffset ? ' OFFSET ?' : ''}`,
+      useOffset
         ? [...params, String(effectiveLimit), String(offset)]
         : [...params, String(effectiveLimit)],
     );
